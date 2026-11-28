@@ -425,7 +425,7 @@ pub async fn squash_aspect(State(state): State<AppState>, Path(aspect): Path<Str
 	let store = state.store().cloned().ok_or_else(ApiError::unconfigured)?;
 	let budget = state.memory_budget().clone();
 	drop(state);
-	if let Some(err) = check_budget_for_pass(budget, "squash_aspect", 1) {
+	if let Some(err) = check_budget_for_pass(&budget, "squash_aspect", 1) {
 		return Err(err);
 	}
 	// Undeclared aspect → 404 (mirrors the reconcile/read surfaces).
@@ -487,7 +487,7 @@ pub async fn compact_aspect(State(state): State<AppState>, Path(aspect): Path<St
 	let store = state.store().cloned().ok_or_else(ApiError::unconfigured)?;
 	let budget = state.memory_budget().clone();
 	drop(state);
-	if let Some(err) = check_budget_for_pass(budget, "compact_aspect", 1) {
+	if let Some(err) = check_budget_for_pass(&budget, "compact_aspect", 1) {
 		return Err(err);
 	}
 	let target_rows = params.target_rows.ok_or_else(|| ApiError::bad_request("compact requires a target_rows query parameter".to_string()))?;
@@ -1227,11 +1227,13 @@ mod tests {
 		let budget = crate::memory_budget::MemoryBudget::new(Some(0u64));
 		let router = app_with_state(AppState::new().with_store(store).with_memory_budget(budget));
 		let response = router.oneshot(Request::builder().method("POST").uri("/api/v1/storage/reconcile").body(Body::empty()).unwrap()).await.unwrap();
+		let status = response.status();
+		assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+		let retry_after = response.headers().get("retry-after").map(|v| v.to_str().unwrap().to_string());
 		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
 		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-		assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "body: {json}");
 		assert_eq!(json["code"], "over_budget", "body: {json}");
-		assert_eq!(response.headers().get("retry-after").unwrap(), "1");
+		assert_eq!(retry_after, Some("1"));
 	}
 
 	/// ROB-14 cut 4: a squash-aspect request with an exhausted memory budget
@@ -1243,11 +1245,13 @@ mod tests {
 		let budget = crate::memory_budget::MemoryBudget::new(Some(0u64));
 		let router = app_with_state(AppState::new().with_store(store).with_memory_budget(budget));
 		let response = router.oneshot(Request::builder().method("POST").uri("/api/v1/storage/price/squash").body(Body::empty()).unwrap()).await.unwrap();
+		let status = response.status();
+		assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+		let retry_after = response.headers().get("retry-after").map(|v| v.to_str().unwrap().to_string());
 		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
 		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-		assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "body: {json}");
 		assert_eq!(json["code"], "over_budget", "body: {json}");
-		assert_eq!(response.headers().get("retry-after").unwrap(), "1");
+		assert_eq!(retry_after, Some("1"));
 	}
 
 	/// ROB-14 cut 4: a compact-aspect request with an exhausted memory budget
@@ -1259,11 +1263,13 @@ mod tests {
 		let budget = crate::memory_budget::MemoryBudget::new(Some(0u64));
 		let router = app_with_state(AppState::new().with_store(store).with_memory_budget(budget));
 		let response = router.oneshot(Request::builder().method("POST").uri("/api/v1/storage/price/compact?target_rows=100").body(Body::empty()).unwrap()).await.unwrap();
+		let status = response.status();
+		assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+		let retry_after = response.headers().get("retry-after").map(|v| v.to_str().unwrap().to_string());
 		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
 		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-		assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "body: {json}");
 		assert_eq!(json["code"], "over_budget", "body: {json}");
-		assert_eq!(response.headers().get("retry-after").unwrap(), "1");
+		assert_eq!(retry_after, Some("1"));
 	}
 
 	/// ROB-14 cut 4: the expired-purge daemon tick is deferred when the
@@ -1273,7 +1279,7 @@ mod tests {
 		use crate::metrics::Metrics;
 		let dir = TempDir::new().unwrap();
 		let store = SegmentStore::open_with_options(dir.path(), weftdb::SegmentStoreOptions::default()).await.unwrap();
-		store.declare("a", &schema()).await.unwrap();
+		store.declare("a", &AspectSchema::new(PhysicalType::F64, "0".parse().unwrap(), TimeUnit::Seconds)).await.unwrap();
 		let metrics: Arc<Metrics> = Arc::new(Metrics::default());
 		let budget = crate::memory_budget::MemoryBudget::new(Some(0u64));
 		let sweep = crate::reconcile_daemon::reconcile_tick_purge_expired(&store, &metrics, &budget).await;
