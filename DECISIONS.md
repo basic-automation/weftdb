@@ -9718,3 +9718,17 @@ distance over `amplitudes`) are derived only from `vector().amplitude()`, so old
 vectors and new normalised ones simply stay separate patterns — correct degradation,
 not silent corruption. So: a `CHANGELOG.md` entry (fix + "aspects with pre-fix pattern
 rows need a re-extraction run; there is no automatic backfill") and no schema change.
+
+**Interim zero-span skip-and-warn (#893).** Tests showed that the `wip:` fix (which propagated
+the zero-span error up through `build_patterns_queue` unchanged) broke the existing
+`test_api_precise` integration test, where real batches with identical amplitudes exist
+in test fixtures. The old fallback papered over that by storing `max_x = max_y = 0`.
+
+What replaced it: `build_patterns_fallback` — a private helper extracted from the main
+loop to keep `build_patterns_queue` complexity under control — catches the zero-span
+error from `relative_from_vectors` and returns an empty relative set, logging a
+`tracing::warn!` that carries `batch_id` and the reason. Batches with no valid geometry
+are skipped; all other batches continue producing patterns. This is an **interim contract**;
+issue #905 (build_processed_batch_queue discards Batch::process errors) will replace the
+log line with a structured per-batch outcome that consumers can observe and act on. The
+`tracing::warn!` is intentionally a log line, not the final design.

@@ -28,7 +28,6 @@ rand = { workspace = true }
 num_cpus = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 futures = { workspace = true }
-indexmap = { workspace = true, features = ["serde", "rayon"] }
 wide = { workspace = true }
 tracing = { workspace = true }
 

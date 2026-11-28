@@ -119,8 +119,13 @@ async fn helper_zero_span_amplitude_returns_error() -> Result<()> {
 
 // ---------------------------------------------------------------------------
 // Test 5: build_patterns_queue over an aspect whose active batch has a
-// zero-span set (all amplitudes identical) → returns an error, and the
-// dictionary holds no pattern for it afterwards.
+// zero-span set (all amplitudes identical) → the fallback skips that batch
+// with a warning (not an error), and the dictionary holds no pattern for
+// it afterwards. One degenerate batch does not halt processing.
+//
+// MUTANT KILLER: if the fallback reverted to raw-maxima logic (no
+// from_vectors call), the zero-span batch would silently produce a
+// degenerate pattern and the dictionary.patterns() check below would fail.
 // ---------------------------------------------------------------------------
 #[serial]
 #[tokio::test]
@@ -140,19 +145,18 @@ async fn pattern_fallback_propagates_zero_span_error() -> Result<()> {
 		db.capture_measurement(&aspect_id, &DatasetId::new(), &measurement).await?;
 	}
 
-	// Build unprocessed queue then process batches
-	weft_orchestration::batch_utils::build_unprocessed_queue(&db, &aspect_id, &Resolution::Minutes, &Spline::Linear, 5).await?;
+	// Build unprocessed queue then process batches. batch_size=2 matches the two measurements.
+	weft_orchestration::batch_utils::build_unprocessed_queue(&db, &aspect_id, &Resolution::Minutes, &Spline::Linear, 2).await?;
 	weft_orchestration::build_processed_batch_queue(&db, &aspect_id).await?;
 
-	// Create dictionary and run build_patterns_queue — it should error because
-	// the fallback hits relative_from_vectors which fails on zero amplitude span.
+	// Create dictionary and run build_patterns_queue — it should succeed (the
+	// fallback catches the zero-span error and skips the batch with a warning).
 	let constraints = DictionaryConstraints::new(None, None);
 	let mut dictionary = Dictionary::new("test_dict".to_string(), "test".to_string(), constraints);
 
-	let result = build_patterns_queue(&db, &aspect_id, &mut dictionary).await;
-	assert!(result.is_err(), "build_patterns_queue should have returned an error for zero-span batch");
+	build_patterns_queue(&db, &aspect_id, &mut dictionary).await?;
 
-	// Verify that the dictionary holds no patterns
+	// Verify that the dictionary holds no patterns (zero-span batch was skipped).
 	assert!(dictionary.patterns().is_empty(), "zero-span batch must not produce a pattern");
 
 	Ok(())
