@@ -11,7 +11,8 @@ use std::str::FromStr;
 
 use anyhow::Result;
 use bigdecimal::BigDecimal;
-use weftdb::{relative_from_vectors, MeasurementVector, Relative};
+use chrono::Utc;
+use weftdb::{relative_from_vectors, MeasurementVector};
 
 fn bd(s: &str) -> BigDecimal {
 	BigDecimal::from_str(s).expect("decimal")
@@ -79,7 +80,7 @@ async fn empty_slice_returns_error() -> Result<()> {
 	let vectors: Vec<MeasurementVector> = Vec::new();
 	let err = relative_from_vectors(&vectors).expect_err("empty slice must error");
 	let msg = err.to_string();
-	assert!(msg.to_lower().contains("no valid locations"), "got: {msg}");
+	assert!(msg.to_lowercase().contains("no valid locations"), "got: {msg}");
 	Ok(())
 }
 
@@ -93,7 +94,7 @@ async fn single_distinct_location_span_is_zero() -> Result<()> {
 	let vectors = vec![MeasurementVector::new(bd("10"), bd("100")), MeasurementVector::new(bd("10"), bd("200"))];
 	let err = relative_from_vectors(&vectors).expect_err("zero span must error");
 	let msg = err.to_string();
-	assert!(msg.to_lower().contains("span is zero"), "got: {msg}");
+	assert!(msg.to_lowercase().contains("span is zero"), "got: {msg}");
 	Ok(())
 }
 
@@ -103,6 +104,66 @@ async fn single_distinct_amplitude_span_is_zero() -> Result<()> {
 	let vectors = vec![MeasurementVector::new(bd("10"), bd("100")), MeasurementVector::new(bd("20"), bd("100"))];
 	let err = relative_from_vectors(&vectors).expect_err("zero span must error");
 	let msg = err.to_string();
-	assert!(msg.to_lower().contains("span is zero"), "got: {msg}");
+	assert!(msg.to_lowercase().contains("span is zero"), "got: {msg}");
+	Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Test 5: [`Batch::relative_analysis`] refuses with old error message when any
+// measurement lacks a vector (defect #893 item 1 — the wip: used filter_map and
+// zip, which silently misaligns relatives when the middle measurement has no
+// vector).
+// ---------------------------------------------------------------------------
+#[tokio::test]
+async fn relative_analysis_refuses_missing_vector() -> Result<()> {
+	use chrono::TimeZone;
+	use splimes::Point;
+	use weftdb::{AspectId, Batch, BatchId, BatchMetatdata, BatchedMeasurement, DatabaseInfo};
+
+	let aspect_id = AspectId::new();
+	let db_info = DatabaseInfo::new("test".into(), "/tmp".into());
+
+	// Three measurements. The middle one has no vector set.
+	let m0 = {
+		let mut m = BatchedMeasurement::new(Point {
+			timestamp: Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap(),
+			value: bd("100"),
+		});
+		m.set_vector(MeasurementVector::new(bd("10"), bd("100")));
+		m
+	};
+	// m1 deliberately has NO vector
+	let m1 = BatchedMeasurement::new(Point {
+		timestamp: Utc.with_ymd_and_hms(2024, 1, 1, 0, 5, 0).unwrap(),
+		value: bd("200"),
+	});
+	let m2 = {
+		let mut m = BatchedMeasurement::new(Point {
+			timestamp: Utc.with_ymd_and_hms(2024, 1, 1, 0, 10, 0).unwrap(),
+			value: bd("300"),
+		});
+		m.set_vector(MeasurementVector::new(bd("30"), bd("300")));
+		m
+	};
+
+	let mut batch = Batch {
+		metadata: BatchMetatdata {
+			aspect: aspect_id,
+			resolution: splimes::Resolution::Minutes,
+			size: 3,
+			database_info: db_info,
+		},
+		measurements: vec![m0, m1, m2],
+		batch_id: BatchId::new(),
+		batch_hash: None,
+	};
+
+	let err = batch.relative_analysis().expect_err("must reject missing vector");
+	let msg = err.to_string();
+	assert!(
+		msg.contains("Location is not set for all measurements in the batch"),
+		"expected old alignment-guard error, got: {msg}"
+	);
+
 	Ok(())
 }

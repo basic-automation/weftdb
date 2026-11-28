@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-	types::{relative_from_vectors, Analysis, BatchDistance, BatchedMeasurement, MeasurementVector, Relative}, AspectId, DatabaseInfo
+	types::{relative_from_vectors, Analysis, BatchDistance, BatchedMeasurement, MeasurementVector}, AspectId, DatabaseInfo
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -360,15 +360,22 @@ impl Batch {
 			bail!("Batch is empty, cannot perform relative analysis");
 		}
 
-		let vectors: Vec<MeasurementVector> = self.measurements.iter().filter_map(|m| m.vector().cloned()).collect();
-
-		if vectors.is_empty() {
-			bail!("No valid locations or amplitudes found in measurements");
-		}
+		// Check every measurement has a vector, preserving the old error message
+		// contract. The filter_map approach in the wip: commit would silently skip
+		// measurements without vectors and misalign the zip (defect #893 item 1).
+		let vectors: Vec<MeasurementVector> = self
+			.measurements
+			.iter()
+			.map(|m| {
+				m.vector().cloned().ok_or_else(|| {
+					anyhow::anyhow!("Location is not set for all measurements in the batch")
+				})
+			})
+			.collect::<Result<Vec<_>>>()?;
 
 		let relatives = relative_from_vectors(&vectors)?;
 
-		for (measurement, relative) in self.measurements.iter().zip(relatives.iter()) {
+		for (measurement, relative) in self.measurements.iter_mut().zip(relatives.iter()) {
 			let mut analysis = measurement.analysis().map_or_else(Analysis::default, Clone::clone);
 			analysis.set_relative(Some(relative.clone()));
 			measurement.set_analysis(analysis);

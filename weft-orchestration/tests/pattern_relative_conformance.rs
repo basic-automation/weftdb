@@ -6,15 +6,17 @@
 //! entry; test 5 verifies the integration: a zero-span active batch
 //! propagates an error up from the fallback.
 
+use std::str::FromStr;
+
 use anyhow::Result;
 use bigdecimal::BigDecimal;
-use chrono::{DateTime, Duration, TimeZone, Utc};
+use chrono::{Duration, TimeZone, Utc};
 use serial_test::serial;
 use splimes::{Resolution, Spline};
 use uuid::Uuid;
 use weft_orchestration::{build_patterns_queue, DictionaryConstraints};
 use weftdb::{
-	database::traits::{AspectStructure, DatabaseStructure, Inputs}, relative_from_vectors, AspectId, Database, DatasetId, Dictionary, InputMeasurement, MeasurementVector, Relative
+	database::traits::{AspectStructure, DatabaseStructure, Inputs}, relative_from_vectors, AspectId, Database, DatasetId, Dictionary, InputMeasurement, MeasurementVector
 };
 
 /// Points `WEFT_DATA_DIR` at one temp dir for this test binary.
@@ -92,7 +94,7 @@ async fn helper_negative_values_use_span() -> Result<()> {
 async fn helper_empty_slice_returns_error() -> Result<()> {
 	let vectors: Vec<MeasurementVector> = Vec::new();
 	let err = relative_from_vectors(&vectors).expect_err("empty slice must error");
-	assert!(err.to_string().to_lower().contains("no valid locations"), "got: {err}");
+	assert!(err.to_string().to_lowercase().contains("no valid locations"), "got: {err}");
 	Ok(())
 }
 
@@ -103,7 +105,7 @@ async fn helper_empty_slice_returns_error() -> Result<()> {
 async fn helper_zero_span_location_returns_error() -> Result<()> {
 	let vectors = vec![MeasurementVector::new(bd("10"), bd("100")), MeasurementVector::new(bd("10"), bd("200"))];
 	let err = relative_from_vectors(&vectors).expect_err("zero span must error");
-	assert!(err.to_string().to_lower().contains("span is zero"), "got: {err}");
+	assert!(err.to_string().to_lowercase().contains("span is zero"), "got: {err}");
 	Ok(())
 }
 
@@ -111,7 +113,7 @@ async fn helper_zero_span_location_returns_error() -> Result<()> {
 async fn helper_zero_span_amplitude_returns_error() -> Result<()> {
 	let vectors = vec![MeasurementVector::new(bd("10"), bd("100")), MeasurementVector::new(bd("20"), bd("100"))];
 	let err = relative_from_vectors(&vectors).expect_err("zero span must error");
-	assert!(err.to_string().to_lower().contains("span is zero"), "got: {err}");
+	assert!(err.to_string().to_lowercase().contains("span is zero"), "got: {err}");
 	Ok(())
 }
 

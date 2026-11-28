@@ -900,7 +900,7 @@ pub async fn build_patterns_queue(database: &Database, aspect_id: &weftdb::Aspec
 				relatives = active_measurements.iter().filter_map(|measurement| measurement.analysis()?.relative().cloned()).collect();
 			} else {
 				// No analysis data: generate relatives from measurement vectors
-				let vectors: Vec<_> = active_measurements.iter().filter_map(|measurement| measurement.vector()).collect();
+				let vectors: Vec<weftdb::MeasurementVector> = active_measurements.iter().filter_map(|measurement| measurement.vector().cloned()).collect();
 				if vectors.is_empty() {
 					relatives = Vec::new();
 				} else {
