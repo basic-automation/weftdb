@@ -463,7 +463,11 @@ The interpolation item (B-interp, Phase 5) is done.
   - 2026-11-22: REST facade audit produced (`docs/research/rest-facade-audit.md`) — **four gaps remain**: row TTL expiry (#878), manual segment split (#879), metadata repair and rollup backfill (#880), series resolution and tag lookup (#881). The `interpolate_range_f64` optimization is deliberately library-only (already documented); `changes_since`/`ack_changes` overlap with B-conncache (#871). `ROADMAP.md` line stays unchecked (#360).
 - **B-poll / B-retry / B-register** *(Phase 7 · absent)*
 - **B-analysis** *(Phase 4/9 · verify)*
-  - 2026-11-22: wiring audit produced (`docs/research/per-point-analysis-wiring.md`) — **not wired** end-to-end: no producer on any product path (`Batch::process()` is called only from `weft-orchestration` and two `weftdb` tests; `process_batches()` has zero call sites), never persisted and every read path resets it (`BatchedMeasurement::new` fixes `analysis: None`), no `weft-server` surface, and the `trend` half has no producer. Defects filed as #862/#863; the `ROADMAP.md` line stays unchecked (#362)
+  - 2026-11-22: wiring audit produced (`docs/research/per-point-analysis-wiring.md`) — **not wired** end-to-end: no producer on any product path (`Batch::process()` is called only from `weft-orchestration` and two `weftdb` tests; `process_batches()` has zero call sites), ~~never persisted and every read path resets it~~ **superseded the same day: `analysis` IS
+    persisted and read back** — `weftdb/src/types/database/inputs.rs:993` serialises the whole
+    measurement vector into the processed-batches table and `outputs.rs:1721` deserialises it, so the
+    surviving defect is that no product path *populates* it (retracted in #901; the `BatchCollection`
+    naming in the same bullet is also wrong — the type is `Batches`, corrected in #904), no `weft-server` surface, and the `trend` half has no producer. Defects filed as #862/#863; the `ROADMAP.md` line stays unchecked (#362)
 - **B-object** *(Phase 28 · absent)*
   - 2026-11-22: object-store audit produced (`docs/research/object-store-audit.md`) — **does not exist** anywhere in the codebase; every PhysicalType variant is numeric, every ingest path parses BigDecimal, the segment frame has no non-numeric column model, and the HTTP surface has no object/annotation route. The freeze (#238, Phase 18) blocks adding routes. Defer to post-1.0; the ROADMAP.md line stays unchecked (#363). Label corrected from Phase 4 to Phase 28 to match the live ROADMAP.md position.
 
