@@ -1030,6 +1030,33 @@ nightly decides whether this is a one-off, and the roadmap stays silent until th
 `main`; on this evidence both hold, so both stay ticked, and the queue behaviour above is recorded
 rather than ticked because no roadmap line claims anything about CI latency.
 
+## 2026-11-28 — A dependency *removal* breaks `weft-xbench`'s lock from the other side (CI-GATES)
+
+**Third staleness incident on the same job.** PR #908 (`b-analysis/pattern-fallback-relatives`) dropped
+an unused `indexmap` dependency from `weftdb`. That changed the workspace `Cargo.lock` (four lines:
+`indexmap` under `weftdb`, plus its `rayon`/`serde`/`serde_core` edges), and because `weft-xbench`
+depends on `weftdb` by path (`weft-xbench/Cargo.toml:52`) and its lock is seeded from the workspace's,
+the `xbench-lock` job in `ci.yml:216-226` went red on: `cargo metadata --locked --manifest-path
+weft-xbench/Cargo.toml` exits 101 with `cannot update the lock file
+/mnt/deepmem/wt/p893/weft-xbench/Cargo.lock because --locked was passed to prevent this`.
+`scripts/xbench/check-lock.py` stayed green throughout — it only compares packages the two locks
+*share*, so it cannot see an edge that one lock still records and the other has dropped. The
+`--locked` step added after #842 is what catches it; the earlier two incidents (2026-11-20, #842's
+`tempfile` and `sha2` lines) were the *addition* direction, which is why this job reads as flaky when
+it is deterministic.
+
+**Recipe, for any PR that adds or removes a dependency:** after editing the manifest, run
+`cargo metadata --offline --format-version 1 --manifest-path weft-xbench/Cargo.toml > /dev/null`
+(offline keeps the resolution from wandering to newer versions) and commit the reseeded
+`weft-xbench/Cargo.lock`; then check with
+`python3 scripts/xbench/check-lock.py` and
+`cargo metadata --locked --manifest-path weft-xbench/Cargo.toml`. On #893 that produced a four-line
+lockfile diff and nothing else moved. The fix rode along inside PR #908 as `b75889a` rather than its
+own PR, because the breakage was that PR's doing.
+
+**No roadmap box moved.** `ROADMAP.md:88` (**CI**) stays ticked: every job the change affected ran and
+reported, and a red job on a PR branch is the gate working, not a broken gate.
+
 ## 2026-11-28 — #892: where the analytics pipeline runs is an owner decision, and the answer changes the roadmap line
 
 `ROADMAP.md` recorded **B-analysis** as one box. It is now two: **B-analysis (model)** (crate-internal
