@@ -1056,3 +1056,28 @@ own PR, because the breakage was that PR's doing.
 
 **No roadmap box moved.** `ROADMAP.md:88` (**CI**) stays ticked: every job the change affected ran and
 reported, and a red job on a PR branch is the gate working, not a broken gate.
+
+## 2026-11-28 — Pipeline state-snapshot audit trail (B-snapshot)
+
+Audited the pipeline state persistence end-to-end in
+`docs/research/pipeline-state-snapshot-audit.md`. Key findings:
+
+- **State is saved only at run end.** `Pipeline::save()` at `pipeline.rs:652` writes config, state,
+  and detector metadata, called once per `run()` at line 734. No mid-stage write exists, so any
+  crash mid-run loses all stage progress.
+- **No pipeline-level backup or restore.** The `Database` layer has zero `fn backup`/`fn snapshot`/
+  `fn restore`/`fn vacuum` in `inputs.rs`, `outputs.rs`, or `mod.rs`. The only backup mechanism
+  (`backup.rs`'s `VACUUM INTO`) covers whole aspect databases — pipeline state is backed up only
+  incidentally.
+- **No change-log entries for pipeline state.** The `segment_changes` table records data changes;
+  pipeline config/state changes are never logged there.
+- **No shipped binary reaches the crate** (#892 confirmed). Only `weft-bench` depends on
+  `weft-orchestration`; the server has it commented out in `Cargo.toml:25`. The crate has no bin
+  target.
+- **Zero spans in orchestration.** The crate has no `#[instrument]`, `span!`, or `info_span` —
+  only `tracing::info!`/`debug!` level messages.
+- **`build_patterns_fallback` does not exist** (zero grep hits in `weft-orchestration/`).
+
+**B-snapshot box stays open** (ROADMAP.md:333). The audit document identifies gaps; implementing a
+persisted audit trail would require addressing the no-mid-stage-state, no-backup, and no-audit-log
+findings above.
