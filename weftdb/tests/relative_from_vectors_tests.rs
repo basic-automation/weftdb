@@ -137,9 +137,7 @@ async fn relative_analysis_refuses_missing_vector() -> Result<()> {
 		m
 	};
 
-	let mut batch = Batch { metadata: BatchMetatdata { aspect: aspect_id, resolution: splimes::Resolution::Minutes, size: 3, database_info: db_info }, measurements: vec![m0, m1, m2], batch_id: BatchId::new(), batch_hash: None };
-
-	let err = batch.relative_analysis().expect_err("must reject missing vector");
+	let err = Batch { metadata: BatchMetatdata { aspect: aspect_id, resolution: splimes::Resolution::Minutes, size: 3, database_info: db_info }, measurements: vec![m0, m1, m2], batch_id: BatchId::new(), batch_hash: None }.relative_analysis().expect_err("must reject missing vector");
 	let msg = err.to_string();
 	assert!(msg.contains("Location is not set for all measurements in the batch"), "expected old alignment-guard error, got: {msg}");
 
