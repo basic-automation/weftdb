@@ -1,0 +1,3 @@
+# Records that disagree on tag set — must be refused
+weather,loc=a temp=1 100
+weather,loc=b temp=2 110

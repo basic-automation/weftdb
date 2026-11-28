@@ -1,0 +1,2 @@
+# Escaped characters in measurement, tag, and field names
+my\ measurement,tag\=key=tag\,val field\ name=1 100

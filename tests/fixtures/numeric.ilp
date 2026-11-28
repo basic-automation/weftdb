@@ -1,0 +1,5 @@
+# Numeric fields: integer (i suffix) and float
+weather temp=3.14 100
+weather temp=7i 200
+weather temp=-2.5 300
+weather temp=0i 400
