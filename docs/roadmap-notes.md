@@ -1029,3 +1029,31 @@ nightly decides whether this is a one-off, and the roadmap stays silent until th
 ("a systemd unit with host-install CI (**PAC-11**)") assert that the gate exists and is green on
 `main`; on this evidence both hold, so both stay ticked, and the queue behaviour above is recorded
 rather than ticked because no roadmap line claims anything about CI latency.
+
+## 2026-11-28 — #892: where the analytics pipeline runs is an owner decision, and the answer changes the roadmap line
+
+`ROADMAP.md` recorded **B-analysis** as one box. It is now two: **B-analysis (model)** (crate-internal
+correctness, schedulable) and **B-analysis (invocation)** (owner-gated, #892). The split is a wording change
+only — **no box moved**, because neither half is true end-to-end today.
+
+Evidence, all `git grep`-checked on `31ab278` (the line the old note carried, `ROADMAP.md:317`, has drifted
+to `:332`; the split keeps one line where the old single line was):
+
+- `weft-orchestration` has no `bin` target: `git ls-files 'weft-orchestration/src/bin/*'
+  'weft-orchestration/src/main.rs'` is empty. So #892's third option, "a scheduler in the
+  `weft-orchestration` binary", does not describe anything that exists.
+- Only one manifest outside the root depends on it: `weft-bench/Cargo.toml:34-36` ("analytics-pipeline
+  workload (#145) runs weft-orchestration's `Pipeline` over a legacy `Database`"). `weft-server/Cargo.toml`
+  names it in a comment only (lines 22-27), and `git grep weft_orchestration -- weft-server/src
+  weft-server/tests` returns nothing. There is no accidental wiring to unwind.
+- The two halves of the sentence people read as "not wired" are different mismatches. Entry points exist and
+  are callable — `Pipeline::prepare_data` (`weft-orchestration/src/pipeline.rs:744` →
+  `build_processed_batch_queue`, `weft-orchestration/src/lib.rs:797`), `build_patterns_queue`
+  (`weft-orchestration/src/lib.rs`) — but they drive `weftdb::Database`
+  (`weftdb/src/types/database/mod.rs:288`), while the server's own maintenance surface drives
+  `weftdb::SegmentStore` (`weft-server/src/maintain.rs:136`). Nothing in the repo bridges those two models,
+  and inventing the bridge is a product feature, not an additive API change.
+- The capability is therefore recorded as **present as a library, absent as a product path**, which is what
+  the new invocation line says. The false-premise audit trail on this chain (four retractions: "never
+  persisted", the `BatchCollection` naming, the host-install ceiling, the 1024-digit bound reachable from
+  ILP) is the reason every clause here carries a file:line.
