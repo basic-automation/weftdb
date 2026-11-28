@@ -1,2 +1,0 @@
-# Decimal value outside the one decimal domain (ROB-6 > 1024 plain digits)
-weather temp=1e1024 100

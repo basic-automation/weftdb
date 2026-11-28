@@ -1,0 +1,17 @@
+# NOT an ILP ingest candidate — this file documents what the round-trip test asserts
+# about the decimal domain (ROB-6) under ILP, because the natural fixture for
+# "decimal outside 1024-digit bound" cannot exist via the ILP text path:
+#
+#   * an ILP float enters as an f64, and 1e1024 overflows to `inf` before the domain
+#     check runs — the non-finite guard refuses it first.
+#   * The largest finite f64 (~1.7976931348623157e308) expands to ≈309 plain digits,
+#     well inside the 1024-digit bound (MAX_PLAIN_DIGITS = 1_024). The 1024-digit
+#     bound is reachable only from the JSON/decimal ingest path
+#     (weftdb/src/types/ingest.rs:179), not from ILP.
+#
+# What is true:
+#   - 1.7976931348623157e308  → accepted (309-digit plain form inside the bound)
+#   - nan / inf / -inf        → refused at parse time (is_non_finite_decimal_text)
+#   - a decimal past the 1024-digit bound would be DecimalOutOfRange but this
+#     exit code is unreachable from ILP text
+weather temp=1.7976931348623157e308 100
