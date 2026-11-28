@@ -906,19 +906,6 @@ pub async fn build_processed_batch_queue(database: &Database, aspect_id: &weftdb
 	Ok(())
 }
 
-/// Builds a patterns queue from processed batches in the database.
-///
-/// This function extracts patterns from processed batches and imports them into the dictionary
-/// with merge logic applied before storing to the database.
-///
-/// # Errors
-///
-/// Returns an error if:
-/// - Database operations fail (getting batches, storing patterns, dequeuing batches)
-/// - Pattern creation fails due to invalid batch data
-/// - Dictionary import fails during pattern merging
-///
-/// Returns an error if a batch has active measurements but extracting min/max timestamps fails.
 /// Extract [`Relative`] values for pattern creation from a batch's active measurements.
 ///
 /// If the active measurements already carry an `analysis` payload with `relatives` set,
@@ -931,35 +918,49 @@ pub async fn build_processed_batch_queue(database: &Database, aspect_id: &weftdb
 /// This is an interim contract; issue #905 will replace the log line with a structured
 /// per-batch outcome.
 ///
-/// # Errors
-///
-/// Propagates errors from [`weftdb::relative_from_vectors`] that are *not* zero-span
-/// rejections (should not occur in practice, since the function only bails on empty or
-/// zero-span inputs).
-fn build_patterns_fallback(batch: &Batch, active_measurements: &[&BatchedMeasurement]) -> Result<Vec<weftdb::Relative>> {
+/// The helper is total. Every bail from [`weftdb::relative_from_vectors`] (empty input or a
+/// zero span) becomes an empty `Vec` plus the `tracing::warn!` above, so there is no failure
+/// mode left to report: it returns `Vec`, not `Result`. `clippy::unnecessary_wraps` flagged the
+/// wrapper this used to carry, and dropping it is the honest reading of the interim contract.
+fn build_patterns_fallback(batch: &Batch, active_measurements: &[&BatchedMeasurement]) -> Vec<weftdb::Relative> {
 	let first_relative = active_measurements.iter().find_map(|measurement| measurement.analysis()?.relative());
 	if first_relative.is_some() {
-		return Ok(active_measurements.iter().filter_map(|measurement| measurement.analysis()?.relative().cloned()).collect());
+		return active_measurements.iter().filter_map(|measurement| measurement.analysis()?.relative().cloned()).collect();
 	}
 
 	// No analysis data: generate relatives from measurement vectors
 	let vectors: Vec<weftdb::MeasurementVector> = active_measurements.iter().filter_map(|measurement| measurement.vector().cloned()).collect();
 	if vectors.is_empty() {
-		return Ok(Vec::new());
+		return Vec::new();
 	}
 
 	// A zero span is an error at the maths level; at the pipeline level we skip
 	// that batch with a warning so one degenerate batch does not halt processing.
 	// (#893: interim contract; #905 will replace the log line with structured outcome.)
 	match weftdb::relative_from_vectors(&vectors) {
-		Ok(r) => Ok(r),
+		Ok(relatives) => relatives,
 		Err(e) => {
 			tracing::warn!(error = %e, batch_id = %batch.batch_id(), "Skipping batch with no valid relative geometry");
-			Ok(Vec::new())
+			Vec::new()
 		}
 	}
 }
 
+/// Builds a patterns queue from processed batches in the database.
+///
+/// This function extracts patterns from processed batches and imports them into the dictionary
+/// with merge logic applied before storing to the database.  A batch with no active
+/// measurements, or one whose relatives the fallback refuses to fabricate (empty input or a
+/// zero span), is skipped with a `tracing::warn!` and produces no pattern; issue #905 turns
+/// those skips into a structured per-batch outcome.
+///
+/// # Errors
+///
+/// Returns an error if:
+/// - Database operations fail (getting batches, storing patterns, dequeuing batches)
+/// - Pattern creation fails due to invalid batch data
+/// - Dictionary import fails during pattern merging
+/// - A batch has active measurements but extracting its min/max timestamps fails
 pub async fn build_patterns_queue(database: &Database, aspect_id: &weftdb::AspectId, dictionary: &mut Dictionary) -> Result<()> {
 	let mut stream = database.get_processed_batches(aspect_id).await?;
 
@@ -1003,7 +1004,7 @@ pub async fn build_patterns_queue(database: &Database, aspect_id: &weftdb::Aspec
 			let occurrence = Occurrence::new(batch.metadata.aspect, batch.metadata.resolution, batch.metadata.size, batch.metadata.database_info.clone(), pattern_id, beginning, end);
 
 			// Extract relatives — delegates to the private helper (single source of truth).
-			let relatives = build_patterns_fallback(batch, &active_measurements)?;
+			let relatives = build_patterns_fallback(batch, &active_measurements);
 
 			// Only create pattern if we have relatives
 			if !relatives.is_empty() {
