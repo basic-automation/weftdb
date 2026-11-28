@@ -22,12 +22,11 @@ use weftdb::{
 /// Points `WEFT_DATA_DIR` at one temp dir for this test binary.
 fn isolate_data_dir() -> Result<()> {
 	static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-	let dir = match DIR.get() {
-		Some(dir) => dir,
-		None => {
-			let _ = DIR.set(tempfile::tempdir()?);
-			DIR.get().ok_or_else(|| anyhow::anyhow!("temp data dir was not set"))?
-		}
+	let dir = if let Some(dir) = DIR.get() {
+		dir
+	} else {
+		let _ = DIR.set(tempfile::tempdir()?);
+		DIR.get().ok_or_else(|| anyhow::anyhow!("temp data dir was not set"))?
 	};
 	let path = dir.path().to_str().ok_or_else(|| anyhow::anyhow!("temp data dir is not valid UTF-8"))?;
 	std::env::set_var("WEFT_DATA_DIR", path);
