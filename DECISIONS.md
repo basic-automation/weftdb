@@ -9732,3 +9732,39 @@ are skipped; all other batches continue producing patterns. This is an **interim
 issue #905 (build_processed_batch_queue discards Batch::process errors) will replace the
 log line with a structured per-batch outcome that consumers can observe and act on. The
 `tracing::warn!` is intentionally a log line, not the final design.
+## 2026-11-28 — Host-install CI premise corrected, not implemented (CI-GATES)
+
+**Ambiguous:** a prior session left "`#858` host-install CI job keeps hitting its 45-minute ceiling"
+as open work, implying a fix. Two problems with the premise. `#858` is a merged DENY PR
+(`deny/url-2.5.9`, merge `b6794c4`), not a CI issue, and the ceiling claim does not survive contact
+with the data: across the last 12 runs of `host-install.yml` the job executed 12m51s–18m30s against
+`timeout-minutes: 45` (`host-install.yml:52`), with no `timed_out` conclusion.
+
+**Chose:** document rather than change. The measured facts and the queue-supersession mechanism are
+in `docs/roadmap-notes.md` (the 2026-11-28 CI-GATES note), no workflow file was touched, and no
+`ROADMAP.md` box moved (`:88` and the PAC-11 sentence at `:59` both hold). Rationale: the only
+observed failures are Actions-side runner queue starvation and a `cancelled` at 55m00s
+(46165502098, 46055056276), which a `timeout-minutes` bump cannot touch; editing the ceiling would
+have bought nothing and would have made the note harder to write honestly.
+
+**Needs human (soft):** if main-push CI latency keeps costing an hour per three pushes, the lever is
+trigger volume or artifact reuse across `ci.yml`/`host-install.yml`/`container.yml`, not timeouts.
+That is a plan/quota and workflow-architecture call, left to the owner.
+
+**Open, deliberately not filed:** the 2026-11-28 `soak nightly` run 46162634614 failed at 54m01s
+(under its 60-minute ceiling) with `##[error]Process completed with exit code 143` in
+`Build the soak driver` after `Compiling weft-orchestration v0.4.0` and no rustc diagnostic. One
+occurrence, no repro, mechanism unresolved. Next nightly decides; a second occurrence gets an issue.
+
+## 2026-11-28 — One worker at a time, against the standing two-worker rule
+
+**Ambiguous:** `AGENTS.md` says keep two `parallel-worker` runs going at all times.
+**Chose:** one, and queued slice #868 instead. DeepThought is at 117 GB used of 124 GB with
+119 GB of swap already consumed and `MemAvailable` ≈ 7.6 GB; the local model server
+(`~/Strata/engine/strata --serve --pack iq3_s`) alone holds ~49 GB RSS. Two concurrent cargo builds
+plus that is a swap thrash that would take the model server, the worker and the main checkout's
+routine loop down together. The worker briefs therefore now carry `-j 2` and an instruction to check
+`free -g` before building and wait when available memory is under ~5 GB. Rationale: the two-worker
+rule exists to keep wall-clock on cheap paid models; if the builds thrash, the rule's own goal
+(throughput) is lost, so honouring it literally here is self-defeating. Recorded so the next session
+does not read the single-worker state as drift.
