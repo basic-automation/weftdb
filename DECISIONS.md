@@ -9625,3 +9625,20 @@ through `head -20`, so the pipeline hits fell off the end, and the persistence c
 counting how often a type name appeared near a constructor instead of following the write and
 read paths. For any "is X reachable / is X persisted" question the gate is the serialisation
 call and the deserialisation call, quoted with file and line.
+
+## 2026-11-28 — B-ANALYSIS-3: no migration for pre-fix pattern rows (#893)
+
+**Context.** The pattern fallback in `build_patterns_queue` used raw absolute maxima and
+no division at all, while `Batch::relative_analysis` used spans (`max - min`) and divided.
+The fix introduces `relative_from_vectors` as the single shared implementation.
+
+**Why no migration.** `Pattern`/`Relative` rows are persisted by
+`replace_dictionary_patterns` (`weftdb/src/types/database/inputs.rs:2507`) as
+`serde_json::to_string(relative)` and are re-loaded and re-written whole on each run
+(`load_dictionary` / `get_dictionary_patterns` → `replace_dictionary_patterns`). Pre-fix
+rows therefore get reconciled by the next successful full extraction, and pattern
+similarity/aggregates (`weftdb/src/types/pattern.rs` `compute_precomputed`, shape
+distance over `amplitudes`) are derived only from `vector().amplitude()`, so old raw
+vectors and new normalised ones simply stay separate patterns — correct degradation,
+not silent corruption. So: a `CHANGELOG.md` entry (fix + "aspects with pre-fix pattern
+rows need a re-extraction run; there is no automatic backfill") and no schema change.

@@ -893,23 +893,20 @@ pub async fn build_patterns_queue(database: &Database, aspect_id: &weftdb::Aspec
 			let occurrence = Occurrence::new(batch.metadata.aspect, batch.metadata.resolution, batch.metadata.size, batch.metadata.database_info.clone(), pattern_id, beginning, end);
 
 			// Extract relatives from active measurements that have analysis, or generate from vectors
-			let relatives: Vec<weftdb::Relative> = active_measurements.iter().find_map(|measurement| measurement.analysis()?.relative()).map_or_else(
-				|| {
-					// If no analysis data, generate relatives from measurement vectors
-					let vectors: Vec<_> = active_measurements.iter().filter_map(|measurement| measurement.vector()).collect();
-					if vectors.is_empty() {
-						Vec::new()
-					} else {
-						// Calculate max_x and max_y from all vectors
-						let max_x = vectors.iter().map(|v| v.location()).max().cloned().unwrap_or_else(|| BigDecimal::from(0));
-						let max_y = vectors.iter().map(|v| v.amplitude()).max().cloned().unwrap_or_else(|| BigDecimal::from(0));
-
-						// Create relatives from vectors
-						vectors.iter().map(|vector| weftdb::Relative::new((*vector).clone(), max_x.clone(), max_y.clone())).collect()
-					}
-				},
-				|_first_relative| active_measurements.iter().filter_map(|measurement| measurement.analysis()?.relative().cloned()).collect(),
-			);
+			// via the shared relative_from_vectors (single source of truth for span-and-divide).
+			let first_relative = active_measurements.iter().find_map(|measurement| measurement.analysis()?.relative());
+			let relatives: Vec<weftdb::Relative>;
+			if first_relative.is_some() {
+				relatives = active_measurements.iter().filter_map(|measurement| measurement.analysis()?.relative().cloned()).collect();
+			} else {
+				// No analysis data: generate relatives from measurement vectors
+				let vectors: Vec<_> = active_measurements.iter().filter_map(|measurement| measurement.vector()).collect();
+				if vectors.is_empty() {
+					relatives = Vec::new();
+				} else {
+					relatives = weftdb::relative_from_vectors(&vectors)?;
+				}
+			}
 
 			// Only create pattern if we have relatives
 			if !relatives.is_empty() {
