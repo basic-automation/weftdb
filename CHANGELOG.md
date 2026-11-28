@@ -8,6 +8,19 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 
 ## [Unreleased]
 
+### Test suites
+
+- B-ILP-3: an ILP round-trip suite (`weft-server/tests/ilp_roundtrip.rs`) — posts
+  fixtures through `POST /api/v1/storage/{aspect}/ilp`, reads rows back through
+  the points endpoint, and asserts numeric, precision, string/bool, escaped-name,
+  and refusal cases.
+  - Fixture corpus moved from workspace-root `tests/fixtures/` to
+    `weft-server/tests/fixtures/ilp/`.
+  - `out-of-domain.ilp` corrected: the 1024-digit decimal-domain bound is
+    **unreachable from ILP text** (an f64 overflows to `inf` before the domain
+    check runs); the fixture now documents this finding and asserts acceptance of
+    a large finite float.
+
 ## [0.4.0] - 2026-11-28
 
 ### Documentation

@@ -987,3 +987,17 @@ a published number would need a figure in `docs/reference.md` backed by a `bench
 reference drive (L120, `*(owner)*`) and a claims entry that satisfies §3 of `docs/benchmark-policy.md`. Repaired en route: the
 malformed heading at L844 of this file, a wrapped heading from the SEAL-HASH1 slice that had folded onto
 one line.
+
+## 2026-11-28 — ROB-6 decimal-domain bound is unreachable from ILP text (B-ILP-3)
+
+`MAX_PLAIN_DIGITS = 1_024` (`weft-physical-type/src/lib.rs:327`) guards the decimal domain
+on every ingest path, but an ILP float enters as an `f64`, and `1e1024` overflows to `inf`
+before the domain check runs — the non-finite guard (`is_non_finite_decimal_text`,
+`weft-physical-type/src/lib.rs:388`) refuses it first. The largest finite f64 expands to
+≈309 plain digits, well inside the bound. **The 1024-digit bound is reachable only from the
+JSON/decimal ingest path** (`weftdb/src/types/ingest.rs:179`), not from ILP text.
+
+This is not a bug — the f64 ceiling is `DBL_MAX`, and the decimal domain was set to 1024
+digits to accommodate JSON/big-decimal ingest. But the fixture `out-of-domain.ilp`
+previously asserted a `DecimalOutOfRange` that cannot occur, and the suite now documents
+the ceiling instead.

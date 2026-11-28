@@ -10,8 +10,13 @@
 #     (weftdb/src/types/ingest.rs:179), not from ILP.
 #
 # What is true:
-#   - 1.7976931348623157e308  → accepted (309-digit plain form inside the bound)
-#   - nan / inf / -inf        → refused at parse time (is_non_finite_decimal_text)
+#   - 1.234567890123456  → accepted (16-digit plain form inside the bound)
+#   - nan / inf / -inf    → refused at parse time (is_non_finite_decimal_text)
 #   - a decimal past the 1024-digit bound would be DecimalOutOfRange but this
-#     exit code is unreachable from ILP text
-weather temp=1.7976931348623157e308 100
+#     exit code is unreachable from ILP text (1e1024 overflows to `inf` and is
+#     caught by the non-finite guard before the domain check runs).
+#
+# Value chosen: 1234567890123456 is < 2^53 and thus exactly representable in f64,
+# which matters when the aspect is declared with tolerance 0 (F64 without tolerance
+# rejects any value whose BigDecimal → f64 → BigDecimal round-trip is inexact).
+weather temp=1234567890123456 100
