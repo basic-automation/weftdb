@@ -293,6 +293,7 @@ mod tests {
 			conn.execute("INSERT INTO t VALUES (1)", ()).await.expect("inserts");
 			conn.execute("COMMIT", ()).await.expect("commits");
 		}
+		drop(db);
 	}
 
 	async fn cache_size(conn: &turso::Connection) -> i64 {
