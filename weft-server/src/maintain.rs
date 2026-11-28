@@ -156,7 +156,7 @@ pub async fn reconcile_aspect(State(state): State<AppState>, Path(aspect): Path<
 	let metrics = state.metrics().clone();
 	let budget = state.memory_budget().clone();
 	drop(state);
-	let result = reconcile_aspect_inner(&store, &aspect, params.threshold, params.hot_cold, params.overlaps, params.split_min_bytes, &metrics, &budget).await;
+	let result = reconcile_aspect_inner(&store, &aspect, &params, &metrics, &budget).await;
 	drop(store);
 	result
 }
@@ -164,7 +164,7 @@ pub async fn reconcile_aspect(State(state): State<AppState>, Path(aspect): Path<
 /// The body of [`reconcile_aspect`], split out so the significant-`Drop`
 /// [`SegmentStore`](weftdb::SegmentStore) handle is dropped in the caller after
 /// the last use rather than held across the response construction.
-async fn reconcile_aspect_inner(store: &weftdb::SegmentStore, aspect: &str, threshold: Option<usize>, hot_cold: bool, overlaps: bool, split_min_bytes: Option<u64>, metrics: &crate::metrics::SharedMetrics, budget: &MemoryBudget) -> Result<Response, ApiError> {
+async fn reconcile_aspect_inner(store: &weftdb::SegmentStore, aspect: &str, params: &ReconcileParams, metrics: &crate::metrics::SharedMetrics, budget: &MemoryBudget) -> Result<Response, ApiError> {
 	if let Some(err) = check_budget_for_pass(budget, "reconcile_aspect", 1) {
 		return Err(err);
 	}
@@ -179,19 +179,19 @@ async fn reconcile_aspect_inner(store: &weftdb::SegmentStore, aspect: &str, thre
 	//   hot tail until the backlog reaches the threshold.
 	// - threshold: all-or-nothing — `Some(threshold)` gates the whole pass, `None` runs
 	//   it unconditionally; a gated call that holds is `false` (not a counted pass).
-	let (mode, triggered, reconciled, cold_reconciled, hot_reconciled) = if overlaps {
+	let (mode, triggered, reconciled, cold_reconciled, hot_reconciled) = if params.overlaps {
 		// `split_min_bytes` selects the split-not-rewrite floor; absent → the default
 		// 50 MiB QuestDB floor (small components always full-rewrite).
-		let removed = match split_min_bytes {
+		let removed = match params.split_min_bytes {
 			Some(min) => store.reconcile_overlaps_with_policy(aspect, weft_physical_type::SplitPolicy::new(min)).await.map_err(|err| maintenance_error(&err))?,
 			None => store.reconcile_overlaps(aspect).await.map_err(|err| maintenance_error(&err))?,
 		};
 		("overlaps", true, removed, 0, 0)
-	} else if hot_cold {
-		let outcome = store.reconcile_aspect_hot_cold(aspect, threshold.unwrap_or(1)).await.map_err(|err| maintenance_error(&err))?;
+	} else if params.hot_cold {
+		let outcome = store.reconcile_aspect_hot_cold(aspect, params.threshold.unwrap_or(1)).await.map_err(|err| maintenance_error(&err))?;
 		("hot_cold", true, outcome.total(), outcome.cold_reconciled, outcome.hot_reconciled)
 	} else {
-		let (triggered, reconciled) = match threshold {
+		let (triggered, reconciled) = match params.threshold {
 			Some(threshold) => store.reconcile_aspect_if_unsorted_exceeds(aspect, threshold).await.map_err(|err| maintenance_error(&err))?.map_or((false, 0), |reconciled| (true, reconciled)),
 			None => (true, store.reconcile_aspect(aspect).await.map_err(|err| maintenance_error(&err))?),
 		};
@@ -619,6 +619,7 @@ mod tests {
 	};
 	use tempfile::TempDir;
 	use tower::ServiceExt;
+	use weft_physical_type::{AspectSchema, PhysicalType, TimeUnit};
 	use weftdb::SegmentStore;
 
 	use crate::{app_with_state, test_support::*, AppState};
@@ -1233,7 +1234,7 @@ mod tests {
 		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
 		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
 		assert_eq!(json["code"], "over_budget", "body: {json}");
-		assert_eq!(retry_after, Some("1"));
+		assert_eq!(retry_after, Some("1".to_string()));
 	}
 
 	/// ROB-14 cut 4: a squash-aspect request with an exhausted memory budget
@@ -1251,7 +1252,7 @@ mod tests {
 		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
 		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
 		assert_eq!(json["code"], "over_budget", "body: {json}");
-		assert_eq!(retry_after, Some("1"));
+		assert_eq!(retry_after, Some("1".to_string()));
 	}
 
 	/// ROB-14 cut 4: a compact-aspect request with an exhausted memory budget
@@ -1269,7 +1270,7 @@ mod tests {
 		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
 		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
 		assert_eq!(json["code"], "over_budget", "body: {json}");
-		assert_eq!(retry_after, Some("1"));
+		assert_eq!(retry_after, Some("1".to_string()));
 	}
 
 	/// ROB-14 cut 4: the expired-purge daemon tick is deferred when the
