@@ -363,15 +363,7 @@ impl Batch {
 		// Check every measurement has a vector, preserving the old error message
 		// contract. The filter_map approach in the wip: commit would silently skip
 		// measurements without vectors and misalign the zip (defect #893 item 1).
-		let vectors: Vec<MeasurementVector> = self
-			.measurements
-			.iter()
-			.map(|m| {
-				m.vector().cloned().ok_or_else(|| {
-					anyhow::anyhow!("Location is not set for all measurements in the batch")
-				})
-			})
-			.collect::<Result<Vec<_>>>()?;
+		let vectors: Vec<MeasurementVector> = self.measurements.iter().map(|m| m.vector().cloned().ok_or_else(|| anyhow::anyhow!("Location is not set for all measurements in the batch"))).collect::<Result<Vec<_>>>()?;
 
 		let relatives = relative_from_vectors(&vectors)?;
 

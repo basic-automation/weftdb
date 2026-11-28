@@ -125,45 +125,23 @@ async fn relative_analysis_refuses_missing_vector() -> Result<()> {
 
 	// Three measurements. The middle one has no vector set.
 	let m0 = {
-		let mut m = BatchedMeasurement::new(Point {
-			timestamp: Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap(),
-			value: bd("100"),
-		});
+		let mut m = BatchedMeasurement::new(Point { timestamp: Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap(), value: bd("100") });
 		m.set_vector(MeasurementVector::new(bd("10"), bd("100")));
 		m
 	};
 	// m1 deliberately has NO vector
-	let m1 = BatchedMeasurement::new(Point {
-		timestamp: Utc.with_ymd_and_hms(2024, 1, 1, 0, 5, 0).unwrap(),
-		value: bd("200"),
-	});
+	let m1 = BatchedMeasurement::new(Point { timestamp: Utc.with_ymd_and_hms(2024, 1, 1, 0, 5, 0).unwrap(), value: bd("200") });
 	let m2 = {
-		let mut m = BatchedMeasurement::new(Point {
-			timestamp: Utc.with_ymd_and_hms(2024, 1, 1, 0, 10, 0).unwrap(),
-			value: bd("300"),
-		});
+		let mut m = BatchedMeasurement::new(Point { timestamp: Utc.with_ymd_and_hms(2024, 1, 1, 0, 10, 0).unwrap(), value: bd("300") });
 		m.set_vector(MeasurementVector::new(bd("30"), bd("300")));
 		m
 	};
 
-	let mut batch = Batch {
-		metadata: BatchMetatdata {
-			aspect: aspect_id,
-			resolution: splimes::Resolution::Minutes,
-			size: 3,
-			database_info: db_info,
-		},
-		measurements: vec![m0, m1, m2],
-		batch_id: BatchId::new(),
-		batch_hash: None,
-	};
+	let mut batch = Batch { metadata: BatchMetatdata { aspect: aspect_id, resolution: splimes::Resolution::Minutes, size: 3, database_info: db_info }, measurements: vec![m0, m1, m2], batch_id: BatchId::new(), batch_hash: None };
 
 	let err = batch.relative_analysis().expect_err("must reject missing vector");
 	let msg = err.to_string();
-	assert!(
-		msg.contains("Location is not set for all measurements in the batch"),
-		"expected old alignment-guard error, got: {msg}"
-	);
+	assert!(msg.contains("Location is not set for all measurements in the batch"), "expected old alignment-guard error, got: {msg}");
 
 	Ok(())
 }
