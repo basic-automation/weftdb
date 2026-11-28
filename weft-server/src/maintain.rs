@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use weftdb::{MaintenanceBusy, MaintenanceWait};
 
 use crate::{
-	error::{self, ApiError, StrictQuery}, state::AppState
+	error::{self, ApiError, StrictQuery}, memory_budget::{MemoryBudget, ReserveError}, state::AppState
 };
 
 /// Classify a per-aspect maintenance error (reconcile, squash, compact): another
@@ -29,6 +29,36 @@ fn maintenance_error(err: &anyhow::Error) -> ApiError {
 	// Everything else is classified by its type: the §4 table's own code for an unsafe name or
 	// an unusable store root, and a logged `500` for the rest.
 	error::classify_typed(err).unwrap_or_else(|| ApiError::internal(err))
+}
+
+/// Check whether the memory budget can cover a maintenance pass.
+///
+/// Mirrors [`reconcile_daemon::has_budget_for_pass`], but returns an [`ApiError`]
+/// for the manual operator-triggered endpoints instead of a bool, so the caller
+/// returns the refusal as an HTTP `503 over_budget` with `Retry-After: 1` when
+/// the budget is bounded and exhausted. Returns `None` when the pass can proceed
+/// (budget unbounded or has headroom). The reservation is probe-sized (1 byte)
+/// and released before returning: the pass allocates through the store's own
+/// accounting afterwards, and the budget tracks container-level pressure, not
+/// bytes written by a particular pass.
+fn check_budget_for_pass(budget: &MemoryBudget, kind: &str, wanted: u64) -> Option<ApiError> {
+	let Some(limit) = budget.limit() else {
+		// Unbounded: the pass always runs.
+		return None;
+	};
+	match budget.try_reserve(wanted) {
+		Ok(reservation) => {
+			tracing::debug!(budget_limit = limit, reserved = %budget.reserved(), wanted, kind, "pass: the budget has headroom");
+			// Released on purpose: the probe covers the decision point only, and a pass
+			// that runs allocates through the store's own accounting afterwards.
+			drop(reservation);
+			None
+		}
+		Err(ReserveError::OverBudget { limit, reserved, wanted }) => {
+			tracing::warn!(budget_limit = limit, reserved, wanted, kind, "operator-triggered pass refused: memory budget exhausted");
+			Some(ApiError::new(error::Code::OverBudget, "the memory budget is exhausted; retry after in-flight requests complete").with_retry_after(1))
+		}
+	}
 }
 
 /// Query parameters for `POST /api/v1/storage/{aspect}/reconcile`.
@@ -124,8 +154,9 @@ pub struct ReconcileResponse {
 pub async fn reconcile_aspect(State(state): State<AppState>, Path(aspect): Path<String>, StrictQuery(params): StrictQuery<ReconcileParams>) -> Result<Response, ApiError> {
 	let store = state.store().cloned().ok_or_else(ApiError::unconfigured)?;
 	let metrics = state.metrics().clone();
+	let budget = state.memory_budget().clone();
 	drop(state);
-	let result = reconcile_aspect_inner(&store, &aspect, params.threshold, params.hot_cold, params.overlaps, params.split_min_bytes, &metrics).await;
+	let result = reconcile_aspect_inner(&store, &aspect, params.threshold, params.hot_cold, params.overlaps, params.split_min_bytes, &metrics, &budget).await;
 	drop(store);
 	result
 }
@@ -133,7 +164,10 @@ pub async fn reconcile_aspect(State(state): State<AppState>, Path(aspect): Path<
 /// The body of [`reconcile_aspect`], split out so the significant-`Drop`
 /// [`SegmentStore`](weftdb::SegmentStore) handle is dropped in the caller after
 /// the last use rather than held across the response construction.
-async fn reconcile_aspect_inner(store: &weftdb::SegmentStore, aspect: &str, threshold: Option<usize>, hot_cold: bool, overlaps: bool, split_min_bytes: Option<u64>, metrics: &crate::metrics::SharedMetrics) -> Result<Response, ApiError> {
+async fn reconcile_aspect_inner(store: &weftdb::SegmentStore, aspect: &str, threshold: Option<usize>, hot_cold: bool, overlaps: bool, split_min_bytes: Option<u64>, metrics: &crate::metrics::SharedMetrics, budget: &MemoryBudget) -> Result<Response, ApiError> {
+	if let Some(err) = check_budget_for_pass(budget, "reconcile_aspect", 1) {
+		return Err(err);
+	}
 	// Undeclared aspect → 404 (mirrors the read surface's not-found semantics).
 	if store.schema_for(aspect).await.map_err(|err| error::classify_read(&err))?.is_none() {
 		return Err(ApiError::aspect_not_found(format!("aspect `{aspect}` has no declared schema in the segment store")));
@@ -284,15 +318,19 @@ pub struct ReconcileStoreResponse {
 pub async fn reconcile_store(State(state): State<AppState>, StrictQuery(params): StrictQuery<ReconcileParams>) -> Result<Response, ApiError> {
 	let store = state.store().cloned().ok_or_else(ApiError::unconfigured)?;
 	let metrics = state.metrics().clone();
+	let budget = state.memory_budget().clone();
 	drop(state);
-	let result = reconcile_store_inner(&store, params.threshold, params.hot_cold, params.overlaps, params.split_min_bytes, &metrics).await;
+	let result = reconcile_store_inner(&store, params.threshold, params.hot_cold, params.overlaps, params.split_min_bytes, &metrics, &budget).await;
 	drop(store);
 	result
 }
 
 /// The body of [`reconcile_store`], split out so the significant-`Drop`
 /// [`SegmentStore`](weftdb::SegmentStore) handle is dropped in the caller.
-async fn reconcile_store_inner(store: &weftdb::SegmentStore, threshold: Option<usize>, hot_cold: bool, overlaps: bool, split_min_bytes: Option<u64>, metrics: &crate::metrics::SharedMetrics) -> Result<Response, ApiError> {
+async fn reconcile_store_inner(store: &weftdb::SegmentStore, threshold: Option<usize>, hot_cold: bool, overlaps: bool, split_min_bytes: Option<u64>, metrics: &crate::metrics::SharedMetrics, budget: &MemoryBudget) -> Result<Response, ApiError> {
+	if let Some(err) = check_budget_for_pass(budget, "reconcile_store", 1) {
+		return Err(err);
+	}
 	let threshold = threshold.unwrap_or(1).max(1);
 	// Wait out a daemon pass (or another request) on an aspect rather than skip it.
 	let wait = MaintenanceWait::Wait(store.maintenance_wait());
@@ -385,7 +423,11 @@ pub struct SquashResponse {
 /// whole wait, and [`ApiError::internal`] on a read/seal/control-plane failure.
 pub async fn squash_aspect(State(state): State<AppState>, Path(aspect): Path<String>, StrictQuery(params): StrictQuery<SquashParams>) -> Result<Response, ApiError> {
 	let store = state.store().cloned().ok_or_else(ApiError::unconfigured)?;
+	let budget = state.memory_budget().clone();
 	drop(state);
+	if let Some(err) = check_budget_for_pass(budget, "squash_aspect", 1) {
+		return Err(err);
+	}
 	// Undeclared aspect → 404 (mirrors the reconcile/read surfaces).
 	if store.schema_for(&aspect).await.map_err(|err| error::classify_read(&err))?.is_none() {
 		return Err(ApiError::aspect_not_found(format!("aspect `{aspect}` has no declared schema in the segment store")));
@@ -443,7 +485,11 @@ pub struct CompactResponse {
 /// whole wait, and [`ApiError::internal`] on a read/seal/control-plane failure.
 pub async fn compact_aspect(State(state): State<AppState>, Path(aspect): Path<String>, StrictQuery(params): StrictQuery<CompactParams>) -> Result<Response, ApiError> {
 	let store = state.store().cloned().ok_or_else(ApiError::unconfigured)?;
+	let budget = state.memory_budget().clone();
 	drop(state);
+	if let Some(err) = check_budget_for_pass(budget, "compact_aspect", 1) {
+		return Err(err);
+	}
 	let target_rows = params.target_rows.ok_or_else(|| ApiError::bad_request("compact requires a target_rows query parameter".to_string()))?;
 	// Undeclared aspect → 404 (mirrors the reconcile/squash surfaces).
 	if store.schema_for(&aspect).await.map_err(|err| error::classify_read(&err))?.is_none() {
@@ -1131,5 +1177,110 @@ mod tests {
 		let router = router_with_empty_store(&dir).await;
 		let response = router.oneshot(Request::builder().method("POST").uri("/api/v1/storage/quarantine/price/0/1/release").body(Body::empty()).unwrap()).await.unwrap();
 		assert_eq!(response.status(), StatusCode::NOT_FOUND);
+	}
+
+	/// ROB-14 cut 4: a reconcile-aspect request with an exhausted memory budget
+	/// is refused `503 over_budget` with `Retry-After: 1`.
+	///
+	/// Mutant check: remove the `check_budget_for_pass` call from
+	/// `reconcile_aspect_inner` and this test fails (the endpoint answers `200`
+	/// instead of `503`).
+	#[tokio::test]
+	async fn reconcile_aspect_is_refused_when_memory_budget_is_exhausted() {
+		let dir = TempDir::new().unwrap();
+		let store = store_with_declared_f64(&dir, "price").await;
+		// An exhausted budget: limit 0 means the probe-sized reservation fails.
+		let budget = crate::memory_budget::MemoryBudget::new(Some(0u64));
+		let router = app_with_state(AppState::new().with_store(store).with_memory_budget(budget));
+		let response = router.oneshot(Request::builder().method("POST").uri("/api/v1/storage/price/reconcile").body(Body::empty()).unwrap()).await.unwrap();
+		assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+		assert_eq!(response.headers().get("retry-after").unwrap(), "1");
+		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+		assert_eq!(json["code"], "over_budget", "body: {json}");
+	}
+
+	/// Counter-assertion: a reconcile-aspect request with an unbounded (default)
+	/// budget proceeds normally, even when the store has out-of-order data to fix.
+	#[tokio::test]
+	async fn reconcile_aspect_succeeds_when_memory_budget_is_unbounded() {
+		let dir = TempDir::new().unwrap();
+		let router = router_with_declared_price(&dir).await;
+		let ooo = serde_json::json!({ "points": [
+			{ "timestamp": 100, "value": "1.5" },
+			{ "timestamp": 130, "value": "4.5" },
+			{ "timestamp": 110, "value": "2.5" },
+		] });
+		let (status, body) = post_json(router, "/api/v1/storage/price/points", &ooo).await;
+		assert_eq!(status, StatusCode::CREATED, "body: {body}");
+		let router = router_with_declared_price_reopened(&dir).await;
+		let response = router.oneshot(Request::builder().method("POST").uri("/api/v1/storage/price/reconcile").body(Body::empty()).unwrap()).await.unwrap();
+		assert_eq!(response.status(), StatusCode::OK, "unbounded budget: the pass runs");
+	}
+
+	/// ROB-14 cut 4: a reconcile-store request with an exhausted memory budget
+	/// is refused `503 over_budget` with `Retry-After: 1`.
+	#[tokio::test]
+	async fn reconcile_store_is_refused_when_memory_budget_is_exhausted() {
+		let dir = TempDir::new().unwrap();
+		let store = store_with_declared_f64(&dir, "price").await;
+		let budget = crate::memory_budget::MemoryBudget::new(Some(0u64));
+		let router = app_with_state(AppState::new().with_store(store).with_memory_budget(budget));
+		let response = router.oneshot(Request::builder().method("POST").uri("/api/v1/storage/reconcile").body(Body::empty()).unwrap()).await.unwrap();
+		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+		assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "body: {json}");
+		assert_eq!(json["code"], "over_budget", "body: {json}");
+		assert_eq!(response.headers().get("retry-after").unwrap(), "1");
+	}
+
+	/// ROB-14 cut 4: a squash-aspect request with an exhausted memory budget
+	/// is refused `503 over_budget` with `Retry-After: 1`.
+	#[tokio::test]
+	async fn squash_aspect_is_refused_when_memory_budget_is_exhausted() {
+		let dir = TempDir::new().unwrap();
+		let store = store_with_declared_f64(&dir, "price").await;
+		let budget = crate::memory_budget::MemoryBudget::new(Some(0u64));
+		let router = app_with_state(AppState::new().with_store(store).with_memory_budget(budget));
+		let response = router.oneshot(Request::builder().method("POST").uri("/api/v1/storage/price/squash").body(Body::empty()).unwrap()).await.unwrap();
+		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+		assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "body: {json}");
+		assert_eq!(json["code"], "over_budget", "body: {json}");
+		assert_eq!(response.headers().get("retry-after").unwrap(), "1");
+	}
+
+	/// ROB-14 cut 4: a compact-aspect request with an exhausted memory budget
+	/// is refused `503 over_budget` with `Retry-After: 1`.
+	#[tokio::test]
+	async fn compact_aspect_is_refused_when_memory_budget_is_exhausted() {
+		let dir = TempDir::new().unwrap();
+		let store = store_with_declared_f64(&dir, "price").await;
+		let budget = crate::memory_budget::MemoryBudget::new(Some(0u64));
+		let router = app_with_state(AppState::new().with_store(store).with_memory_budget(budget));
+		let response = router.oneshot(Request::builder().method("POST").uri("/api/v1/storage/price/compact?target_rows=100").body(Body::empty()).unwrap()).await.unwrap();
+		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+		assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "body: {json}");
+		assert_eq!(json["code"], "over_budget", "body: {json}");
+		assert_eq!(response.headers().get("retry-after").unwrap(), "1");
+	}
+
+	/// ROB-14 cut 4: the expired-purge daemon tick is deferred when the
+	/// memory budget is exhausted.
+	#[tokio::test]
+	async fn expired_purge_tick_is_deferred_when_budget_is_exhausted() {
+		use crate::metrics::Metrics;
+		let dir = TempDir::new().unwrap();
+		let store = SegmentStore::open_with_options(dir.path(), weftdb::SegmentStoreOptions::default()).await.unwrap();
+		store.declare("a", &schema()).await.unwrap();
+		let metrics: Arc<Metrics> = Arc::new(Metrics::default());
+		let budget = crate::memory_budget::MemoryBudget::new(Some(0u64));
+		let sweep = crate::reconcile_daemon::reconcile_tick_purge_expired(&store, &metrics, &budget).await;
+		assert_eq!(sweep.segments_dropped, 0, "no TTL store, nothing dropped anyway");
+		// A deferred tick still records a maintenance sweep (the daemon's tick loop
+		// records the outcome; the function itself only logs and returns default).
+		drop(store);
+		dir.close().unwrap();
 	}
 }

@@ -2412,6 +2412,52 @@ mod tests {
 		assert_eq!(json["code"], "overloaded", "body: {json}");
 	}
 
+	/// ROB-14 cut 4: an ingest request with an exhausted memory budget
+	/// is refused `503 over_budget` with `Retry-After: 1` before any
+	/// handler runs (the reservation is taken in the [`IngestBody`]
+	/// constructor, before body bytes are read).
+	///
+	/// Mutant check: remove the `try_reserve` call from the
+	/// `IngestBody` constructor and this test fails (the endpoint answers
+	/// `413` or `201` instead of `503`).
+	#[tokio::test]
+	async fn ingest_is_refused_when_memory_budget_is_exhausted() {
+		let dir = TempDir::new().unwrap();
+		let store = store_with_declared_f64(&dir, "price").await;
+		// A tight budget of 8 bytes: the refusal comes from the memory
+		// budget, not the in-flight ingest budget (which is still at
+		// default, so it would admit the body).
+		let budget = crate::memory_budget::MemoryBudget::new(Some(8u64));
+		let router = app_with_state(AppState::new().with_store(store).with_memory_budget(budget));
+		let payload = serde_json::to_vec(&price_batch()).unwrap();
+		let response = router.oneshot(Request::builder().method("POST").uri("/api/v1/storage/price/points").header("content-type", "application/json").header("content-length", payload.len().to_string()).body(Body::from(payload)).unwrap()).await.unwrap();
+		assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+		assert_eq!(response.headers().get("retry-after").unwrap(), "1");
+		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+		assert_eq!(json["code"], "over_budget", "body: {json}");
+	}
+
+	/// Counter-assertion: an ingest whose body fits in the memory budget
+	/// succeeds (the request falls within the budget and does not hit a
+	/// `503 over_budget`).
+	#[tokio::test]
+	async fn ingest_succeeds_when_memory_budget_accommodates_the_body() {
+		let dir = TempDir::new().unwrap();
+		let store = store_with_declared_f64(&dir, "price").await;
+		// A generous budget (1 MiB) easily covers a tiny points body.
+		// 1 MiB easily covers a tiny points body.
+		let budget = crate::memory_budget::MemoryBudget::new(Some(1024u64 * 1024u64));
+		let router = app_with_state(AppState::new().with_store(store).with_memory_budget(budget));
+		let payload = serde_json::to_vec(&price_batch()).unwrap();
+		let response = router.oneshot(Request::builder().method("POST").uri("/api/v1/storage/price/points").header("content-type", "application/json").header("content-length", payload.len().to_string()).body(Body::from(payload)).unwrap()).await.unwrap();
+		let status = response.status();
+		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+		assert_eq!(status, StatusCode::CREATED, "body: {json}");
+		assert_eq!(json["aspect"], "price");
+	}
+
 	#[test]
 	fn ingest_config_parses_and_refuses_zero() {
 		let config = super::IngestConfig::from_env_values(Some("1024"), Some("2048"), Some("40"), Some("8192"), Some("90")).expect("valid");

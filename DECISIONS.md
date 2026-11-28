@@ -4,6 +4,37 @@ Judgement calls made while working the 1.0 buildout, where the instruction set w
 self-conflicting and the choice is not visible in the diff. Recorded so the next session does not
 re-litigate them, and so a reader of a ticked roadmap item can see what it was decided to mean.
 
+## 2026-11-28 — ROB-14 cut 4 (#827): fsck_store and quarantine purge endpoints are deliberately unbudgeted
+
+**Context.** The brief for cut 4 named every manual maintenance entry point
+(`reconcile_aspect`, `reconcile_store`, `squash_aspect`, `compact_aspect`) and the
+expired-row purge path, but was silent on `fsck_store` (the HTTP `POST
+/api/v1/storage/fsck` handler) and the quarantine purge endpoints (`reconcile_aspect`
+handles quarantine purge — no separate endpoints).
+
+**Chosen: `fsck_store` stays unbudgeted.** Repair is exactly the situation where a
+memory-budget refusal would do the most harm — the store may already be damaged, and
+the operator's intent is to diagnose and recover. The fsck path reads segments, checks
+integrity, and does not write large intermediate data proportional to the segments it
+checks; its peak memory use is bounded by one segment at a time and by the quarantine
+list, both independently limited. Making the budget check a requirement would mean a
+stressed server cannot even answer a diagnostic request, which is a worse outcome
+than a large fsck allocation pushing RSS higher momentarily.
+
+**Chosen: the quarantine purge endpoints are unbudgeted by the same reasoning.**
+A quarantine purge (`reconcile_aspect` with `WEFT_RECONCILE_QUARANTINE=true`) removes
+quarantined segment files from disk — it is a metadata-and-unlink operation that does
+not allocate memory proportional to the segments it removes. This is consistent with
+how `reconcile_aspect` already treats quarantine purge as a quick pass that does not
+read segment content.
+
+**Not decided: a future cut could add a coarse budget check to fsck_store that only
+refuses when the budget is critically low (< one-segment-worth).** The trade-off is
+that a half-budget check would be a more nuanced policy than "repair always runs, and
+the OS kills us if we are wrong", and no operator has asked for it. This document
+records the judgement; the ROADMAP line and the `docs/limits-overload-evidence.md`
+known-gap section name the exclusion.
+
 ## 2026-11-17 — SOA-15 part 2: the TTL lane opens its own store; it does not use the soak NullServer (ISSUE #727)
 
 **Context.** The 1.0 plan names SOA-15 part 2 as an exercise of the store's row-level TTL

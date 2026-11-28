@@ -406,7 +406,12 @@ pub async fn reconcile_tick_squash(store: &SegmentStore, metrics: &SharedMetrics
 /// When the store's policy is [`RowExpiryPolicy::NoExpiry`](weftdb::RowExpiryPolicy::NoExpiry),
 /// `purge_expired` itself returns an empty sweep with no work to do, so this
 /// tick is a no-op that records only the maintenance sweep.
-pub async fn reconcile_tick_purge_expired(store: &SegmentStore, metrics: &SharedMetrics) -> ExpirySweep {
+pub async fn reconcile_tick_purge_expired(store: &SegmentStore, metrics: &SharedMetrics, budget: &MemoryBudget) -> ExpirySweep {
+	if !has_budget_for_pass(budget, "expired-purge", 1) {
+		tracing::debug!("expired-purge tick deferred: memory budget exhausted");
+		metrics.record_maintenance_sweep(true, 0, 0, 0);
+		return ExpirySweep::default();
+	}
 	let now = now_ns();
 	let span = tracing::info_span!("reconcile.tick", kind = "expired-purge", aspects = tracing::field::Empty, rows_expired = tracing::field::Empty, segments_dropped = tracing::field::Empty, partial_segments = tracing::field::Empty, failed = tracing::field::Empty, busy = tracing::field::Empty, tripped = tracing::field::Empty, cancelled = tracing::field::Empty);
 	let sweep = match store.purge_expired(now).instrument(span.clone()).await {
@@ -550,7 +555,7 @@ pub fn spawn_reconcile_daemon(store: Arc<SegmentStore>, metrics: SharedMetrics, 
 			}
 			// Always run the expired-row purge (TTL-CUT4 / #785) after the other sweeps.
 			// When the store's policy is NoExpiry, purge_expired returns cheaply with no work.
-			let purge = reconcile_tick_purge_expired(&store, &metrics).await;
+			let purge = reconcile_tick_purge_expired(&store, &metrics, &budget).await;
 			if purge.segments_dropped > 0 {
 				println!("reconcile daemon (expired-purge): {} aspect(s) cleaned, {} segment(s) dropped, {} partial segment(s)", purge.aspects_cleaned.len(), purge.segments_dropped, purge.partial_segments);
 			}
@@ -971,7 +976,8 @@ mod tests {
 		let now_s = now_ns() / 1_000_000_000;
 		store.seal("a", &schema(), &[now_s - 5, now_s - 3, now_s - 1], &[bd("4"), bd("5"), bd("6")]).await.unwrap();
 		let metrics: SharedMetrics = Arc::new(Metrics::default());
-		let sweep = reconcile_tick_purge_expired(&store, &metrics).await;
+		let budget = MemoryBudget::new(None);
+		let sweep = reconcile_tick_purge_expired(&store, &metrics, &budget).await;
 		assert_eq!(sweep.segments_dropped, 1, "the 1970 frame is expired under any clock: {sweep:?}");
 		assert!(sweep.aspects_cleaned.contains(&"a".to_string()), "the aspect is reported as cleaned");
 		store.reap(weftdb::MaintenanceWait::Skip).await.unwrap();
@@ -990,7 +996,8 @@ mod tests {
 		store.declare("a", &schema()).await.unwrap();
 		store.seal("a", &schema(), &[60_i64, 70, 79], &[bd("1"), bd("2"), bd("3")]).await.unwrap();
 		let metrics: SharedMetrics = Arc::new(Metrics::default());
-		let sweep = reconcile_tick_purge_expired(&store, &metrics).await;
+		let budget = MemoryBudget::new(None);
+		let sweep = reconcile_tick_purge_expired(&store, &metrics, &budget).await;
 		assert_eq!(sweep.segments_dropped, 0, "no TTL, nothing dropped: {sweep:?}");
 		assert!(sweep.aspects_cleaned.is_empty(), "no TTL, no aspect is reported as cleaned");
 		assert_eq!(metrics.snapshot().maintenance.sweeps, 1, "the tick still counts as a sweep");
