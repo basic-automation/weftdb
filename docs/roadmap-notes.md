@@ -987,3 +987,45 @@ a published number would need a figure in `docs/reference.md` backed by a `bench
 reference drive (L120, `*(owner)*`) and a claims entry that satisfies §3 of `docs/benchmark-policy.md`. Repaired en route: the
 malformed heading at L844 of this file, a wrapped heading from the SEAL-HASH1 slice that had folded onto
 one line.
+
+## 2026-11-28 — Host-install CI: the 45-minute ceiling is not what bites (CI-GATES)
+
+A previous session carried the working assumption that the `host-install` job "keeps hitting its
+45-minute ceiling", with PR #836 (squash into #836, merged 2026-11-20) having raised the test matrix
+to 75 minutes (`ci.yml:265`, was 45) and left `.github/workflows/host-install.yml:52` at
+`timeout-minutes: 45`. Measured against the last 12 scheduled/push runs of that workflow, the
+assumption is false, and no roadmap line is written to be corrected: **no box moved here**.
+
+**What the job actually costs on a runner.** `host-install.yml:49` is `ubuntu-latest`, one job
+(`test`, named `host-install`). Job wall time, `started_at` → `completed_at`, all `success`:
+`14m14s` (46172611642, 2026-11-28 17:50), `13m02s` (46167661861, on `p13/soak-growth-fixes`),
+`14m03s` (46165759633), `12m51s` (46163396586), `17m33s` (46121084240), `15m51s` (46116944748),
+`14m41s` (45882712239), `14m46s` (45687144765), `17m32s` (45480553997), `18m30s` (45480396708).
+Worst observed 18m30s against a 45-minute ceiling: 41% of it. Across 12 runs there is no
+`timed_out` conclusion and no run that executed more than a fifth of the ceiling. The ceiling is
+slack, and raising it would change nothing.
+
+**What is actually lost is the runner queue.** Two of the twelve end `cancelled` after exactly
+`55m00s` of job wall time: 46165502098 (2026-11-28 16:30:25 → 17:25:25) and 46055056276
+(2026-11-27 19:12:32 → 20:07:32). In 46165502098 the steps through
+`Run dtolnay/rust-toolchain@…` had finished by 16:30:39, so it held a runner and did the work; it was
+still marked `cancelled` at the 55-minute mark, three seconds before its successor 46165759633
+(created 16:33:08) finally got a runner at 17:25:28 — a 52m20s wait. `host-install.yml:44` sets
+`cancel-in-progress: ${{ github.event_name == 'pull_request' }}`, so nothing in that workflow
+cancels itself on `main`; the cancellation and the queue wait arrive together from the Actions
+side, not from the workflow. The cost shows up as three main pushes in 90 minutes where the
+third one's `Host install` result arrives 66 minutes after it was pushed.
+
+**Adjacent, unresolved.** The 2026-11-28 `soak nightly` run 46162634614 failed
+(job `ubuntu-latest soak`, 15:58:24 → 16:52:25, 54m01s, inside the 60-minute
+`soak.yml:65` ceiling). `Build the soak driver` died with
+`##[error]Process completed with exit code 143` at 16:07:51, the last compiled line being
+`Compiling weft-orchestration v0.4.0`; there is no rustc diagnostic in the step, so the build was
+terminated from outside rather than failing. It is in the same 15:58–17:25 UTC window as the two
+host-install cancellations, which is suggestive and not proof. Left open deliberately: the next
+nightly decides whether this is a one-off, and the roadmap stays silent until then.
+
+**Tick audit.** `ROADMAP.md:88` (`- [x] **CI**`) and the Phase 9 sentence at `ROADMAP.md:59`
+("a systemd unit with host-install CI (**PAC-11**)") assert that the gate exists and is green on
+`main`; on this evidence both hold, so both stay ticked, and the queue behaviour above is recorded
+rather than ticked because no roadmap line claims anything about CI latency.
