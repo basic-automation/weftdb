@@ -1212,9 +1212,9 @@ work.
 The earlier audit item about guarding `end_idx > values.len()` in the relative-distance
 code does not apply. `relative_from_vectors` has no index parameters — its signature is
 `relative_from_vectors(vectors: &[MeasurementVector]) -> Result<Vec<Relative>>`
-(`weftdb/src/types/relative.rs:80`). A grep for `end_idx` across `weftdb/*.rs` returns
-only a prose mention in the test comment at
-`weftdb/tests/relative_from_vectors_tests.rs:112`, which was a thought experiment about
+(`weftdb/src/types/relative.rs:80`). A grep for `end_idx` across `*.rs` finds it only in prose
+comments — `weftdb/tests/relative_from_vectors_tests.rs:112`, and
+`weft-orchestration/tests/pattern_relative_conformance.rs:424` and `:433` — all of them a thought experiment about
 how a sub-slice caller could mis-invoke the function; no parameter named `end_idx` exists
 in any source file. There is no caller-side bound to check, and therefore no debt to clear.
 (2026-11-29)
