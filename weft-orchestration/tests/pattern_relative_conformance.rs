@@ -14,9 +14,9 @@ use chrono::{Duration, TimeZone, Utc};
 use serial_test::serial;
 use splimes::{Point, Resolution, Spline};
 use uuid::Uuid;
-use weft_orchestration::{build_patterns_queue, DictionaryConstraints};
+use weft_orchestration::{build_patterns_queue, build_processed_batch_queue_with_report, BatchFailureReason, DictionaryConstraints};
 use weftdb::{
-	database::traits::{AspectStructure, DatabaseStructure, Inputs}, relative_from_vectors, Analysis, AspectId, Batch, BatchedMeasurement, Database, DatasetId, Dictionary, InputMeasurement, MeasurementVector, Relative
+	database::traits::{AspectStructure, DatabaseStructure, Inputs}, relative_from_vectors, Analysis, AspectId, Batch, BatchId, BatchedMeasurement, Database, DatasetId, Dictionary, InputMeasurement, MeasurementVector, Relative
 };
 
 /// Points `WEFT_DATA_DIR` at one temp dir for this test binary.
@@ -252,5 +252,192 @@ async fn pattern_fallback_propagates_zero_span_error() -> Result<()> {
 	// Verify that the dictionary holds no patterns (zero-span batch was skipped).
 	assert!(dictionary.patterns().is_empty(), "zero-span batch must not produce a pattern");
 
+	Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Helpers for the conformance debt tests below
+// ---------------------------------------------------------------------------
+
+/// A batch that fails processing because its amplitude span is zero (both
+/// measurements have the same value, so `relative_from_vectors` returns
+/// `Err("span is zero")`).
+fn conformance_failing_batch(aspect_id: &AspectId) -> Batch {
+	let mut m0 = BatchedMeasurement::new(Point::new(Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap(), bd("100")));
+	m0.set_vector(MeasurementVector::new(bd("10"), bd("100")));
+	let mut m1 = BatchedMeasurement::new(Point::new(Utc.with_ymd_and_hms(2024, 1, 1, 0, 1, 0).unwrap(), bd("100")));
+	m1.set_vector(MeasurementVector::new(bd("20"), bd("100")));
+
+	let meta = weftdb::BatchMetatdata { aspect: *aspect_id, resolution: Resolution::Minutes, size: 2, database_info: weftdb::DatabaseInfo::new("test".into(), "/tmp".into()) };
+	let mut batch = Batch { metadata: meta, measurements: vec![m0, m1], batch_id: BatchId::new(), batch_hash: None };
+	batch.initialize_measurement_vectors().ok();
+	batch
+}
+
+/// Write a batch directly into the unprocessed batches table with a
+/// caller-provided (possibly NULL) `batch_hash`, bypassing the dedupe check.
+async fn conformance_insert_batch_raw(db: &Database, aspect_id: &AspectId, batch: &Batch, batch_hash: Option<&str>) -> Result<()> {
+	let unproc_db = db.get_unprocessed_batches_db(aspect_id).await?;
+	let measurements_json = serde_json::to_string(&batch.measurements)?;
+	let sql = "INSERT INTO batches (id, aspect_id, database_id, size, resolution, measurements, batch_hash, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)";
+	let now = chrono::Utc::now().timestamp_millis();
+	let conn = unproc_db.connect()?;
+	drop(unproc_db);
+	conn.execute(sql, turso::params![batch.batch_id().to_string(), aspect_id.as_uuid().to_string(), db.id().to_string(), i64::try_from(batch.metadata.size)?, "Minutes", measurements_json, batch_hash.map(String::from), now,]).await.map_err(|e| anyhow::anyhow!("conformance_insert_batch_raw: {e}"))?;
+	Ok(())
+}
+
+/// Count rows in a database table.
+async fn conformance_count_rows(conn: &turso::Connection, table: &str) -> Result<i64> {
+	let sql = format!("SELECT COUNT(*) FROM {table}");
+	let mut rows = conn.query(&sql, turso::params![]).await.map_err(|e| anyhow::anyhow!("count {table}: {e}"))?;
+	let row = rows.next().await?.ok_or_else(|| anyhow::anyhow!("no row from COUNT"))?;
+	row.get::<i64>(0).map_err(|e| anyhow::anyhow!("read count: {e}"))
+}
+
+// ---------------------------------------------------------------------------
+// Test 7: failing batch with stored hash → tombstoned, not re-reported.
+//
+// An unprocessed batch whose `batch_hash` is set (non-NULL) fails processing.
+// `build_processed_batch_queue_with_report` records the hash in
+// `extracted_batches` and removes the batch from the unprocessed queue.
+// A second run finds nothing to report.
+// ---------------------------------------------------------------------------
+#[serial]
+#[tokio::test]
+async fn conformance_tombstone_with_hash_batch() -> Result<()> {
+	let uuid_suffix = Uuid::new_v4().simple().to_string();
+	let db_name = format!("test_c_tombstone_hash_{uuid_suffix}");
+	let (db, aspect_id) = setup_test_db(&db_name).await?;
+
+	let batch = conformance_failing_batch(&aspect_id);
+	db.insert_unprocessed_batch(&aspect_id, &batch).await?;
+
+	let report = build_processed_batch_queue_with_report(&db, &aspect_id).await?;
+	assert_eq!(report.processed, [] as [BatchId; 0], "no batch should succeed");
+	assert_eq!(report.failed.len(), 1, "one failure expected");
+	assert_eq!(report.failed[0].reason, BatchFailureReason::ZeroSpan);
+
+	// (a) The hash appears in extracted_batches.
+	let proc_db = db.get_processed_batches_db(&aspect_id).await?;
+	let proc_conn = proc_db.connect()?;
+	drop(proc_db);
+	let hash_count = conformance_count_rows(&proc_conn, "extracted_batches").await?;
+	assert_eq!(hash_count, 1, "tombstone must be recorded in extracted_batches");
+
+	// (b) The batch row is gone from the unprocessed queue.
+	let unproc_db = db.get_unprocessed_batches_db(&aspect_id).await?;
+	let unproc_conn = unproc_db.connect()?;
+	drop(unproc_db);
+	let batch_count = conformance_count_rows(&unproc_conn, "batches").await?;
+	assert_eq!(batch_count, 0, "unprocessed queue must be empty after tombstone");
+
+	// (c) A second run does not report it again.
+	let report2 = build_processed_batch_queue_with_report(&db, &aspect_id).await?;
+	assert!(report2.failed.is_empty(), "no re-failures expected");
+	assert_eq!(report2.processed, [] as [BatchId; 0], "no re-processed batches expected");
+
+	Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Test 8: failing batch with NULL batch_hash → no tombstone, re-reportable.
+//
+// A batch whose stored `batch_hash` column is NULL is deleted with no
+// tombstone.  Re-queuing the same row means it fails again, because
+// `extracted_batches` is empty.
+// ---------------------------------------------------------------------------
+#[serial]
+#[tokio::test]
+async fn conformance_failing_batch_without_hash_is_re_reportable() -> Result<()> {
+	let uuid_suffix = Uuid::new_v4().simple().to_string();
+	let db_name = format!("test_c_no_hash_rereport_{uuid_suffix}");
+	let (db, aspect_id) = setup_test_db(&db_name).await?;
+
+	let batch = conformance_failing_batch(&aspect_id);
+	conformance_insert_batch_raw(&db, &aspect_id, &batch, None).await?;
+
+	// First run — it fails.
+	let report = build_processed_batch_queue_with_report(&db, &aspect_id).await?;
+	assert_eq!(report.processed, [] as [BatchId; 0]);
+	assert_eq!(report.failed.len(), 1);
+	assert_eq!(report.failed[0].reason, BatchFailureReason::ZeroSpan);
+
+	// The tombstone table stays empty (NULL hash → no tombstone).
+	let proc_db = db.get_processed_batches_db(&aspect_id).await?;
+	let proc_conn = proc_db.connect()?;
+	drop(proc_db);
+	let hash_count = conformance_count_rows(&proc_conn, "extracted_batches").await?;
+	assert_eq!(hash_count, 0, "NULL hash must not create a tombstone");
+
+	// Insert the same batch again (NULL hash → no dedupe).
+	conformance_insert_batch_raw(&db, &aspect_id, &batch, None).await?;
+
+	// Second run — the same batch fails again (no tombstone to skip it).
+	let report2 = build_processed_batch_queue_with_report(&db, &aspect_id).await?;
+	assert_eq!(report2.processed, [] as [BatchId; 0]);
+	assert_eq!(report2.failed.len(), 1, "must be re-reported");
+	assert_eq!(report2.failed[0].reason, BatchFailureReason::ZeroSpan);
+
+	Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Test 9: hash already in extracted_batches → queue dedupe skips the batch.
+//
+// Insert a failing batch via `insert_unprocessed_batch` (which computes the
+// hash).  After the first run tombstoned it, a second call to
+// `insert_unprocessed_batch` with the same batch finds the hash in
+// `extracted_batches` and skips insertion.  A second report run finds
+// nothing to process.
+//
+// This is the queue-level dedupe that the tombstone exists to serve.
+// ---------------------------------------------------------------------------
+#[serial]
+#[tokio::test]
+async fn conformance_hash_in_extracted_skips_queue_insertion() -> Result<()> {
+	let uuid_suffix = Uuid::new_v4().simple().to_string();
+	let db_name = format!("test_c_extracted_skip_{uuid_suffix}");
+	let (db, aspect_id) = setup_test_db(&db_name).await?;
+
+	// First failing batch → tombstoned after the report.
+	let batch = conformance_failing_batch(&aspect_id);
+	db.insert_unprocessed_batch(&aspect_id, &batch).await?;
+	let report = build_processed_batch_queue_with_report(&db, &aspect_id).await?;
+	assert_eq!(report.failed.len(), 1);
+	assert_eq!(report.processed, [] as [BatchId; 0]);
+
+	// Try to insert the same batch again.  The dedupe (`queue_batch_unless_known`)
+	// checks `extracted_batches` and skips it.
+	db.insert_unprocessed_batch(&aspect_id, &batch).await?;
+
+	// Second report run: nothing in the unprocessed queue, so nothing to report.
+	let report2 = build_processed_batch_queue_with_report(&db, &aspect_id).await?;
+	assert!(report2.failed.is_empty(), "duplicate batch must be skipped by queue dedupe; got {} failures", report2.failed.len());
+	assert_eq!(report2.processed, [] as [BatchId; 0]);
+
+	Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Test 10: single vector in `relative_from_vectors` (equivalent of
+// `end_idx > values.len()`) must not panic.
+//
+// A call with one `MeasurementVector` produces a zero span (the only
+// location is also the min and max, so span_x = 0).  The function returns
+// `Err` with "span is zero".
+//
+// This pins the current behaviour: a single-element slice is rejected
+// gracefully with an error, not a panic.  The boundary case is named for
+// the scenario a calling context would create by passing a sub-slice with
+// `end_idx > values.len()`, which from `relative_from_vectors`'s
+// perspective is just a short slice.
+// ---------------------------------------------------------------------------
+#[tokio::test]
+async fn conformance_single_vector_does_not_panic() -> Result<()> {
+	let vectors = vec![MeasurementVector::new(bd("10"), bd("100"))];
+	let err = relative_from_vectors(&vectors).expect_err("single vector must error");
+	let msg = err.to_string();
+	assert!(msg.to_lowercase().contains("span is zero"), "single vector must produce a zero-span error, got: {msg}");
 	Ok(())
 }
