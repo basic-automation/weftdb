@@ -256,7 +256,11 @@ async fn main() -> anyhow::Result<()> {
 		// interval, and a 12-hour query has no window inside the tiny scale's hour.
 		let cpu = tsbs::load_cpu(path, i64::MAX)?;
 		eprintln!("weft-xbench: tsbs queries over {} hosts, {} readings from {}", cpu.hosts.len(), cpu.len(), path.display());
-		report.tsbs_queries = weft_xbench::run_tsbs_queries(&cpu, &tsbs::TsbsQuery::ALL, cli.reps, cli.seed).await?;
+		let (queries, skipped) = cpu.queries();
+		for (query, why) in &skipped {
+			eprintln!("weft-xbench: tsbs query {} not timed: {why}", query.name());
+		}
+		report.tsbs_queries = weft_xbench::run_tsbs_queries(&cpu, &queries, cli.reps, cli.seed).await?;
 	}
 
 	std::fs::create_dir_all(&cli.out)?;

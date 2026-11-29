@@ -8,6 +8,17 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **`weft-xbench --tsbs-queries` times TSBS `cpu-max-all-32-24` when the file can answer it
+  (TAG-12, #341):** the per-hour MAX of all ten CPU fields over 32 random hosts and 24 hours,
+  gated against the in-memory reference like the other query types. It runs only on a file with
+  at least 32 hosts and more than 24 hours of readings. On a smaller file, such as the 10-host
+  reference file, it is left out with the reason printed to stderr (TSBS's own generator refuses
+  it below `--scale=32`). It is timed after the other fifteen, so their seeded instances do not
+  change. `TsbsCpu::queries` returns the list to run, and `TsbsQuery::parse` now accepts
+  `cpu-max-all-32-24`.
+
 ### Changed
 
 - **A batch that cannot be processed is no longer marked processed, and its failure is
