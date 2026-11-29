@@ -1,7 +1,27 @@
 # Decisions
 
 Judgement calls made while working the 1.0 buildout, where the instruction set was silent or
-self-conflicting and the choice is not visible in the diff. Recorded so the next session does not
+self-conflicting and the choice is not visible in the diff.
+
+## 2026-11-29 — Batch::process() reports the first precondition diagnose_precondition() finds (#925)
+
+**Context.** `Batch::diagnose_precondition()` classifies why a batch cannot be processed using an
+ordered check: `Empty → NoVectors → fewer-than-2-valid-measurements → ZeroSpan → None`.
+Before #925, `Batch::process()` duplicated these checks independently and could return an
+error that disagreed with the classified reason.
+
+**Chosen: `process()` now calls `diagnose_precondition()` at the top and builds its refusal
+error from the returned `BatchFailureReason`.** The check order in `diagnose_precondition()`
+now determines which failure is reported when several preconditions are all true. The order
+in the method is the documented precedence:
+
+1. `Empty` — batch has no measurements
+2. `NoVectors` — at least one measurement has no vector set
+3. `Other("Batch has fewer than 2 valid measurements…")` — vector count check
+4. `ZeroSpan` — location or amplitude span is zero
+5. `None` — no known precondition failure (proceed to transforms)
+
+Recorded so the next session does not
 re-litigate them, and so a reader of a ticked roadmap item can see what it was decided to mean.
 
 ## 2026-11-28 — ROB-14 cut 4 (#827): fsck_store and quarantine purge endpoints are deliberately unbudgeted

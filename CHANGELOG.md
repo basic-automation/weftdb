@@ -28,6 +28,12 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 
 ### Fixed
 
+- **The failure reason reported with a `Batch::process()` refusal is now derived
+  from the same check that produces it (#925).** `Batch::process()` calls
+  `diagnose_precondition()` as its single decision point and builds the refusal
+  error from the returned `BatchFailureReason`, so the reason can never drift
+  from the real cause.
+
 - **Pattern fallback now uses the same span-and-divide maths as the batch producer,
   not raw maxima and no division (#893).** `relative_from_vectors`
   (`weftdb/src/types/relative.rs`) is the single source of truth for computing
