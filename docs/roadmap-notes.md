@@ -1234,3 +1234,33 @@ free of 124 GB, swap nearly exhausted). That is now the standing rule rather tha
 `CARGO_TARGET_DIR` per slice. The env-clearing prefix from `DECISIONS.md:6128` is no longer required on
 this host but is still worth carrying, because a local clippy verdict now depends on this host's wrapper
 being fixed and CI has never used the wrapper at all.
+
+## 2026-11-29 — The connection-reuse lane after #871 (B-CONNCACHE)
+
+The `B-conncache` box (`ROADMAP.md:211`) had attributed #871 and #872 to the owner's
+`p12/fanctl-correlation-growth` lane (`docs/roadmap-notes.md:767`). That is now only partly true, and the
+box's text has been annotated in place rather than ticked.
+
+**What shipped.** #871 (rows-mode opened a fresh Turso handle per call) closed by PR #935, squash-merged as
+`1cff406 perf(#871): cache read-only Turso handles for rows-mode opens (#935)`: a process-global read-only
+handle cache for rows-mode opens, keyed by the lossy database path string, so a rows-mode walk reuses one
+`turso::Database` handle per aspect instead of reconnecting per call. Two things from review are worth
+keeping in mind while reading that code: the msrv job runs `RUSTFLAGS=-D warnings`, which is what turned a
+`let mut` on a lock guard into a red CI run at `weftdb/src/types/rows_mode.rs:767`; and the cache is
+**never evicted by anything today** — an earlier doc claim on `ROWS_MODE_DATABASE_CACHE`
+(`weftdb/src/types/rows_mode.rs:745`) that rows-mode handles "are short-lived by nature and do not need idle
+sweeping" was replaced with the truth that a `discover`/`import_into` sweep holds one open file per distinct
+`measurements.db` until the process exits. Bounding that is the point of #872.
+
+**What is left.** #872 is the server-loop half: `pub async fn close_idle_databases(after: std::time::Duration) -> usize`
+already exists (`weftdb/src/types/database/mod.rs:210`, with `LAST_USED` tracking at `:28`) and only needs
+calling from the `weft-server/src/reconcile_daemon.rs` tick with a `WEFT_*` idle window in
+`weft-server/src/settings.rs`; it is being implemented in this loop on branch `perf/872-idle-sweep-tick`.
+#873 (a per-path `Database` singleton) stays open deliberately: routing the SegmentStore's control-plane
+handles through the cache needs an `Arc<Database>` facade decision, and that is public surface while the #238
+freeze runs to 1.0. The box therefore stays unticked.
+
+**Overlap the owner should rule on.** If `p12/fanctl-correlation-growth` still carries its own version of
+#872, that branch and `perf/872-idle-sweep-tick` are two implementations of the same wiring. Neither is
+merged and no conflict exists yet; the choice of which lands is a human call, recorded under "Needs human"
+in `DECISIONS.md`.

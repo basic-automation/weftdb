@@ -10168,3 +10168,13 @@ is ownership — "no history rewrite on the only surviving copy" — not the git
 routed around by choosing a different command.
 
 **Needs human:** nothing for this entry.
+
+## 2026-11-29 — #872 is now implemented here while the owner's `p12` lane may still carry it
+
+The `B-conncache` box (`ROADMAP.md:211`) said #871/#872 sit in the owner's
+`p12/fanctl-correlation-growth` connection-reuse lane. #871 has since shipped from this loop (PR #935,
+squash-merged as `1cff406`), so the lane is no longer wholly the owner's, and #872 (wiring
+`close_idle_databases` into the server tick) is being implemented here on branch
+`perf/872-idle-sweep-tick`. Both the owner's lane and this branch exist, neither is merged, and there is no
+conflict yet, so nothing was rebased around or dropped. **Needs human:** if `p12/fanctl-correlation-growth`
+still carries its own #872 wiring, choose which of the two lands; this loop will not touch that branch.
