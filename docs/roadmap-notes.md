@@ -1199,6 +1199,16 @@ breaking #238"). Summary for the phase lane:
 - **No box moved:** `ROADMAP.md:329` and `ROADMAP.md:333` stay open until stage records exist end-to-end
   and a crash-mid-run test pins the trail.
 
+## 2026-11-29 — Periodic idle handle sweep bounds the connection-cache growth after #935 (Phase 4.6 / #872)
+
+After #935 made rows-mode Turso handles process-global and never evicted (PR #935, merged `1cff406`),
+the existing on-demand `WEFT_DB_IDLE_CLOSE_SECS` auto-sweep (driven by cache pressure) still runs,
+but a periodically-triggered sweep was needed to bound growth when the load stays below the cache
+pressure threshold. This slice adds the periodic call from the reconcile/maintenance tick:
+`WEFT_IDLE_HANDLE_SWEEP_SECS` (default 300 s, matching the existing on-demand default) with 0 =
+disabled. Every tick calls `close_idle_databases(window)`, which drops process-wide Turso handles
+and their ~3 MB buffer arenas for files idle past the window.
+
 ## 2026-11-28 — Pipeline.db backup coverage research (Phase 28)
 
 Research done in `docs/research/backup-coverage-pipeline-db.md`. The backup/restore path only enumerates

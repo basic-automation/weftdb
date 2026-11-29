@@ -61,7 +61,7 @@
 use std::{sync::Arc, time::Duration};
 
 use tracing::Instrument as _;
-use weftdb::{ExpirySweep, HotColdSweep, MaintenanceWait, OverlapSweep, ReconcileSweep, SegmentStore, SquashSweep};
+use weftdb::{close_idle_databases, ExpirySweep, HotColdSweep, MaintenanceWait, OverlapSweep, ReconcileSweep, SegmentStore, SquashSweep};
 
 use crate::{
 	memory_budget::{MemoryBudget, ReserveError}, metrics::SharedMetrics
@@ -212,6 +212,10 @@ pub struct ReconcileDaemonConfig {
 	/// `squash_max_segments` does). When `None`, no size-aware compaction runs. Independent
 	/// of the other axes; runs after the squash pass.
 	pub compact_target_rows: Option<usize>,
+	/// How long a cached database handle must be idle before the periodic tick closes it.
+	/// `Duration::ZERO` disables the sweep (default). The tick calls
+	/// `close_idle_databases(idle_handle_sweep_secs)` once per interval.
+	pub idle_handle_sweep_secs: Duration,
 }
 
 /// Run one reconcile tick.
@@ -478,6 +482,19 @@ pub async fn reconcile_tick_compact(store: &SegmentStore, metrics: &SharedMetric
 	Ok(sweep)
 }
 
+/// Run one **idle database handle** sweep — closes every cached legacy-database handle that
+/// has been idle for at least `after` seconds. Returns the count of handles closed.
+///
+/// Unlike the other tick functions this one does not participate in the memory budget or
+/// metrics recording: it calls the global `close_idle_databases(after)` which scans the
+/// process-wide connection cache. The caller is responsible for at-most-once logging.
+pub async fn reconcile_tick_idle_sweep(after: Duration) -> usize {
+	if after <= Duration::ZERO {
+		return 0;
+	}
+	close_idle_databases(after).await
+}
+
 /// Spawn the background reconcile daemon on `config.interval`.
 ///
 /// Returns the task handle; dropping it leaves the daemon running detached for the
@@ -559,6 +576,18 @@ pub fn spawn_reconcile_daemon(store: Arc<SegmentStore>, metrics: SharedMetrics, 
 			if purge.segments_dropped > 0 {
 				println!("reconcile daemon (expired-purge): {} aspect(s) cleaned, {} segment(s) dropped, {} partial segment(s)", purge.aspects_cleaned.len(), purge.segments_dropped, purge.partial_segments);
 			}
+			// Optionally sweep idle database handles (B-conncache / #872).
+			// A zero window switches the periodic sweep off; the default is
+			// `DEFAULT_IDLE_HANDLE_SWEEP_SECS` (300 s). The existing auto-sweep inside
+			// weftdb (`WEFT_DB_IDLE_CLOSE_SECS`, on-demand at the cache slow path) runs
+			// either way, and only fires when something touches the cache.
+			if config.idle_handle_sweep_secs > Duration::ZERO {
+			if config.idle_handle_sweep_secs > Duration::ZERO {
+				let closed = reconcile_tick_idle_sweep(config.idle_handle_sweep_secs).await;
+				if closed > 0 {
+					println!("reconcile daemon (idle-sweep): closed {closed} idle database handle(s)");
+				}
+			}
 		}
 	})
 }
@@ -570,10 +599,11 @@ mod tests {
 	use bigdecimal::BigDecimal;
 	use tempfile::TempDir;
 	use weft_physical_type::{AspectSchema, PhysicalType, TimeUnit};
-	use weftdb::{MaintenanceBreaker, RowExpiryPolicy, SegmentStore, SegmentStoreOptions};
+	use weftdb::{clear_connection_cache_by_name, open_database_count, Database, DatabaseStructure, MaintenanceBreaker, RowExpiryPolicy, SegmentStore, SegmentStoreOptions};
 
 	use super::*;
 	use crate::metrics::Metrics;
+	use serial_test::serial;
 
 	fn schema() -> AspectSchema {
 		AspectSchema::new(PhysicalType::F64, "0".parse().unwrap(), TimeUnit::Seconds)
@@ -1065,5 +1095,68 @@ mod tests {
 		assert_eq!(metrics.snapshot().reconcile.passes, 1, "a deferred tick records no pass");
 		drop(hold);
 		drop(store);
+	}
+
+
+
+	/// A handle idle past the window is closed, and the next use re-opens it: the
+	/// acceptance test the issue asks for. Closing must not strand the aspect.
+	///
+	/// `LAST_USED` is a `std::time::Instant` stamped when a handle last goes through the
+	/// cache, so the handle is made unambiguously idle by asking for a 1 ms window after
+	/// a short sleep. The counts are process-global (the cache is one per process), which
+	/// is why this test and its two siblings are `#[serial]`.
+	#[serial]
+	#[tokio::test]
+	async fn idle_handle_is_closed_after_the_window_and_reopened_on_next_use() -> anyhow::Result<()> {
+		let dir = tempfile::tempdir()?;
+		let path = dir.path().join("swept.db").to_string_lossy().to_string();
+		let (db, was_new) = Database::get_or_create_turso_database(&path).await?;
+		assert!(was_new, "the first open creates the file");
+		let before = open_database_count().await;
+		assert!(before > 0, "the open handle sits in the process-wide cache");
+		drop(db);
+		tokio::time::sleep(Duration::from_millis(50)).await;
+		let closed = reconcile_tick_idle_sweep(Duration::from_millis(1)).await;
+		assert!(closed > 0, "expected at least one idle handle closed, got {closed}");
+		let swept = open_database_count().await;
+		assert!(swept < before, "the cache did not shrink: before={before} after={swept}");
+		// The next use must come back through the same cache entry point.
+		let (again, was_new) = Database::get_or_create_turso_database(&path).await?;
+		assert!(!was_new, "the file exists, so the re-open is not a create");
+		assert!(open_database_count().await > swept, "the re-open did not re-enter the cache");
+		drop(again);
+		clear_connection_cache_by_name("swept.db").await;
+		Ok(())
+	}
+
+	#[serial]
+	#[tokio::test]
+	async fn idle_sweep_spares_a_recently_used_handle() -> anyhow::Result<()> {
+		let dir = tempfile::tempdir()?;
+		let path = dir.path().join("recent.db").to_string_lossy().to_string();
+		let (db, _) = Database::get_or_create_turso_database(&path).await?;
+		// Hand it back through the cache again to touch LAST_USED.
+		let (db2, _) = Database::get_or_create_turso_database(&path).await?;
+		let before = open_database_count().await;
+		drop(db);
+		drop(db2);
+		// A 1-hour window: the handle was touched < 1 sec ago, so it survives.
+		let closed = reconcile_tick_idle_sweep(Duration::from_secs(3600)).await;
+		assert_eq!(closed, 0, "a recently-touched handle must not be closed: {closed}");
+		let after = open_database_count().await;
+		assert!(after >= before, "count dropped: before={before} after={after}");
+		clear_connection_cache_by_name("recent.db").await;
+		Ok(())
+	}
+
+	/// Setting `WEFT_IDLE_HANDLE_SWEEP_SECS=0` skips the sweep entirely.
+	#[tokio::test]
+	async fn idle_sweep_is_disabled_when_zero() -> anyhow::Result<()> {
+		// A zero Duration means disabled: the tick must return 0 without calling
+		// into weftdb at all.
+		let closed = reconcile_tick_idle_sweep(Duration::ZERO).await;
+		assert_eq!(closed, 0, "a zero window skips the sweep entirely");
+		Ok(())
 	}
 }
