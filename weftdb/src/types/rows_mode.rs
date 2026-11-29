@@ -739,9 +739,18 @@ fn catalog_int(row: &turso::Row, index: usize, catalog: &Path, column: &str) -> 
 /// # Interaction with `close_idle_databases` (#872)
 ///
 /// Rows-mode handles are NOT covered by `close_idle_databases`; that function only
-/// sweeps [`CONNECTION_DATABASES`](`database/mod.rs`). Rows-mode databases are legacy
-/// files opened only during import, so the handles are short-lived by nature and do
-/// not need idle sweeping.
+/// sweeps [`CONNECTION_DATABASES`](`database/mod.rs`). Nothing evicts this cache either:
+/// an entry lives until the process exits. That is fine for the trees rows-mode was built
+/// for, but a `discover` or `import_into` walk over many legacy trees keeps one open file
+/// per `measurements.db` for the whole run, so the handle count grows with the number of
+/// distinct paths touched. Bounding or sweeping that is #872's lane, not this cache's.
+/// If a leg ever needs to forget a path, it must drop the last `turso::Connection` it
+/// holds first — the `Drop`-based flush coupling (audit Section 1,
+/// `docs/research/cached-connection-audit.md:183`) is what makes eviction unsafe.
+///
+/// The cache is process-global and keyed by the lossy path string, so a test that opens a
+/// path and then deletes the file keeps the handle until exit; tests must use a fresh
+/// path per case (the `COLD_OPEN_COUNTS` assertions below depend on that).
 static ROWS_MODE_DATABASE_CACHE: LazyLock<std::sync::Mutex<HashMap<String, turso::Database>>> = LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// Per-path cold-open count, test only (issue #871).
@@ -764,7 +773,7 @@ async fn open(database: &Path, role: &str) -> Result<turso::Connection> {
 	// Fast path: reuse a cached Database handle (avoids Builder::new_local().build()).
 	// This cache holds only Database handles that have NEVER had MVCC enabled.
 	{
-		let mut cache = ROWS_MODE_DATABASE_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		let cache = ROWS_MODE_DATABASE_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 		if let Some(cached) = cache.get(&path_key) {
 			let db = cached.clone();
 			drop(cache);
