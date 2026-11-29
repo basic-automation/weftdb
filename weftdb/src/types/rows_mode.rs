@@ -120,8 +120,7 @@
 //! what it could not read.
 
 use std::{
-	collections::HashMap, num::NonZeroUsize, path::{Path, PathBuf}, str::FromStr,
-	sync::LazyLock,
+	collections::HashMap, num::NonZeroUsize, path::{Path, PathBuf}, str::FromStr, sync::LazyLock
 };
 
 use anyhow::{bail, Context, Result};
@@ -733,11 +732,11 @@ fn catalog_int(row: &turso::Row, index: usize, catalog: &Path, column: &str) -> 
 /// Only read-only legs may use this cache. At time of writing every caller of [`open`]
 /// is a reader: `survey`, `read_catalog`, `columns_of`, `scalar`, `survey_encoding`,
 /// `seal_streaming`. A writing leg would need its own cache entry point because the
-/// `Drop`-based flush coupling (audit §1,
+/// `Drop`-based flush coupling (audit Section 1,
 /// `docs/research/cached-connection-audit.md:183`) makes it unsafe to serve a write from
 /// a cache that can evict the handle while a transaction is in-flight.
 ///
-/// # Interaction with close_idle_databases (#872)
+/// # Interaction with `close_idle_databases` (#872)
 ///
 /// Rows-mode handles are NOT covered by `close_idle_databases`; that function only
 /// sweeps [`CONNECTION_DATABASES`](`database/mod.rs`). Rows-mode databases are legacy
@@ -745,9 +744,7 @@ fn catalog_int(row: &turso::Row, index: usize, catalog: &Path, column: &str) -> 
 /// not need idle sweeping.
 static ROWS_MODE_DATABASE_CACHE: LazyLock<std::sync::Mutex<HashMap<String, turso::Database>>> = LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
-/// Cold-open count by path, test-only (issue #871). Each counter starts at zero; the
-/// first open of a path increments it. A second open of the same path should find a
-/// cached handle and NOT increment.
+/// Per-path cold-open count, test only (issue #871).
 #[cfg(test)]
 static COLD_OPEN_COUNTS: LazyLock<std::sync::Mutex<HashMap<String, u64>>> = LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
@@ -1767,21 +1764,21 @@ mod tests {
 		let path = dir.path().join("measurements.db");
 		write_series(&path, "value", &[(1_767_225_600_000, "42.0000")]).await;
 
-		let before: Option<u64> = COLD_OPEN_COUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&path.to_string_lossy().into_owned()).cloned();
+		let before: Option<u64> = COLD_OPEN_COUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&path.to_string_lossy().into_owned()).copied();
 		let cold_before = before.unwrap_or(0);
 
 		// First open: cold miss.
 		let conn1 = open(&path, "series").await.expect("the series database opens");
 		drop(conn1);
 
-		let after_first: u64 = COLD_OPEN_COUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&path.to_string_lossy().into_owned()).map(|c| *c).unwrap_or(0);
+		let after_first: u64 = COLD_OPEN_COUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&path.to_string_lossy().into_owned()).copied().unwrap_or(0);
 		assert_eq!(after_first, cold_before + 1, "first open is a cold open (cache miss)");
 
 		// Second open: cache hit — no new cold open.
 		let conn2 = open(&path, "series").await.expect("the series database opens a second time");
 		drop(conn2);
 
-		let after_second: u64 = COLD_OPEN_COUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&path.to_string_lossy().into_owned()).map(|c| *c).unwrap_or(0);
+		let after_second: u64 = COLD_OPEN_COUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&path.to_string_lossy().into_owned()).copied().unwrap_or(0);
 		assert_eq!(after_second, cold_before + 1, "second open is a cache hit (no new cold open)");
 	}
 }
