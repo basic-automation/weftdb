@@ -1190,3 +1190,43 @@ Research done in `docs/research/backup-coverage-pipeline-db.md`. The backup/rest
 the four `CONTROL_PLANE_FILES` (`segment_index.db`, `metadata.db`, `aspect_catalog.db`, `catalog.db`)
 by a fixed-constant iteration — no directory walk or glob. Pipeline db files live per-aspect at
 `<store>/<db>/<subject>/<aspect>/pipeline.db` and are never discovered. Verdict: **not covered**.
+
+## 2026-11-29 — The lint gates, and why one wave rediscovered them three times (CI-GATES)
+
+Three PRs in the same wave failed **only** on lint jobs, and all three were locally reproducible in
+about a minute: PR #931 (6 errors), PR #937 for #917 (9 errors), and PR #935 (1 `msrv` error from one
+unused `mut` at `weftdb/src/types/rows_mode.rs:767`). The cost was CI cycles, not code.
+
+**What the lint jobs deny.** The clippy job is
+`cargo clippy --workspace --all-targets --all-features --locked -- -D clippy::correctness -D clippy::suspicious -D clippy::perf`;
+`style`/`pedantic`/`nursery` are deliberately **not** denied workspace-wide because of a large
+pre-existing backlog (`.github/workflows/ci.yml:65-70` says so in a comment, and points at the
+per-file opt-ins). Individual test files then carry
+`#![forbid(clippy::pedantic, clippy::nursery, clippy::all)]` — 14 files in `weftdb/tests` — so a new
+test file copied from a neighbour inherits nursery, and `clippy::significant_drop_tightening` fires on
+every `weftdb::Database` or `turso::Database` local that outlives its last use. That single lint caused
+both #931 and #937. The fix is the pattern the production code already uses: end the handle at its
+last use — `Database::delete_pipeline` does `drop(db)` as soon as it has a connection — which is safe
+because a turso `Connection` holds its own reference to the database. A second nursery trap in the
+same files: `unnecessary_wraps`, when a test keeps `-> Result<()>` after its last `?` disappears.
+
+Other gates, from the same wave: `rustfmt` (`cargo +nightly fmt --all -- --check`) is enforced but
+was not a *required* check, which is how #921 merged with it red; the `msrv` job runs with
+`RUSTFLAGS=-D warnings`, so an unused binding is a hard error there; `check (nightly, advisory)` is
+not required; and the clippy coverage job `touch`es every tracked `.rs` file (`ci.yml:102-111`) so a
+warm cache cannot hide a lint — which is why a locally-clean tree can still be red.
+
+**Why local clippy had looked impossible.** `DECISIONS.md:6128` (2026-11-09) already diagnosed it:
+`~/.cargo/config.toml` sets `rustc-wrapper = /home/physics515/.cargo/rustc-nightly-threads`, a host
+script that adds `-Z threads=8` for nightly compilers, and under clippy the insertion landed between
+`clippy-driver` and the path of the real `rustc` it wraps, so the target-info probe died with
+`error: multiple input filenames provided (first two filenames are …/rustc and -)`. The chosen
+workaround was to clear the wrapper environment on every clippy call. That workaround never reached
+the brief template, so workers ran clippy through the broken wrapper, got a compiler-flavoured error,
+and reported lint failures as CI-only surprises. On 2026-11-29 the host script was made
+argument-transparent for `clippy-driver` (the `-Z threads=8` insertion is skipped for that one tool),
+which is the option `DECISIONS.md:6128` rejected at the time; see the 2026-11-29 DECISIONS entry for
+the supersession and its limits. With it, the shape that reproduces CI exactly is
+`cargo clippy -p <crate> --all-targets --all-features -j 2 -- -D clippy::correctness -D clippy::suspicious -D clippy::perf`,
+and single-crate builds at `-j 2` are viable on this box; whole-workspace builds are not (about 4 GB
+free of 124 GB, swap nearly exhausted).
