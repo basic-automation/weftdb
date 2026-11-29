@@ -906,10 +906,53 @@ pub async fn build_processed_batch_queue(database: &Database, aspect_id: &weftdb
 	Ok(())
 }
 
+/// Extract [`Relative`] values for pattern creation from a batch's active measurements.
+///
+/// If the active measurements already carry an `analysis` payload with `relatives` set,
+/// those are returned directly. Otherwise, raw `MeasurementVector` values are handed to
+/// [`weftdb::relative_from_vectors`] — the single source of truth for span-and-divide.
+///
+/// **Zero-span batches.** A batch whose locations or amplitudes all share the same value
+/// has no meaningful relative geometry. This helper skips those batches (returns an empty
+/// vector) after a `tracing::warn!` containing the `batch_id` and the specific reason.
+/// This is an interim contract; issue #905 will replace the log line with a structured
+/// per-batch outcome.
+///
+/// The helper is total. Every bail from [`weftdb::relative_from_vectors`] (empty input or a
+/// zero span) becomes an empty `Vec` plus the `tracing::warn!` above, so there is no failure
+/// mode left to report: it returns `Vec`, not `Result`. `clippy::unnecessary_wraps` flagged the
+/// wrapper this used to carry, and dropping it is the honest reading of the interim contract.
+fn build_patterns_fallback(batch: &Batch, active_measurements: &[&BatchedMeasurement]) -> Vec<weftdb::Relative> {
+	let first_relative = active_measurements.iter().find_map(|measurement| measurement.analysis()?.relative());
+	if first_relative.is_some() {
+		return active_measurements.iter().filter_map(|measurement| measurement.analysis()?.relative().cloned()).collect();
+	}
+
+	// No analysis data: generate relatives from measurement vectors
+	let vectors: Vec<weftdb::MeasurementVector> = active_measurements.iter().filter_map(|measurement| measurement.vector().cloned()).collect();
+	if vectors.is_empty() {
+		return Vec::new();
+	}
+
+	// A zero span is an error at the maths level; at the pipeline level we skip
+	// that batch with a warning so one degenerate batch does not halt processing.
+	// (#893: interim contract; #905 will replace the log line with structured outcome.)
+	match weftdb::relative_from_vectors(&vectors) {
+		Ok(relatives) => relatives,
+		Err(e) => {
+			tracing::warn!(error = %e, batch_id = %batch.batch_id(), "Skipping batch with no valid relative geometry");
+			Vec::new()
+		}
+	}
+}
+
 /// Builds a patterns queue from processed batches in the database.
 ///
 /// This function extracts patterns from processed batches and imports them into the dictionary
-/// with merge logic applied before storing to the database.
+/// with merge logic applied before storing to the database.  A batch with no active
+/// measurements, or one whose relatives the fallback refuses to fabricate (empty input or a
+/// zero span), is skipped with a `tracing::warn!` and produces no pattern; issue #905 turns
+/// those skips into a structured per-batch outcome.
 ///
 /// # Errors
 ///
@@ -917,8 +960,7 @@ pub async fn build_processed_batch_queue(database: &Database, aspect_id: &weftdb
 /// - Database operations fail (getting batches, storing patterns, dequeuing batches)
 /// - Pattern creation fails due to invalid batch data
 /// - Dictionary import fails during pattern merging
-///
-/// Returns an error if a batch has active measurements but extracting min/max timestamps fails.
+/// - A batch has active measurements but extracting its min/max timestamps fails
 pub async fn build_patterns_queue(database: &Database, aspect_id: &weftdb::AspectId, dictionary: &mut Dictionary) -> Result<()> {
 	let mut stream = database.get_processed_batches(aspect_id).await?;
 
@@ -961,24 +1003,8 @@ pub async fn build_patterns_queue(database: &Database, aspect_id: &weftdb::Aspec
 			// Create an occurrence for this pattern
 			let occurrence = Occurrence::new(batch.metadata.aspect, batch.metadata.resolution, batch.metadata.size, batch.metadata.database_info.clone(), pattern_id, beginning, end);
 
-			// Extract relatives from active measurements that have analysis, or generate from vectors
-			let relatives: Vec<weftdb::Relative> = active_measurements.iter().find_map(|measurement| measurement.analysis()?.relative()).map_or_else(
-				|| {
-					// If no analysis data, generate relatives from measurement vectors
-					let vectors: Vec<_> = active_measurements.iter().filter_map(|measurement| measurement.vector()).collect();
-					if vectors.is_empty() {
-						Vec::new()
-					} else {
-						// Calculate max_x and max_y from all vectors
-						let max_x = vectors.iter().map(|v| v.location()).max().cloned().unwrap_or_else(|| BigDecimal::from(0));
-						let max_y = vectors.iter().map(|v| v.amplitude()).max().cloned().unwrap_or_else(|| BigDecimal::from(0));
-
-						// Create relatives from vectors
-						vectors.iter().map(|vector| weftdb::Relative::new((*vector).clone(), max_x.clone(), max_y.clone())).collect()
-					}
-				},
-				|_first_relative| active_measurements.iter().filter_map(|measurement| measurement.analysis()?.relative().cloned()).collect(),
-			);
+			// Extract relatives — delegates to the private helper (single source of truth).
+			let relatives = build_patterns_fallback(batch, &active_measurements);
 
 			// Only create pattern if we have relatives
 			if !relatives.is_empty() {

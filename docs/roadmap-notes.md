@@ -468,6 +468,7 @@ The interpolation item (B-interp, Phase 5) is done.
   - 2026-11-22: object-store audit produced (`docs/research/object-store-audit.md`) — **does not exist** anywhere in the codebase; every PhysicalType variant is numeric, every ingest path parses BigDecimal, the segment frame has no non-numeric column model, and the HTTP surface has no object/annotation route. The freeze (#238, Phase 18) blocks adding routes. Defer to post-1.0; the ROADMAP.md line stays unchecked (#363). Label corrected from Phase 4 to Phase 28 to match the live ROADMAP.md position.
 
   - 2026-11-22 correction: two claims in the entry above are retracted — `analysis` **is** persisted (`weftdb/src/types/database/inputs.rs:993` serialises `batch.measurements`; `outputs.rs:1721` reads it back into `Vec<BatchedMeasurement>`) and the producer **does** run on a live path (`weft-orchestration/src/pipeline.rs:747,849` call `build_processed_batch_queue`, `weft-orchestration/src/lib.rs:773`, which holds the `batch.process()` call at `lib.rs:795`). Surviving defects: `BatchCollection::process_batches()` dead and skipping `relative_analysis`, `let _ = batch.process();` swallowing transform errors, no `trend` producer, no `weft-server` surface. #862 re-titled to the verified defect; #892 filed for the absent production caller of the whole crate, and #893 for the raw-maxima fallback in `build_patterns_queue` (#862, #892, #893)
+  - 2026-11-28: #893 fixed — the pattern fallback (`build_patterns_queue`) now calls `relative_from_vectors`, the same span-and-divide function used by `Batch::relative_analysis`. Pre-fix pattern rows need a re-extraction run; no automatic backfill. Details in `CHANGELOG.md` and `DECISIONS.md` entries under 2026-11-28. (#893, PR #908)
 - **B-object** *(Phase 4 · absent)*
 - **B-windows** *(Phase 9 · absent/partial)*
 - **B-dedup** *(Phase 7 · partial)*
@@ -1042,3 +1043,30 @@ nightly decides whether this is a one-off, and the roadmap stays silent until th
 ("a systemd unit with host-install CI (**PAC-11**)") assert that the gate exists and is green on
 `main`; on this evidence both hold, so both stay ticked, and the queue behaviour above is recorded
 rather than ticked because no roadmap line claims anything about CI latency.
+
+## 2026-11-28 — A dependency *removal* breaks `weft-xbench`'s lock from the other side (CI-GATES)
+
+**Third staleness incident on the same job.** PR #908 (`b-analysis/pattern-fallback-relatives`) dropped
+an unused `indexmap` dependency from `weftdb`. That changed the workspace `Cargo.lock` (four lines:
+`indexmap` under `weftdb`, plus its `rayon`/`serde`/`serde_core` edges), and because `weft-xbench`
+depends on `weftdb` by path (`weft-xbench/Cargo.toml:52`) and its lock is seeded from the workspace's,
+the `xbench-lock` job in `ci.yml:216-226` went red on: `cargo metadata --locked --manifest-path
+weft-xbench/Cargo.toml` exits 101 with `cannot update the lock file
+/mnt/deepmem/wt/p893/weft-xbench/Cargo.lock because --locked was passed to prevent this`.
+`scripts/xbench/check-lock.py` stayed green throughout — it only compares packages the two locks
+*share*, so it cannot see an edge that one lock still records and the other has dropped. The
+`--locked` step added after #842 is what catches it; the earlier two incidents (2026-11-20, #842's
+`tempfile` and `sha2` lines) were the *addition* direction, which is why this job reads as flaky when
+it is deterministic.
+
+**Recipe, for any PR that adds or removes a dependency:** after editing the manifest, run
+`cargo metadata --offline --format-version 1 --manifest-path weft-xbench/Cargo.toml > /dev/null`
+(offline keeps the resolution from wandering to newer versions) and commit the reseeded
+`weft-xbench/Cargo.lock`; then check with
+`python3 scripts/xbench/check-lock.py` and
+`cargo metadata --locked --manifest-path weft-xbench/Cargo.toml`. On #893 that produced a four-line
+lockfile diff and nothing else moved. The fix rode along inside PR #908 as `b75889a` rather than its
+own PR, because the breakage was that PR's doing.
+
+**No roadmap box moved.** `ROADMAP.md:88` (**CI**) stays ticked: every job the change affected ran and
+reported, and a red job on a PR branch is the gate working, not a broken gate.
