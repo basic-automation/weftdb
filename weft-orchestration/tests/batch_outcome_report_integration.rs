@@ -10,12 +10,13 @@ use std::str::FromStr;
 use anyhow::Result;
 use bigdecimal::BigDecimal;
 use chrono::{TimeZone, Utc};
+use futures::TryStreamExt;
 use serial_test::serial;
 use splimes::{Point, Resolution};
 use turso;
 use weft_orchestration::{build_processed_batch_queue_with_report, BatchFailureReason};
 use weftdb::{
-	database::traits::{AspectStructure, DatabaseStructure, Inputs}, AspectId, Batch, BatchId, BatchedMeasurement, Database, MeasurementVector
+	database::traits::{AspectStructure, DatabaseStructure, Inputs, Outputs}, AspectId, Batch, BatchId, BatchedMeasurement, Database, DatabaseInfo, MeasurementVector
 };
 
 /// Points `WEFT_DATA_DIR` at one temp dir for this test binary.
@@ -52,6 +53,23 @@ fn failing_batch(aspect_id: &AspectId) -> Batch {
 	let mut batch = Batch { metadata: meta, measurements: vec![m0, m1], batch_id: BatchId::new(), batch_hash: None };
 	batch.initialize_measurement_vectors().ok();
 	batch
+}
+
+/// A batch that will successfully complete `Batch::process()`.
+/// Different timestamps (different vector locations) and different values
+/// (different amplitudes) → no zero span, and `Batch::new` initialises
+/// distances so `level_transform` does not bail.
+fn good_batch(aspect_id: &AspectId) -> Batch {
+	let m0 = BatchedMeasurement::new(Point {
+		timestamp: Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap(),
+		value: bd("10"),
+	});
+	let m1 = BatchedMeasurement::new(Point {
+		timestamp: Utc.with_ymd_and_hms(2024, 1, 1, 0, 1, 0).unwrap(),
+		value: bd("20"),
+	});
+
+	Batch::new(2, vec![m0, m1], Resolution::Minutes, *aspect_id, DatabaseInfo::new("test".into(), "/tmp".into()))
 }
 
 /// Write a batch directly into the unprocessed batches table with a
@@ -166,6 +184,76 @@ async fn recorded_hash_skips_re_report() -> Result<()> {
 	let report3 = build_processed_batch_queue_with_report(&db, &aspect_id).await?;
 	assert!(report3.failed.is_empty(), "no more batches after second run");
 	assert!(report3.processed.is_empty(), "no new batch");
+
+	Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Test 4: the processed queue that a later pipeline stage reads must not
+// contain a batch whose `process()` was refused, and the failing batch must
+// be removed from the unprocessed queue.
+// ---------------------------------------------------------------------------
+#[tokio::test]
+#[serial]
+async fn failing_batch_does_not_appear_in_processed_queue() -> Result<()> {
+	let (db, aspect_id) = setup_test_db("failing_in_processed_queue").await?;
+
+	// Seed two batches: one zero-span refuser, one well-formed success.
+	let failing = failing_batch(&aspect_id);
+	let succeeding = good_batch(&aspect_id);
+	let failing_id = *failing.batch_id();
+	let succeeding_id = *succeeding.batch_id();
+
+	// Use insert_batch_raw for both (NULL hash → no tombstone) so the failing
+	// batch really disappears from unprocessed during report processing.
+	// Insert succeeding batch first so it is ordered first.
+	insert_batch_raw(&db, &aspect_id, &succeeding, None).await?;
+	insert_batch_raw(&db, &aspect_id, &failing, None).await?;
+
+	let report = build_processed_batch_queue_with_report(&db, &aspect_id).await?;
+
+	// ── Report assertions ──
+	assert_eq!(report.failed.len(), 1, "one batch must be reported as failed");
+	match &report.failed[0].reason {
+		BatchFailureReason::ZeroSpan => {}
+		_ => panic!("failure reason must be ZeroSpan, got {:?}", report.failed[0].reason),
+	}
+	assert!(
+		report.processed.contains(&succeeding_id),
+		"report must list the good batch as processed"
+	);
+	assert!(
+		!report.processed.contains(&failing_id),
+		"report must not list the failing batch as processed"
+	);
+
+	// ── Criterion (a): the processed queue a later stage reads ──
+	let processed_batches: Vec<Batch> = db
+		.get_processed_batches(&aspect_id)
+		.await?
+		.try_collect()
+		.await?;
+	let processed_ids: Vec<BatchId> = processed_batches.iter().map(|b| *b.batch_id()).collect();
+	assert!(
+		processed_ids.contains(&succeeding_id),
+		"processed queue must contain the good batch"
+	);
+	assert!(
+		!processed_ids.contains(&failing_id),
+		"processed queue must NOT contain the failing batch — a batch whose process() was refused must not appear in get_processed_batches"
+	);
+
+	// ── The failing batch must also be gone from unprocessed ──
+	let unprocessed_batches: Vec<Batch> = db
+		.get_unprocessed_batches(&aspect_id)
+		.await?
+		.try_collect()
+		.await?;
+	let unprocessed_ids: Vec<BatchId> = unprocessed_batches.iter().map(|b| *b.batch_id()).collect();
+	assert!(
+		!unprocessed_ids.contains(&failing_id),
+		"failing batch must be removed from unprocessed batches"
+	);
 
 	Ok(())
 }
