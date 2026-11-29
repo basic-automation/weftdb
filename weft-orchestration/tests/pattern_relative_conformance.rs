@@ -6,9 +6,10 @@
 //! entry; test 5 verifies the integration: a zero-span active batch
 //! propagates an error up from the fallback.
 
+use std::str::FromStr;
+
 use anyhow::Result;
 use bigdecimal::{BigDecimal, Zero};
-use std::str::FromStr;
 use chrono::{Duration, TimeZone, Utc};
 use serial_test::serial;
 use splimes::{Point, Resolution, Spline};
@@ -192,16 +193,12 @@ async fn library_and_fallback_agree() -> Result<()> {
 		let rb = &relatives_b[i];
 
 		// Vector (divided location and amplitude)
-		assert_eq!(ra.vector().location(), rb.vector().location(),
-			"Route A vs B relative {i} location mismatch");
-		assert_eq!(ra.vector().amplitude(), rb.vector().amplitude(),
-			"Route A vs B relative {i} amplitude mismatch");
+		assert_eq!(ra.vector().location(), rb.vector().location(), "Route A vs B relative {i} location mismatch");
+		assert_eq!(ra.vector().amplitude(), rb.vector().amplitude(), "Route A vs B relative {i} amplitude mismatch");
 
 		// Spans
-		assert_eq!(ra.max_x(), rb.max_x(),
-			"Route A vs B relative {i} max_x (location span) mismatch");
-		assert_eq!(ra.max_y(), rb.max_y(),
-			"Route A vs B relative {i} max_y (amplitude span) mismatch");
+		assert_eq!(ra.max_x(), rb.max_x(), "Route A vs B relative {i} max_x (location span) mismatch");
+		assert_eq!(ra.max_y(), rb.max_y(), "Route A vs B relative {i} max_y (amplitude span) mismatch");
 
 		// Span non-zero (already asserted for Route A above;
 		// re-assert for Route B as the mutant-killer).
