@@ -476,7 +476,7 @@ impl Batch {
 			Some(BatchFailureReason::NoVectors) => bail!("Batch has measurements without vectors, cannot process"),
 			Some(BatchFailureReason::ZeroSpan) => bail!("Cannot process batch: span is zero"),
 			Some(BatchFailureReason::Other(msg)) => bail!("{msg}"),
-			None => {},
+			None => {}
 		}
 		self.level_transform()?;
 		self.transpose_origin()?;
