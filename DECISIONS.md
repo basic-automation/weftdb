@@ -4,6 +4,26 @@ Judgement calls made while working the 1.0 buildout, where the instruction set w
 self-conflicting and the choice is not visible in the diff. Recorded so the next session does not
 re-litigate them, and so a reader of a ticked roadmap item can see what it was decided to mean.
 
+## 2026-11-29 — Pipeline delete audit (#917, H1): intra-db trace without operator/reason column
+
+**Context.** The brief for this slice decided the table shape (`deleted_at`, `last_run`,
+`run_count`, `version`) inside `pipeline.db`, read and written atomically with the four DELETEs
+that erase the rows it describes. Three caveats were identified during implementation.
+
+1. **Intra-db only.** The audit row lives inside `pipeline.db` and is erased when the whole
+   aspect/subject directory is removed (which deletes the file). There is no cross-database
+   change log entry.
+2. **No operator or reason column.** The table records only `deleted_at` plus the snapshot of the
+   erased pipeline state, not who triggered the deletion or why. An operator column would require
+   plumbing caller identity through `PipelineInputs::delete_pipeline`, which every current caller
+   satisfies with the same `AspectId`; a reason column would be entirely speculative until an
+   actual consumer exists.
+3. **Atomicity caveat.** The `pipeline_delete_audit` table is created by a DDL statement that
+   runs in its own immediate transaction (Turso rejects DDL inside `BEGIN CONCURRENT`). The
+   actual delete — audit INSERT plus four DELETEs — runs in a concurrent transaction that starts
+   after the DDL commits. A crash between the two leaves an empty audit table and no deletes.
+   This is documented in the code and is an accepted limitation of the storage layer.
+
 ## 2026-11-28 — ROB-14 cut 4 (#827): fsck_store and quarantine purge endpoints are deliberately unbudgeted
 
 **Context.** The brief for cut 4 named every manual maintenance entry point

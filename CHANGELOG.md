@@ -8,6 +8,17 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **Pipeline delete audit table (`pipeline_delete_audit`).** `Database::delete_pipeline` now
+  records a snapshot of the erased `pipeline_state` (`last_run`, `run_count`, `version`) into a
+  new `pipeline_delete_audit` table inside `pipeline.db`, atomically with the four DELETEs that
+  erase the rows it describes. The table is append-only and created by an idempotent DDL that
+  runs ahead of the delete transaction (Turso rejects DDL inside `BEGIN CONCURRENT`), so a crash
+  between the two leaves an empty audit table and no deletes — the audit is best-effort, not
+  atomic (#917, H1).
+  - New tests: `weftdb/tests/pipeline_delete_audit_tests.rs` (three cases).
+
 ### Changed
 
 - **A batch that cannot be processed is no longer marked processed, and its failure is

@@ -77,8 +77,30 @@ impl PipelineInputs for Database {
 		legacy_metadata_write(async move {
 			let db = self.get_pipeline_db(aspect_id).await?;
 			let db_path = self.get_pipeline_db_path(aspect_id).await?;
+
+			// Ensure the audit table exists before we start the delete transaction.
+			// The idempotent DDL runs first in its own immediate transaction because Turso
+			// rejects DDL inside BEGIN CONCURRENT. A crash between this call and the delete
+			// transaction below leaves an empty audit table and no deletes -- the audit is
+			// best-effort, not atomic.
+			Aspect::ensure_pipeline_delete_audit(&db).await?;
+
 			let conn = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
 			drop(db);
+
+			// Snapshot pipeline state for the audit row before deleting.
+			let state_sql = "SELECT last_run, run_count, version FROM pipeline_state WHERE id = 1";
+			let mut state_rows = conn.as_ref().query(state_sql, turso::params![]).await.map_err(|e| Error::DatabaseError(format!("Failed to read pipeline state for audit: {e}")))?;
+
+			if let Some(row) = state_rows.next().await.map_err(|e| Error::DatabaseError(format!("Failed to read pipeline state row for audit: {e}")))? {
+				let last_run_millis: Option<i64> = row.get(0).ok();
+				let run_count: i64 = row.get(1).map_err(|e| Error::DatabaseError(format!("Failed to get run_count for audit: {e}")))?;
+				let version: i64 = row.get(2).map_err(|e| Error::DatabaseError(format!("Failed to get version for audit: {e}")))?;
+				let deleted_at = Utc::now().timestamp_millis();
+
+				let audit_sql = "INSERT INTO pipeline_delete_audit (deleted_at, last_run, run_count, version) VALUES (?, ?, ?, ?)";
+				conn.as_ref().execute(audit_sql, turso::params![deleted_at, last_run_millis, run_count, version]).await.map_err(|e| Error::DatabaseError(format!("Failed to insert pipeline delete audit: {e}")))?;
+			}
 
 			// Delete all pipeline data
 			conn.as_ref().execute("DELETE FROM pipeline_config WHERE id = 1", turso::params![]).await.map_err(|e| Error::DatabaseError(format!("Failed to delete pipeline config: {e}")))?;
