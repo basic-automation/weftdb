@@ -252,8 +252,14 @@ impl TsbsQuery {
 	/// variants TSBS's own generator registers (`1-1-1`, `1-1-12`, `1-8-1`, `5-1-1`, `5-1-12`,
 	/// `5-8-1`), then `cpu-max-all-1` and `cpu-max-all-8`, then `high-cpu-1` and `high-cpu-all`,
 	/// then `groupby-orderby-limit`, then `double-groupby-1`, `-5` and `-all`, then `lastpoint`.
-	/// `cpu-max-all-32-24` is left out: it names 32 hosts, and the reference file holds ten.
+	/// `cpu-max-all-32-24` is not here: it names 32 hosts, and the reference file holds ten. It is
+	/// in [`Self::IF_ANSWERABLE`].
 	pub const ALL: [Self; 15] = [Self::SingleGroupby { metrics: 1, hosts: 1, hours: 1 }, Self::SingleGroupby { metrics: 1, hosts: 1, hours: 12 }, Self::SingleGroupby { metrics: 1, hosts: 8, hours: 1 }, Self::SingleGroupby { metrics: 5, hosts: 1, hours: 1 }, Self::SingleGroupby { metrics: 5, hosts: 1, hours: 12 }, Self::SingleGroupby { metrics: 5, hosts: 8, hours: 1 }, Self::CpuMaxAll { hosts: 1, hours: MAX_ALL_HOURS }, Self::CpuMaxAll { hosts: 8, hours: MAX_ALL_HOURS }, Self::HighCpu { hosts: 1, hours: HIGH_CPU_HOURS }, Self::HighCpu { hosts: 0, hours: HIGH_CPU_HOURS }, Self::GroupbyOrderbyLimit, Self::DoubleGroupby { metrics: 1, hours: DOUBLE_GROUPBY_HOURS }, Self::DoubleGroupby { metrics: 5, hours: DOUBLE_GROUPBY_HOURS }, Self::DoubleGroupby { metrics: CPU_METRICS.len(), hours: DOUBLE_GROUPBY_HOURS }, Self::Lastpoint];
+	/// The query types TSBS registers that a run times only when the data can answer them:
+	/// `cpu-max-all-32-24` (TSBS's `NewMaxAllCPU(32, 24*time.Hour)`), which needs at least 32 hosts
+	/// and more than 24 hours of readings. TSBS's own generator refuses it below `--scale=32`.
+	/// [`TsbsCpu::queries`] adds it after [`Self::ALL`].
+	pub const IF_ANSWERABLE: [Self; 1] = [Self::CpuMaxAll { hosts: 32, hours: 24 }];
 
 	/// The `--query-type` name.
 	#[must_use]
@@ -277,9 +283,10 @@ impl TsbsQuery {
 	///
 	/// # Errors
 	///
-	/// A name that is not in [`Self::ALL`].
+	/// A name that is in neither [`Self::ALL`] nor [`Self::IF_ANSWERABLE`].
 	pub fn parse(name: &str) -> anyhow::Result<Self> {
-		Self::ALL.into_iter().find(|q| q.name() == name).ok_or_else(|| anyhow::anyhow!("unknown or unsupported TSBS query type {name:?}; supported: {}", Self::ALL.map(Self::name).join(", ")))
+		let mut known = Self::ALL.into_iter().chain(Self::IF_ANSWERABLE);
+		known.find(|q| q.name() == name).ok_or_else(|| anyhow::anyhow!("unknown or unsupported TSBS query type {name:?}; supported: {}", Self::ALL.into_iter().chain(Self::IF_ANSWERABLE).map(Self::name).collect::<Vec<_>>().join(", ")))
 	}
 }
 
@@ -294,6 +301,25 @@ impl TsbsCpu {
 	#[must_use]
 	pub fn is_empty(&self) -> bool {
 		self.hosts.values().all(Vec::is_empty)
+	}
+
+	/// The query types a run over this data times: all of [`TsbsQuery::ALL`], then each of
+	/// [`TsbsQuery::IF_ANSWERABLE`] that an instance can be drawn for. Each one left out comes back
+	/// with the reason [`Self::instances`] gives, so a run can say why it did not time it.
+	///
+	/// [`TsbsQuery::ALL`] is never filtered here. Data that cannot answer one of those still fails
+	/// the run when [`Self::instances`] is called.
+	#[must_use]
+	pub fn queries(&self) -> (Vec<TsbsQuery>, Vec<(TsbsQuery, String)>) {
+		let mut run = TsbsQuery::ALL.to_vec();
+		let mut skipped = Vec::new();
+		for query in TsbsQuery::IF_ANSWERABLE {
+			match self.instances(query, 1, 0) {
+				Ok(_) => run.push(query),
+				Err(e) => skipped.push((query, e.to_string())),
+			}
+		}
+		(run, skipped)
 	}
 
 	/// `single-groupby`'s answer: for each one-minute bucket in `[start_ns, end_ns)` that holds a
@@ -823,6 +849,46 @@ cpu,hostname=host_1,region=us-west-1 usage_user=83i,usage_system=12i 14516064200
 		assert_eq!(answer.rows(), 60, "a one-hour window over one reading a minute is sixty buckets");
 	}
 
+	/// `hosts` hosts with one reading an hour for `hours + 1` hours from 2016-01-01.
+	fn hourly(hosts: usize, hours: i64) -> TsbsCpu {
+		let mut cpu = TsbsCpu::default();
+		for h in 0..hosts {
+			let readings = (0..=hours).map(|step| CpuReading { ts_ns: 1_451_606_400_000_000_000 + step * 3_600_000_000_000, values: [step; 10] }).collect();
+			cpu.hosts.insert(format!("host_{h}"), readings);
+		}
+		cpu
+	}
+
+	#[test]
+	fn cpu_max_all_32_24_runs_only_on_data_that_can_answer_it() {
+		let q = TsbsQuery::CpuMaxAll { hosts: 32, hours: 24 };
+		// 32 hosts over 26 hours: every query of ALL, then cpu-max-all-32-24 last, so adding it
+		// does not move another query's seeded instance stream.
+		let (run, skipped) = hourly(32, 26).queries();
+		assert_eq!(run.len(), TsbsQuery::ALL.len() + 1);
+		assert_eq!(&run[..TsbsQuery::ALL.len()], &TsbsQuery::ALL[..]);
+		assert_eq!((run.last().copied(), skipped.len()), (Some(q), 0));
+		// Ten hosts, as the reference file has: left out, with TSBS's reason.
+		let (run, skipped) = hourly(10, 26).queries();
+		assert_eq!(run, TsbsQuery::ALL.to_vec());
+		assert_eq!(skipped.len(), 1);
+		assert_eq!(skipped[0].0, q);
+		assert!(skipped[0].1.contains("names 32 hosts and the data holds 10"), "{}", skipped[0].1);
+		// 32 hosts but 23 hours: no 24-hour window fits inside, so it is left out too.
+		let (_, skipped) = hourly(32, 23).queries();
+		assert!(skipped.first().is_some_and(|(_, why)| why.contains("24-hour window")), "{skipped:?}");
+		// Its answer over 32 hosts is the per-hour MAX across all of them.
+		let cpu = hourly(33, 26);
+		let drawn = cpu.instances(q, 3, 7).expect("draws");
+		for i in &drawn {
+			assert_eq!((i.hosts.len(), i.end_ns - i.start_ns), (32, 24 * 3_600_000_000_000));
+			let TsbsAnswer::Hours(rows) = cpu.answer(q, i).expect("answers") else { panic!("a cpu-max-all answer") };
+			// A window that starts inside an hour touches 25 hourly buckets, and the first holds no
+			// reading (readings are on the hour), so 24 rows.
+			assert_eq!(rows.len(), 24, "{i:?}");
+		}
+	}
+
 	#[test]
 	fn query_names_round_trip_as_tsbs_spells_them() {
 		for q in TsbsQuery::ALL {
@@ -832,7 +898,8 @@ cpu,hostname=host_1,region=us-west-1 usage_user=83i,usage_system=12i 14516064200
 		assert_eq!(TsbsQuery::ALL[5].name(), "single-groupby-5-8-1");
 		assert_eq!((TsbsQuery::ALL[6].name().as_str(), TsbsQuery::ALL[7].name().as_str()), ("cpu-max-all-1", "cpu-max-all-8"));
 		assert_eq!(TsbsQuery::CpuMaxAll { hosts: 32, hours: 24 }.name(), "cpu-max-all-32-24");
-		assert!(TsbsQuery::parse("cpu-max-all-32-24").is_err(), "not in ALL: the reference file holds ten hosts");
+		assert!(!TsbsQuery::ALL.contains(&TsbsQuery::IF_ANSWERABLE[0]), "not in ALL: the reference file holds ten hosts");
+		assert_eq!(TsbsQuery::parse("cpu-max-all-32-24").expect("parses"), TsbsQuery::CpuMaxAll { hosts: 32, hours: 24 });
 		assert_eq!((TsbsQuery::ALL[8].name().as_str(), TsbsQuery::ALL[9].name().as_str()), ("high-cpu-1", "high-cpu-all"));
 		assert_eq!(TsbsQuery::ALL[10].name(), "groupby-orderby-limit");
 		assert_eq!(TsbsQuery::ALL[11..14].iter().map(|q| q.name()).collect::<Vec<_>>(), ["double-groupby-1", "double-groupby-5", "double-groupby-all"]);
