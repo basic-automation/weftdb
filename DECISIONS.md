@@ -9842,3 +9842,79 @@ eval-ready commented-out dependency when it is prose inside the `fault-injection
 last one matters: it means #892 was never a case of a dependency someone commented out, and it matches
 the owner-gated ruling recorded the same day. **No roadmap box moved**: `ROADMAP.md:329` and `:333`
 stay unticked — an audit of the code is not a persisted audit trail.
+
+
+## 2026-11-28 — B-snapshot: how a per-stage audit record gets written without breaking #238 (#915, #916, #917, #918)
+
+**Ambiguity.** `ROADMAP.md:329` "Per-stage audit trail" and `ROADMAP.md:333` "**B-snapshot** Pipeline
+state-snapshot audit trail" ask for something the code has nowhere to put. The verified audit
+(`docs/research/pipeline-state-snapshot-audit.md`, PR #914) shows `PipelineState`/`PipelineConfig` carry
+no stage data at all (`weftdb/src/types/pipeline/state.rs:8-14`,
+`weftdb/src/types/pipeline/config.rs:9-13`) and every pipeline write goes through weftdb traits
+(`weftdb/src/types/database/traits/pipeline.rs:9`, `:45`), so any stage API lands on the frozen surface.
+
+**Chosen (oracle option A, accepted).** New `pipeline_stage_records` table in **both** wireframe homes
+(`weftdb/src/types/aspect.rs:981` and `:1576`), plus
+`PipelineInputs::record_pipeline_stage_entry(&self, aspect_id: &AspectId, entry: &PipelineStageEntry) -> Result<()>`
+with a **no-op default**, the real write implemented in `weftdb/src/types/database/pipeline.rs` on the
+same `legacy_metadata_write` → `get_pipeline_db` → `begin_concurrent`/`commit_concurrent` pattern as
+`save_pipeline_state` (`:46-74`), **one own transaction per stage**, called before each of the five
+stages in `run()` (`weft-orchestration/src/pipeline.rs:710-714`) and the equivalent block of
+`run_with_compression()` (`:816` region). `save_pipeline_state`, `save()`, `delete_pipeline`,
+`segment_changes` and `PipelineState` stay untouched in the first slice. Table rows carry an
+`(stage, seq, entered_at_ms)` tuple only, plus a `last inserted seq`-style read helper if one is needed;
+no `stage_id`, no `run_id` yet.
+
+**Why not the zero-surface route (C/E: orchestration writes its own table through the already-public
+`Database::get_pipeline_db`, `weftdb/src/types/database/pipeline.rs:354`).** Verified today, closing the
+one check the decision memo left open: `legacy_metadata_write` is `pub(crate)`
+(`weftdb/src/types/database/mod.rs:240`) and `begin_concurrent`/`commit_concurrent` are trait methods on
+the connection traits (`weftdb/src/types/database/traits/connection.rs:14`, `:16`), used as
+`Self::begin_concurrent(...)` inside the impls — a caller outside the crate cannot reproduce the
+serialization and cache discipline every pipeline write uses. Accepting one defaulted trait method is
+cheaper than forking the write discipline, and it keeps the table inside the one place that can clear it
+(`delete_pipeline`) or back it up (#916).
+
+**The edge the default exposes, and how it is handled.** A no-op default means a third-party `Database`
+impl compiles, passes the suite, and silently records nothing. #238 exists to protect shipped consumers
+rather than to freeze schema, and the ruling already licenses exactly this shape — new method, default
+impl, doc comment stating the guarantee and the crash-window caveat, pinned by a test (same shape as the
+batch-outcome-report ruling; pure-addition precedent PR #866). So the slice proceeds, and one line of
+owner confirmation is requested on #915 without blocking it.
+
+**Why its own transaction per stage instead of folding into `save()`.** The box exists because a crash
+inside a stage currently loses everything: `save()` runs at `weft-orchestration/src/pipeline.rs:623`,
+`:724`, `:818`, `:1427`, all outside the stage bodies. Folding the record into `save()` preserves the
+hole. Cost, recorded: a mid-run abort attributes the running stage only by absence of a completion, so
+"stage attribution = the last entry without an end marker" becomes a testable behaviour, and an
+*entered* marker per stage is mandatory. A real `run_id`/`stage_id` needs run-identity minting and
+threading through both run paths, which is second-slice work — inventing `PipelineStageEntry::new` with
+an id that does not exist would make the trail look more precise than it is.
+
+**Consequences settled in the same decision.**
+- #918 (`pipeline_dictionaries` has no unique constraint): **wontfix pending evidence.** The absent key is
+  deliberate repo-wide — `// Note: No PRIMARY KEY on TEXT columns to support MVCC` at
+  `weftdb/src/types/aspect.rs:1499`, and `pipeline_dictionaries` has no PK or UNIQUE in either home
+  (`:1017-1020`, `:1610-1615`). If a consistency need ever becomes real, the MVCC-compatible move is a
+  non-unique index, not `UNIQUE`.
+- #917: only the "write an audit row before `delete_pipeline` commits" half is buildable now
+  (`weftdb/src/types/database/pipeline.rs:76`, transaction at `:84-90`). The change-log half is
+  owner-gated: `segment_changes` is shipped, its only consumer is
+  `build_incremental_from_change_log` (`weft-orchestration/src/batch_utils/load_unprocessed_batch_queue.rs:261`,
+  dispatched `:88`) and assumes segment epochs, and `delete_changes` (`weftdb/src/types/index_txn.rs:678`)
+  prunes — so a pseudo-aspect row could be deleted by pruning or confuse batch building.
+- #916 stays a design question. The audit's evidence says `pipeline.db` never reaches backup code
+  (`grep -c pipeline weftdb/src/types/backup.rs` → `0`; `get_pipeline_db_path` callers only inside
+  `weftdb/src/types/database/pipeline.rs`; backup entry points only `weft-server/src/backup_daemon.rs:315`
+  and `weft-server/src/backup_routes.rs:528`), while the decision memo argues it *might* already be
+  snapshotted because `pipeline()` sits on the aspect itself. Unresolved on purpose: read what
+  `AspectCatalog`/the `VACUUM INTO` walk actually covers (`weftdb/src/types/aspect_catalog.rs:110`,
+  `:123`) before designing either the fix or the test.
+
+**Sequence.** #915 first (route A, one PR, no roadmap tick), then the delete/audit-row half of #917 in the
+same lane, then #916. `ROADMAP.md:329` and `:333` stay unticked until stage records exist end-to-end and
+a crash-mid-run test pins the trail.
+
+**Needs human.** Owner confirmation of the no-op default (posted on #915); the #863 keep-and-gate versus
+delete call (recorded earlier in this file); #858's host-install CI job still hitting its 45-minute
+ceiling.

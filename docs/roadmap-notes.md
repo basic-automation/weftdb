@@ -1158,3 +1158,28 @@ types (`last_run` is `Option<DateTime<Utc>>`, `run_count: u64`, `version: u32`; 
 in the corrections changes the gap list — they are citation and precision fixes, and they are recorded
 here rather than quietly amended because this repo's audits have needed the same fixes twice before
 (`docs/research/per-point-analysis-wiring.md`).
+
+
+## 2026-11-28 — B-snapshot surface decision: route A, one defaulted trait method (Phase 28)
+
+Decision recorded in `DECISIONS.md` ("B-snapshot: how a per-stage audit record gets written without
+breaking #238"). Summary for the phase lane:
+
+- Chosen shape: a new `pipeline_stage_records` table in **both** wireframe homes
+  (`weftdb/src/types/aspect.rs:981`, `:1576`) plus
+  `PipelineInputs::record_pipeline_stage_entry(&self, aspect_id, entry) -> Result<()>` with a **no-op
+  default**, the real write in `weftdb/src/types/database/pipeline.rs` (pattern copied from
+  `save_pipeline_state` at `:46-74`), **one own transaction per stage**, called before each of the five
+  stages in `run()` (`weft-orchestration/src/pipeline.rs:710-714`) and the `run_with_compression()` block.
+- Why not the zero-surface alternative (orchestration writing its own table through the public
+  `Database::get_pipeline_db`): `legacy_metadata_write` is `pub(crate)`
+  (`weftdb/src/types/database/mod.rs:240`) and `begin_concurrent`/`commit_concurrent` are trait methods
+  (`weftdb/src/types/database/traits/connection.rs:14`, `:16`) called as `Self::…` with the cache
+  argument — an outside caller cannot reproduce the write discipline every pipeline write uses.
+- Slices filed from the audit: #915 (stage records, route A), #916 (`pipeline.db` never reaches backup or
+  restore code), #917 (pipeline state absent from the change log; `delete_pipeline` clears run history in
+  one transaction at `weftdb/src/types/database/pipeline.rs:84-90`), #918 (unique constraint) →
+  **wontfix pending evidence**, because the missing key is deliberate MVCC design (comment at
+  `weftdb/src/types/aspect.rs:1499`).
+- **No box moved:** `ROADMAP.md:329` and `ROADMAP.md:333` stay open until stage records exist end-to-end
+  and a crash-mid-run test pins the trail.
