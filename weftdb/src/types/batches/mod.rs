@@ -1,5 +1,5 @@
 use anyhow::{bail, Result};
-pub use batch::{Batch, BatchId, BatchMetatdata};
+pub use batch::{Batch, BatchFailureReason, BatchId, BatchMetatdata};
 use futures::stream::StreamExt;
 use num_cpus::get as get_num_cpus;
 use rayon::{prelude::*, ThreadPoolBuilder};
