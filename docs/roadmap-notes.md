@@ -1229,4 +1229,8 @@ which is the option `DECISIONS.md:6128` rejected at the time; see the 2026-11-29
 the supersession and its limits. With it, the shape that reproduces CI exactly is
 `cargo clippy -p <crate> --all-targets --all-features -j 2 -- -D clippy::correctness -D clippy::suspicious -D clippy::perf`,
 and single-crate builds at `-j 2` are viable on this box; whole-workspace builds are not (about 4 GB
-free of 124 GB, swap nearly exhausted).
+free of 124 GB, swap nearly exhausted). That is now the standing rule rather than "CI is the only gate":
+`cargo test -p <crate>` / `cargo clippy -p <crate>` at `-j 2` when free RAM permits, never the workspace,
+`CARGO_TARGET_DIR` per slice. The env-clearing prefix from `DECISIONS.md:6128` is no longer required on
+this host but is still worth carrying, because a local clippy verdict now depends on this host's wrapper
+being fixed and CI has never used the wrapper at all.

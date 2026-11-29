@@ -10104,3 +10104,67 @@ for a failed batch. The two shipped tests assert tombstones and re-report counts
 `.briefs/905-residue.md`.
 
 **Needs human:** nothing for this entry.
+
+## 2026-11-29 — clippy on this host is fixed at the wrapper, superseding the 2026-11-09 workaround
+
+The 2026-11-09 entry ("clippy on this host needs the rustc-wrapper environment cleared",
+`DECISIONS.md:6128`) rejected editing `~/.cargo/rustc-nightly-threads` on two grounds: it is host
+configuration other tools depend on, and a repository whose CI does not use a wrapper must not acquire
+a dependency on one. The second ground still holds and is unchanged — CI is a plain
+`cargo clippy --workspace --all-targets --all-features --locked -- -D clippy::correctness -D clippy::suspicious -D clippy::perf`
+on GitHub runners that have no wrapper at all. The first ground is now addressed by a narrower edit
+than the one rejected there: the wrapper script gained a `case … in clippy-driver)` arm that skips the
+`-Z threads=8` insertion and passes the argument string through unchanged, because cargo invokes it as
+`<wrapper> clippy-driver <path-to-real-rustc> <args…>` and the flag was landing between the driver and
+the path of the compiler it wraps, which killed the target-info probe with
+`error: multiple input filenames provided (first two filenames are …/rustc and -)`. The nightly rustc
+path and the `systemd-run` cgroup line are untouched.
+
+**Evidence:** after the edit, `cargo clippy -p weftdb --test diagnose_precondition_tests -j 2` runs
+clean with no environment overrides, and
+`cargo clippy -p weftdb --all-targets --all-features -j 2 -- -D clippy::correctness -D clippy::suspicious -D clippy::perf`
+reproduced the CI clippy failures exactly (6 errors on PR #931, 9 on PR #937) in about a minute, which
+was the signal three PRs in that wave had been paying for in CI cycles.
+
+**Superseded:** the env-clearing prefix is no longer *required* on this host. **Kept anyway** as
+defense-in-depth, because it is the only thing that works on a host where the wrapper is missing or
+broken again, and because a local clippy verdict now silently depends on this host's wrapper being
+fixed — a different machine may not reproduce it. **Not changed:** CI, the repo's build commands, or
+anything the repository depends on.
+
+**Dependency note:** the nightly routine loop that shares this host loses `-Z threads=8` for clippy
+frontends only; its plain rustc build path is unaffected, and on a box at ~115 GB of 124 GB swap used
+fewer lint frontends is the memory-safer direction. No action needed.
+
+**Standing rule for local builds (relaces the blanket "CI is the only gate" line):** single-crate
+builds at `-j 2` (`cargo test -p <crate> …`, `cargo clippy -p <crate> …`) are allowed and expected when
+free RAM permits — measured 1m11s for one `weftdb` test target with ~4 GB free. Whole-workspace and
+`--all-targets`-across-crates builds remain forbidden: that is the case the old rule was protecting
+against. `CARGO_TARGET_DIR` stays per-slice. Free RAM is the guard, not a disqualifier; if a slice's
+build would push the box into swap thrash, the CI gate is the fallback and the brief says so.
+
+**Needs human:** nothing for this entry.
+
+## 2026-11-29 — push before any history operation; unpushed work in a scratch worktree is not durable
+
+**What was actually observed.** Work for #917 (eight commits on `feat/917-pipeline-delete-audit`,
+`f27a09e … 2541914`) became unrecoverable: `git cat-file -t f27a09e` → "Not a valid object name",
+nothing among the ~40 dangling commits in `git fsck --lost-found`, and
+`git ls-remote origin 'refs/heads/feat/917*'` empty. The first write-up blamed a
+`git rebase origin/main` that had printed "already up to date". That attribution was wrong. A rebase
+that reports up-to-date rewrites nothing, and the reflog for that branch in the shared object DB
+(`/mnt/deepmem/Development/DSP/.git/logs/refs/heads/feat/917-pipeline-delete-audit`) records only
+`branch: Created from origin/main` followed by `reset: moving to origin/main` — **no rebase entry, and
+none of the eight commits ever existed on that ref in that repository.** The mechanism that fits is
+that the work existed only in a scratch/managed worktree that was torn down (and/or was never pushed),
+so the object database that got the reflog never had the commits to keep.
+
+**Rule (a precondition on the 2026-11-09 "Near-green pull requests are not rebased" decision at
+`DECISIONS.md:6149`, not a contradiction of it):** never perform a history rewrite — `rebase`,
+`reset`, `checkout -f` — on a branch that is the only copy of unpushed work, and `git push` the branch
+(and open the PR) **before** any such operation, and before a worker's worktree can be reclaimed.
+Keeping a branch current with `main` still means merging `origin/main` in, not rebasing. The invariant
+is ownership — "no history rewrite on the only surviving copy" — not the git verb, so it cannot be
+routed around by choosing a different command.
+
+**Needs human:** nothing for this entry.
