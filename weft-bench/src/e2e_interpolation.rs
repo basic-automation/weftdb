@@ -65,7 +65,8 @@ use std::{
 
 use anyhow::{bail, ensure, Context};
 use bigdecimal::BigDecimal;
-use chrono::{SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
+use std::time::SystemTime;
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
@@ -763,7 +764,7 @@ impl Drop for TempStore {
 
 /// Seal the corpus into a fresh store in a temporary directory.
 async fn seal_corpus(corpus: &Corpus, mmap_reads: bool) -> anyhow::Result<TempStore> {
-	let dir = std::env::temp_dir().join(format!("weft-bench-e2e-{}-{}", std::process::id(), Utc::now().timestamp_nanos_opt().unwrap_or_default()));
+	let dir = std::env::temp_dir().join(format!("weft-bench-e2e-{}-{}", std::process::id(), SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos()));
 	std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
 	let mut guard = TempStore { store: None, dir: dir.clone() };
 	let options = weftdb::SegmentStoreOptions::default().with_mmap_reads(mmap_reads);

@@ -4,6 +4,7 @@ use std::{
 
 use anyhow::{bail, Result};
 use chrono::{DateTime, Utc};
+use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 use splimes::Resolution;
 use tokio::sync::Mutex;
@@ -998,7 +999,7 @@ impl DatabaseStructure for Database {
 		let id_str = subject.id().as_uuid().to_string();
 		let name_str = name.to_string();
 		let db_id_str = self.id.as_uuid().to_string();
-		let created_at = chrono::Utc::now().timestamp_millis();
+		let created_at = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX);
 
 		let conn = Self::begin_concurrent(metadata_db, &metadata_db_path, Some(self.cache.clone())).await?;
 		let res = conn.as_ref().execute("INSERT INTO subjects (id, name, database_id, created_at) VALUES (?, ?, ?, ?)", turso::params![id_str.clone(), name_str.clone(), db_id_str.clone(), created_at]).await;
@@ -1244,7 +1245,7 @@ impl DatabaseStructure for Database {
 			let db_id_str = self.id.as_uuid().to_string();
 			let resolution_json = serde_json::to_string(&resolution)?;
 			let compression_config_json = compression_config.as_ref().map(serde_json::to_string).transpose()?;
-			let created_at = chrono::Utc::now().timestamp_millis();
+			let created_at = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX);
 
 			// The aspect's storage mode is chosen here, at creation, and never
 			// switched afterwards (slice D-S19): a compression config forces
@@ -2106,7 +2107,7 @@ impl Database {
 
 		// Now use BEGIN CONCURRENT for data operations (INSERT)
 		let conn = Self::begin_concurrent(&turso_db, path, None).await?;
-		let mut written = conn.as_ref().execute("INSERT INTO database (id, name, created_at, metadata_path) VALUES (?, ?, ?, ?)", turso::params![db_id.as_uuid().to_string(), name.to_string(), chrono::Utc::now().timestamp_millis(), metadata_path.to_string()]).await.map(drop);
+		let mut written = conn.as_ref().execute("INSERT INTO database (id, name, created_at, metadata_path) VALUES (?, ?, ?, ?)", turso::params![db_id.as_uuid().to_string(), name.to_string(), i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX), metadata_path.to_string()]).await.map(drop);
 		for transaction in &transactions {
 			if written.is_err() {
 				break;

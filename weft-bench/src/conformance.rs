@@ -32,7 +32,7 @@
 //! [`build_matrix`].
 
 use std::{
-	collections::BTreeMap, fmt::Write as _, io::{Read, Write}, time::Instant
+	collections::BTreeMap, fmt::Write as _, io::{Read, Write}, time::{Instant, SystemTime}
 };
 
 use bigdecimal::BigDecimal;
@@ -853,7 +853,9 @@ pub struct RunOptions {
 /// Returns the report and each target's values (first repeat) for drift.
 #[must_use]
 pub fn run_environment(options: &RunOptions) -> (EnvironmentRun, Vec<Vec<Option<Vec<u64>>>>) {
-	let started_at = Utc::now();
+	let started_at = chrono::DateTime::<Utc>::from_timestamp_millis(
+		i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)
+	).unwrap_or_default();
 	let corpus = corpus(options.size, options.real.clone());
 	let fixtures = fixtures(&corpus, options.size);
 	let hash = corpus_hash(&corpus, &fixtures);

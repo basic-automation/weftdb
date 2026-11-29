@@ -1,6 +1,7 @@
 use std::fmt::Display;
 
 use chrono::{DateTime, Utc};
+use std::time::SystemTime;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -45,7 +46,8 @@ pub struct Transaction {
 impl Transaction {
 	#[must_use]
 	pub fn new(id: Option<TxId>, message: String) -> Self {
-		Self { id: id.unwrap_or_default(), message, created_at: chrono::Utc::now() }
+		let now_ms = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX);
+		Self { id: id.unwrap_or_default(), message, created_at: chrono::DateTime::from_timestamp_millis(now_ms).unwrap_or_default() }
 	}
 
 	#[must_use]
