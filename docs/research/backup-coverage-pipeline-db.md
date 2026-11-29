@@ -16,7 +16,7 @@ The snapshot primitives in `weftdb/src/types/backup.rs` operate on a single libS
 
 | Function | Signature | File |
 |---|---|---|
-| `vacuum_into` | `(conn: &turso::Connection, dest: &Path)` | `backup.rs:230` |
+| `vacuum_into` | `(conn: &turso::Connection, dest: &Path)` | `backup.rs:294` |
 | `snapshot_and_verify` | `(src: &turso::Connection, dest: &Path)` | `backup.rs:317` |
 | `snapshot_with_verify` | `(src: &turso::Connection, dest: &Path, mode: VerifyMode, expected_tables: &[&str])` | `backup.rs:334` |
 | `verify_snapshot` | `(dest: &Path, expected_tables: &[&str])` | `backup.rs:264` |
@@ -44,10 +44,10 @@ if listed.len() != manifest.files.len() || listed != CONTROL_PLANE_FILES.into_it
 
 | Field | Target file | `maint.rs` line |
 |---|---|---|
-| `self.index.backup_to_with(...)` → `segment_index.db` | `maint.rs:787` |
-| `self.metadata.backup_to_with(...)` → `metadata.db` | `maint.rs:788` |
-| `self.catalog.backup_to_with(...)` → `aspect_catalog.db` | `maint.rs:789` |
-| `self.registry.backup_to_with(...)` → `catalog.db` | `maint.rs:790` |
+| `self.index.backup_to_with(...)` → `segment_index.db` | `maint.rs:781` |
+| `self.metadata.backup_to_with(...)` → `metadata.db` | `maint.rs:782` |
+| `self.catalog.backup_to_with(...)` → `aspect_catalog.db` | `maint.rs:783` |
+| `self.registry.backup_to_with(...)` → `catalog.db` | `maint.rs:784` |
 
 Each `backup_to_with` implementation calls `snapshot_with_verify` on **its single database handle**. For example, `AspectCatalog::backup_to_with` (`aspect_catalog.rs:123-125`):
 
@@ -107,18 +107,26 @@ grep -c "pipeline" weft-server/src/backup_routes.rs weft-server/src/restore.rs
 (exit=1) — zero matches in both files
 ```
 
-The offline restore command (`weft-server/src/restore.rs`) delegates to `weftdb::restore_control_plane` / `weftdb::restore_store` (`restore.rs:25`), so it inherits the same control-plane-only coverage.
+The offline restore command (`weft-server/src/restore.rs`) imports `restore_control_plane` and `restore_store` (`restore.rs:54`) and calls them at `restore.rs:371` and `restore.rs:367` respectively, so it inherits the same control-plane-only coverage.
 
 ### 6. Callers
 
-Only two callers invoke backup entry points:
+Only two production callers invoke backup entry points (the inline tests in `weftdb/src/types/segment_store.rs` also call them, at `:3680`, `:3723`, `:4149` and elsewhere):
 
 | Caller | Function | File:line |
 |---|---|---|
-| `POST /api/v1/storage/backup` | `backup_routes::backup_store` → `store.backup_store(...)` | `weft-server/src/backup_routes.rs:491` |
-| `spawn_backup_daemon` | `backup_daemon::backup_tick` → `store.backup_control_plane(...)` | `weft-server/src/backup_daemon.rs:315` (traced from `spawn_backup_daemon_with_clock`) |
+| `POST /api/v1/storage/backup` | `backup_routes::backup_store` (handler at `:491`) → `store.backup_control_plane_with_verify(&dest, mode)` | `weft-server/src/backup_routes.rs:528` |
+| `spawn_backup_daemon` | `backup_daemon::backup_tick` → `store.backup_control_plane_with_verify(&dest, VerifyMode::SnapshotOnly)` | `weft-server/src/backup_daemon.rs:315` |
 
 Both call `SegmentStore` methods that take the same four-snapshot path. Neither passes a per-aspect database.
+
+An independent corroboration of the on-disk shape: the shipped v0.1.0 backup fixture holds exactly the four
+control-plane files and nothing else —
+
+```bash
+ls compat/fixtures/v0.1.0/backup/manual-*/
+aspect_catalog.db  catalog.db  metadata.db  segment_index.db
+```
 
 ---
 
