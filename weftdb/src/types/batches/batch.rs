@@ -300,8 +300,10 @@ impl Batch {
 	///
 	/// Panics if the last measurement cannot be accessed (should not happen with proper length checks).
 	pub fn simplify_transformation(&mut self) -> Result<()> {
-		// Skip the expensive O(n²) trend_analysis since we only need consecutive slopes
-		// self.trend_analysis()?;
+		// Simplification walks consecutive slopes in one O(n) pass and does not build a trend
+		// series. There is no `trend_analysis` anywhere in the workspace, and nothing produces
+		// the `trend` half of `Analysis` (#863; Break 4 of
+		// docs/research/per-point-analysis-wiring.md).
 
 		if self.measurements.is_empty() {
 			bail!("Batch is empty, cannot perform simplification");
