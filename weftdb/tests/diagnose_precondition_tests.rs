@@ -11,6 +11,7 @@
 use anyhow::Result;
 use bigdecimal::BigDecimal;
 use chrono::{Duration, TimeZone, Utc};
+use std::str::FromStr;
 use splimes::{Point, Resolution};
 use weftdb::{
 	AspectId, Batch, BatchFailureReason, BatchId, BatchMetatdata, BatchedMeasurement, DatabaseInfo,
