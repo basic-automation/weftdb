@@ -21,6 +21,12 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 
 ### Changed
 
+- **Rows-mode imports no longer re-probe the same legacy database file on repeated
+  attempts (#871).** A separate `ROWS_MODE_DATABASE_CACHE` in `rows_mode.rs` — isolated
+  from the MVCC `CONNECTION_DATABASES` cache — keeps one read-only `turso::Database`
+  handle per path, evicted only on process exit. Reopening the same `metadata.db` or
+  `measurements.db` during `discover` or `import_into` reuses the cached handle.
+
 - **A batch that cannot be processed is no longer marked processed, and its failure is
   reported instead of discarded (#905, PR #921).** `build_processed_batch_queue_with_report`
   (`weft-orchestration/src/lib.rs:906`) returns a `BatchProcessReport { processed, failed }`
