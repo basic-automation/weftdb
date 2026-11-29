@@ -1233,3 +1233,76 @@ comments — `weftdb/tests/relative_from_vectors_tests.rs:112`, and
 how a sub-slice caller could mis-invoke the function; no parameter named `end_idx` exists
 in any source file. There is no caller-side bound to check, and therefore no debt to clear.
 (2026-11-29)
+## 2026-11-29 — The lint gates, and why one wave rediscovered them three times (CI-GATES)
+
+Three PRs in the same wave failed **only** on lint jobs, and all three were locally reproducible in
+about a minute: PR #931 (6 errors), PR #937 for #917 (9 errors), and PR #935 (1 `msrv` error from one
+unused `mut` at `weftdb/src/types/rows_mode.rs:767`). The cost was CI cycles, not code.
+
+**What the lint jobs deny.** The clippy job is
+`cargo clippy --workspace --all-targets --all-features --locked -- -D clippy::correctness -D clippy::suspicious -D clippy::perf`;
+`style`/`pedantic`/`nursery` are deliberately **not** denied workspace-wide because of a large
+pre-existing backlog (`.github/workflows/ci.yml:65-70` says so in a comment, and points at the
+per-file opt-ins). Individual test files then carry
+`#![forbid(clippy::pedantic, clippy::nursery, clippy::all)]` — 14 files in `weftdb/tests` — so a new
+test file copied from a neighbour inherits nursery, and `clippy::significant_drop_tightening` fires on
+every `weftdb::Database` or `turso::Database` local that outlives its last use. That single lint caused
+both #931 and #937. The fix is the pattern the production code already uses: end the handle at its
+last use — `Database::delete_pipeline` does `drop(db)` as soon as it has a connection — which is safe
+because a turso `Connection` holds its own reference to the database. A second nursery trap in the
+same files: `unnecessary_wraps`, when a test keeps `-> Result<()>` after its last `?` disappears.
+
+Other gates, from the same wave: `rustfmt` (`cargo +nightly fmt --all -- --check`) is enforced but
+was not a *required* check, which is how #921 merged with it red; the `msrv` job runs with
+`RUSTFLAGS=-D warnings`, so an unused binding is a hard error there; `check (nightly, advisory)` is
+not required; and the clippy coverage job `touch`es every tracked `.rs` file (`ci.yml:102-111`) so a
+warm cache cannot hide a lint — which is why a locally-clean tree can still be red.
+
+**Why local clippy had looked impossible.** `DECISIONS.md:6128` (2026-11-09) already diagnosed it:
+`~/.cargo/config.toml` sets `rustc-wrapper = /home/physics515/.cargo/rustc-nightly-threads`, a host
+script that adds `-Z threads=8` for nightly compilers, and under clippy the insertion landed between
+`clippy-driver` and the path of the real `rustc` it wraps, so the target-info probe died with
+`error: multiple input filenames provided (first two filenames are …/rustc and -)`. The chosen
+workaround was to clear the wrapper environment on every clippy call. That workaround never reached
+the brief template, so workers ran clippy through the broken wrapper, got a compiler-flavoured error,
+and reported lint failures as CI-only surprises. On 2026-11-29 the host script was made
+argument-transparent for `clippy-driver` (the `-Z threads=8` insertion is skipped for that one tool),
+which is the option `DECISIONS.md:6128` rejected at the time; see the 2026-11-29 DECISIONS entry for
+the supersession and its limits. With it, the shape that reproduces CI exactly is
+`cargo clippy -p <crate> --all-targets --all-features -j 2 -- -D clippy::correctness -D clippy::suspicious -D clippy::perf`,
+and single-crate builds at `-j 2` are viable on this box; whole-workspace builds are not (about 4 GB
+free of 124 GB, swap nearly exhausted). That is now the standing rule rather than "CI is the only gate":
+`cargo test -p <crate>` / `cargo clippy -p <crate>` at `-j 2` when free RAM permits, never the workspace,
+`CARGO_TARGET_DIR` per slice. The env-clearing prefix from `DECISIONS.md:6128` is no longer required on
+this host but is still worth carrying, because a local clippy verdict now depends on this host's wrapper
+being fixed and CI has never used the wrapper at all.
+
+## 2026-11-29 — The connection-reuse lane after #871 (B-CONNCACHE)
+
+The `B-conncache` box (`ROADMAP.md:211`) had attributed #871 and #872 to the owner's
+`p12/fanctl-correlation-growth` lane (`docs/roadmap-notes.md:767`). That is now only partly true, and the
+box's text has been annotated in place rather than ticked.
+
+**What shipped.** #871 (rows-mode opened a fresh Turso handle per call) closed by PR #935, squash-merged as
+`1cff406 perf(#871): cache read-only Turso handles for rows-mode opens (#935)`: a process-global read-only
+handle cache for rows-mode opens, keyed by the lossy database path string, so a rows-mode walk reuses one
+`turso::Database` handle per aspect instead of reconnecting per call. Two things from review are worth
+keeping in mind while reading that code: the msrv job runs `RUSTFLAGS=-D warnings`, which is what turned a
+`let mut` on a lock guard into a red CI run at `weftdb/src/types/rows_mode.rs:767`; and the cache is
+**never evicted by anything today** — an earlier doc claim on `ROWS_MODE_DATABASE_CACHE`
+(`weftdb/src/types/rows_mode.rs:745`) that rows-mode handles "are short-lived by nature and do not need idle
+sweeping" was replaced with the truth that a `discover`/`import_into` sweep holds one open file per distinct
+`measurements.db` until the process exits. Bounding that is the point of #872.
+
+**What is left.** #872 is the server-loop half: `pub async fn close_idle_databases(after: std::time::Duration) -> usize`
+already exists (`weftdb/src/types/database/mod.rs:210`, with `LAST_USED` tracking at `:28`) and only needs
+calling from the `weft-server/src/reconcile_daemon.rs` tick with a `WEFT_*` idle window in
+`weft-server/src/settings.rs`; it is being implemented in this loop on branch `perf/872-idle-sweep-tick`.
+#873 (a per-path `Database` singleton) stays open deliberately: routing the SegmentStore's control-plane
+handles through the cache needs an `Arc<Database>` facade decision, and that is public surface while the #238
+freeze runs to 1.0. The box therefore stays unticked.
+
+**Overlap the owner should rule on.** If `p12/fanctl-correlation-growth` still carries its own version of
+#872, that branch and `perf/872-idle-sweep-tick` are two implementations of the same wiring. Neither is
+merged and no conflict exists yet; the choice of which lands is a human call, recorded under "Needs human"
+in `DECISIONS.md`.
