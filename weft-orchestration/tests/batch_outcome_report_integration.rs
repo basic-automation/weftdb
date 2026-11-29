@@ -61,18 +61,9 @@ fn failing_batch(aspect_id: &AspectId) -> Batch {
 /// stays non-zero, so `relative_analysis` does not bail.
 /// `Batch::new` initialises vectors and distances.
 fn good_batch(aspect_id: &AspectId) -> Batch {
-	let m0 = BatchedMeasurement::new(Point {
-		timestamp: Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap(),
-		value: bd("10"),
-	});
-	let m1 = BatchedMeasurement::new(Point {
-		timestamp: Utc.with_ymd_and_hms(2024, 1, 1, 0, 1, 0).unwrap(),
-		value: bd("100"),
-	});
-	let m2 = BatchedMeasurement::new(Point {
-		timestamp: Utc.with_ymd_and_hms(2024, 1, 1, 0, 2, 0).unwrap(),
-		value: bd("20"),
-	});
+	let m0 = BatchedMeasurement::new(Point { timestamp: Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap(), value: bd("10") });
+	let m1 = BatchedMeasurement::new(Point { timestamp: Utc.with_ymd_and_hms(2024, 1, 1, 0, 1, 0).unwrap(), value: bd("100") });
+	let m2 = BatchedMeasurement::new(Point { timestamp: Utc.with_ymd_and_hms(2024, 1, 1, 0, 2, 0).unwrap(), value: bd("20") });
 
 	Batch::new(3, vec![m0, m1, m2], Resolution::Minutes, *aspect_id, DatabaseInfo::new("test".into(), "/tmp".into()))
 }
@@ -216,19 +207,7 @@ async fn failing_batch_does_not_appear_in_processed_queue() -> Result<()> {
 	db.insert_unprocessed_batch(&aspect_id, &succeeding).await?;
 	insert_batch_raw(&db, &aspect_id, &failing, None).await?;
 
-	// Debug: does process() work on the good batch outside rayon?
-	let unproc: Vec<Batch> = db.get_unprocessed_batches(&aspect_id).await?.try_collect().await?;
-	let good = unproc.iter().find(|b| b.batch_id() == &succeeding_id).expect("good batch in queue");
-	let mut test = good.clone();
-	eprintln!("MANUAL process() on good batch: diagnose={:?} distances={:?}", good.diagnose_precondition(), test.measurements.iter().map(|m| m.distance().cloned()).collect::<Vec<_>>());
-	match test.process() {
-		Ok(()) => eprintln!("  process OK!"),
-		Err(e) => eprintln!("  process FAILED: {e}"),
-	}
-
 	let report = build_processed_batch_queue_with_report(&db, &aspect_id).await?;
-
-	eprintln!("failed={:?}", report.failed.iter().map(|f| (&f.reason, &f.error)).collect::<Vec<_>>());
 
 	// ── Report assertions ──
 	assert_eq!(report.failed.len(), 1, "one batch must be reported as failed");
@@ -236,42 +215,19 @@ async fn failing_batch_does_not_appear_in_processed_queue() -> Result<()> {
 		BatchFailureReason::ZeroSpan => {}
 		_ => panic!("failure reason must be ZeroSpan, got {:?}", report.failed[0].reason),
 	}
-	assert!(
-		report.processed.contains(&succeeding_id),
-		"report must list the good batch as processed"
-	);
-	assert!(
-		!report.processed.contains(&failing_id),
-		"report must not list the failing batch as processed"
-	);
+	assert!(report.processed.contains(&succeeding_id), "report must list the good batch as processed");
+	assert!(!report.processed.contains(&failing_id), "report must not list the failing batch as processed");
 
 	// ── Criterion (a): the processed queue a later stage reads ──
-	let processed_batches: Vec<Batch> = db
-		.get_processed_batches(&aspect_id)
-		.await?
-		.try_collect()
-		.await?;
+	let processed_batches: Vec<Batch> = db.get_processed_batches(&aspect_id).await?.try_collect().await?;
 	let processed_ids: Vec<BatchId> = processed_batches.iter().map(|b| *b.batch_id()).collect();
-	assert!(
-		processed_ids.contains(&succeeding_id),
-		"processed queue must contain the good batch"
-	);
-	assert!(
-		!processed_ids.contains(&failing_id),
-		"processed queue must NOT contain the failing batch — a batch whose process() was refused must not appear in get_processed_batches"
-	);
+	assert!(processed_ids.contains(&succeeding_id), "processed queue must contain the good batch");
+	assert!(!processed_ids.contains(&failing_id), "processed queue must NOT contain the failing batch — a batch whose process() was refused must not appear in get_processed_batches");
 
 	// ── The failing batch must also be gone from unprocessed ──
-	let unprocessed_batches: Vec<Batch> = db
-		.get_unprocessed_batches(&aspect_id)
-		.await?
-		.try_collect()
-		.await?;
+	let unprocessed_batches: Vec<Batch> = db.get_unprocessed_batches(&aspect_id).await?.try_collect().await?;
 	let unprocessed_ids: Vec<BatchId> = unprocessed_batches.iter().map(|b| *b.batch_id()).collect();
-	assert!(
-		!unprocessed_ids.contains(&failing_id),
-		"failing batch must be removed from unprocessed batches"
-	);
+	assert!(!unprocessed_ids.contains(&failing_id), "failing batch must be removed from unprocessed batches");
 
 	Ok(())
 }
