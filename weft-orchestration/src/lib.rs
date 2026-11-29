@@ -928,14 +928,14 @@ pub async fn build_processed_batch_queue_with_report(database: &Database, aspect
 			let batch_id = *batch.batch_id();
 			let clone = batch.clone();
 			match batch.process() {
-				Ok(()) => (clone, Ok(())) as (Batch, Result<(), BatchFailure>),
+				Ok(()) => (clone, Ok(())),
 				Err(e) => {
 					let error = format!("{e:#}");
-					let reason = reason.or_else(|| match batch.diagnose_precondition() {
-						Some(r) => Some(r),
-						None => Some(BatchFailureReason::Other(error.clone())),
-					});
-					let failure = BatchFailure { batch_id, error, reason: reason.unwrap_or(BatchFailureReason::Other("unknown".into())) };
+					let reason = reason.or_else(|| batch.diagnose_precondition().map_or_else(
+						|| Some(BatchFailureReason::Other(error.clone())), Some
+					));
+					let reason = reason.unwrap_or_else(|| BatchFailureReason::Other("unknown".into()));
+					let failure = BatchFailure { batch_id, error, reason };
 					(clone, Err(failure))
 				}
 			}
@@ -943,34 +943,33 @@ pub async fn build_processed_batch_queue_with_report(database: &Database, aspect
 		let cpu_elapsed = cpu_start.elapsed();
 		total_cpu_time += cpu_elapsed;
 
-		let mut succeeded: Vec<Batch> = Vec::with_capacity(results.len());
 		let mut failures: Vec<BatchFailure> = Vec::new();
-		for (batch, outcome) in results {
-			match outcome {
-				Ok(()) => succeeded.push(batch),
-				Err(f) => failures.push(f),
+		{
+			let mut succeeded: Vec<Batch> = Vec::with_capacity(results.len());
+			for (batch, outcome) in results {
+				match outcome {
+					Ok(()) => succeeded.push(batch),
+					Err(f) => failures.push(f),
+				}
 			}
-		}
 
-		// ── Handle succeeded batches: move to processed ──
-		if !succeeded.is_empty() {
-			let db_start = Instant::now();
-			database.move_batches_to_processed(aspect_id, &succeeded).await?;
-			total_db_time += db_start.elapsed();
+			// ── Handle succeeded batches: move to processed ──
+			if !succeeded.is_empty() {
+				let db_start = Instant::now();
+				database.move_batches_to_processed(aspect_id, &succeeded).await?;
+				total_db_time += db_start.elapsed();
+			}
+
+			report.processed.extend(succeeded.iter().map(|b| *b.batch_id()));
+			drop(succeeded);
 		}
 
 		// ── Handle failed batches: remove from unprocessed ──
 		if !failures.is_empty() {
-			let hashed: Vec<(BatchId, &str)> = failures.iter().filter_map(|f| {
-				chunk.iter().find(|b| *b.batch_id() == f.batch_id).and_then(|b| b.batch_hash().map(|h| (f.batch_id, h.as_str())))
-			}).collect();
-			let no_hash: Vec<BatchId> = failures.iter().filter_map(|f| {
-				chunk.iter().find(|b| *b.batch_id() == f.batch_id).filter(|b| b.batch_hash().is_none()).map(|_| f.batch_id)
-			}).collect();
-			database.remove_failed_unprocessed_batches(aspect_id, &hashed, &no_hash).await?;
+			let failed_ids: Vec<BatchId> = failures.iter().map(|f| f.batch_id).collect();
+			database.remove_failed_unprocessed_batches(aspect_id, &failed_ids).await?;
 		}
 
-		report.processed.extend(succeeded.iter().map(|b| *b.batch_id()));
 		report.failed.extend(failures);
 		drop(chunk);
 		tracing::info!(processed = report.processed.len(), cpu_ms = cpu_elapsed.as_millis(), "Processed batch chunk");

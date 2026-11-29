@@ -439,21 +439,22 @@ impl Batch {
 	/// reason cannot drift from the real cause.
 	#[must_use]
 	pub fn diagnose_precondition(&self) -> Option<BatchFailureReason> {
+		use std::cmp::Ord;
 		if self.measurements.is_empty() {
 			return Some(BatchFailureReason::Empty);
 		}
-		if !self.measurements.iter().all(|m| m.vector().is_some()) {
+		if self.measurements.iter().any(|m| m.vector().is_none()) {
 			return Some(BatchFailureReason::NoVectors);
 		}
-		let locations: Vec<&BigDecimal> = self.measurements.iter().filter_map(|m| m.vector().map(|v| v.location())).collect();
-		let amplitudes: Vec<&BigDecimal> = self.measurements.iter().filter_map(|m| m.vector().map(|v| v.amplitude())).collect();
+		let locations: Vec<&BigDecimal> = self.measurements.iter().filter_map(|m| m.vector().map(MeasurementVector::location)).collect();
+		let amplitudes: Vec<&BigDecimal> = self.measurements.iter().filter_map(|m| m.vector().map(MeasurementVector::amplitude)).collect();
 		if locations.len() < 2 || amplitudes.len() < 2 {
 			return Some(BatchFailureReason::Other("Batch has fewer than 2 valid measurements after vector initialisation".into()));
 		}
-		let min_loc = locations.iter().min_by(|a, b| a.cmp(b)).copied().cloned().unwrap_or_default();
-		let max_loc = locations.iter().max_by(|a, b| a.cmp(b)).copied().cloned().unwrap_or_default();
-		let min_amp = amplitudes.iter().min_by(|a, b| a.cmp(b)).copied().cloned().unwrap_or_default();
-		let max_amp = amplitudes.iter().max_by(|a, b| a.cmp(b)).copied().cloned().unwrap_or_default();
+		let min_loc = locations.iter().min_by(Ord::cmp).copied().cloned().unwrap_or_default();
+		let max_loc = locations.iter().max_by(Ord::cmp).copied().cloned().unwrap_or_default();
+		let min_amp = amplitudes.iter().min_by(Ord::cmp).copied().cloned().unwrap_or_default();
+		let max_amp = amplitudes.iter().max_by(Ord::cmp).copied().cloned().unwrap_or_default();
 		let span_x = &max_loc - &min_loc;
 		let span_y = &max_amp - &min_amp;
 		if span_x.is_zero() || span_y.is_zero() {

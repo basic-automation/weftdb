@@ -5672,6 +5672,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "turso",
  "uuid",
  "weftdb",
  "wide",

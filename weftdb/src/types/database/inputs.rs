@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::str::FromStr;
 
 use anyhow::Result;
 
@@ -3542,6 +3543,10 @@ impl Database {
 	///
 	/// The tombstone transaction also prunes `extracted_batches` records older than the
 	/// retention (`WEFT_EXTRACTED_BATCH_RETENTION_SECS`, 48 hours by default).
+	///
+	/// # Errors
+	///
+	/// Returns an error if the database query or write fails.
 	pub async fn remove_failed_unprocessed_batches(&self, aspect_id: &AspectId, batch_ids: &[BatchId]) -> Result<()> {
 		if batch_ids.is_empty() {
 			return Ok(());
@@ -3552,6 +3557,7 @@ impl Database {
 			let db = self.get_unprocessed_batches_db(aspect_id).await?;
 			let db_path = self.get_unprocessed_batches_db_path(aspect_id).await?;
 			let conn = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
+			drop(db);
 
 			let mut hashed = Vec::new();
 			let mut all_hashes = Vec::new();
@@ -3561,15 +3567,12 @@ impl Database {
 				let params: Vec<String> = chunk.iter().map(std::string::ToString::to_string).collect();
 				let mut rows = conn.as_ref().query(&sql, turso::params_from_iter(params)).await.map_err(|e| Error::DatabaseError(format!("Failed to read batch hashes: {e}")))?;
 				while let Some(row) = rows.next().await? {
-					let id_raw: String = row.get::<_, String>(0).map_err(|e| anyhow::anyhow!("Failed to read batch id: {e}"))?;
-					let id = BatchId::from_str(&id_raw).map_err(|e| anyhow::anyhow!("Failed to parse batch id: {e}"))?;
-					let hash_opt: Option<String> = row.get::<_, Option<String>>(1).map_err(|e| anyhow::anyhow!("Failed to read batch_hash: {e}"))?;
-					match hash_opt {
-						Some(h) => {
-							hashed.push(id);
-							all_hashes.push((id, h));
-						}
-						None => {}
+					let id_raw: String = row.get(0).map_err(|e| Error::DatabaseError(format!("Failed to read batch id: {e}")))?;
+					let id = BatchId::from_str(&id_raw).map_err(|e| Error::DatabaseError(format!("Failed to parse batch id: {e}")))?;
+					let hash_opt: Option<String> = row.get(1).map_err(|e| Error::DatabaseError(format!("Failed to read batch_hash: {e}")))?;
+					if let Some(h) = hash_opt {
+						hashed.push(id);
+						all_hashes.push((id, h));
 					}
 				}
 			}
@@ -3591,8 +3594,8 @@ impl Database {
 
 				let done = async {
 					conn.as_ref().execute("DELETE FROM extracted_batches WHERE extracted_at < ?", turso::params![expired_before]).await?;
-					for &(ref batch_id, ref h) in &hash_map {
-						conn.as_ref().execute("INSERT INTO extracted_batches (batch_hash, extracted_at) VALUES (?, ?)", turso::params![h.to_string(), extracted_at]).await.map_err(|e| anyhow::anyhow!("Failed to record tombstone for batch {batch_id}: {e}"))?;
+					for (batch_id, h) in &hash_map {
+						conn.as_ref().execute("INSERT INTO extracted_batches (batch_hash, extracted_at) VALUES (?, ?)", turso::params![h.clone(), extracted_at]).await.map_err(|e| Error::DatabaseError(format!("Failed to record tombstone for batch {batch_id}: {e}")))?; 
 					}
 					Ok::<_, anyhow::Error>(())
 				}
