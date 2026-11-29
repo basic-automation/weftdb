@@ -1,6 +1,6 @@
 use std::fmt::Display;
 
-use chrono::DateTime;
+use chrono::{DateTime, Utc};
 use std::time::SystemTime;
 use uuid::Uuid;
 
