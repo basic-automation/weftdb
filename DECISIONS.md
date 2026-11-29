@@ -9702,6 +9702,36 @@ ordinary call, which works but costs a turn per poll. Approving that wrapper rul
 `gh pr merge --auto` policy (auto-merge is currently rejected: "Auto merge is not allowed for this
 repository"), would remove the polling.
 
+## 2026-11-28 — B-ANALYSIS-3: no migration for pre-fix pattern rows (#893)
+
+**Context.** The pattern fallback in `build_patterns_queue` used raw absolute maxima and
+no division at all, while `Batch::relative_analysis` used spans (`max - min`) and divided.
+The fix introduces `relative_from_vectors` as the single shared implementation.
+
+**Why no migration.** `Pattern`/`Relative` rows are persisted by
+`replace_dictionary_patterns` (`weftdb/src/types/database/inputs.rs:2507`) as
+`serde_json::to_string(relative)` and are re-loaded and re-written whole on each run
+(`load_dictionary` / `get_dictionary_patterns` → `replace_dictionary_patterns`). Pre-fix
+rows therefore get reconciled by the next successful full extraction, and pattern
+similarity/aggregates (`weftdb/src/types/pattern.rs` `compute_precomputed`, shape
+distance over `amplitudes`) are derived only from `vector().amplitude()`, so old raw
+vectors and new normalised ones simply stay separate patterns — correct degradation,
+not silent corruption. So: a `CHANGELOG.md` entry (fix + "aspects with pre-fix pattern
+rows need a re-extraction run; there is no automatic backfill") and no schema change.
+
+**Interim zero-span skip-and-warn (#893).** Tests showed that the `wip:` fix (which propagated
+the zero-span error up through `build_patterns_queue` unchanged) broke the existing
+`test_api_precise` integration test, where real batches with identical amplitudes exist
+in test fixtures. The old fallback papered over that by storing `max_x = max_y = 0`.
+
+What replaced it: `build_patterns_fallback` — a private helper extracted from the main
+loop to keep `build_patterns_queue` complexity under control — catches the zero-span
+error from `relative_from_vectors` and returns an empty relative set, logging a
+`tracing::warn!` that carries `batch_id` and the reason. Batches with no valid geometry
+are skipped; all other batches continue producing patterns. This is an **interim contract**;
+issue #905 (build_processed_batch_queue discards Batch::process errors) will replace the
+log line with a structured per-batch outcome that consumers can observe and act on. The
+`tracing::warn!` is intentionally a log line, not the final design.
 ## 2026-11-28 — Host-install CI premise corrected, not implemented (CI-GATES)
 
 **Ambiguous:** a prior session left "`#858` host-install CI job keeps hitting its 45-minute ceiling"

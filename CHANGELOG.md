@@ -8,6 +8,17 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Pattern fallback now uses the same span-and-divide maths as the batch producer,
+  not raw maxima and no division (#893).** `relative_from_vectors`
+  (`weftdb/src/types/relative.rs`) is the single source of truth for computing
+  [`Relative`] from [`MeasurementVector`] slices, used by **both**
+  `Batch::relative_analysis` and the pattern fallback in
+  `build_patterns_queue`. The fallback no longer silently defaults to `0`
+  denominators. Aspects with pre-fix pattern rows need a re-extraction run;
+  there is no automatic backfill (see DECISIONS.md).
+
 ## [0.4.0] - 2026-11-28
 
 ### Documentation

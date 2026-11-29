@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-	types::{Analysis, BatchDistance, BatchedMeasurement, MeasurementVector, Relative}, AspectId, DatabaseInfo
+	types::{relative_from_vectors, Analysis, BatchDistance, BatchedMeasurement, MeasurementVector}, AspectId, DatabaseInfo
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -349,56 +349,27 @@ impl Batch {
 
 	/// Performs relative analysis on the batch measurements.
 	///
+	/// Delegates the span-and-divide logic to [`relative_from_vectors`] so the pattern
+	/// fallback and the batch producer share one implementation.
+	///
 	/// # Errors
 	///
-	/// Returns an error if the batch is empty, no valid locations/amplitudes found, or if `max_x/max_y` is zero.
+	/// Returns an error if the batch is empty, no valid locations/amplitudes found, or if a span is zero.
 	pub fn relative_analysis(&mut self) -> Result<()> {
 		if self.measurements.is_empty() {
 			bail!("Batch is empty, cannot perform relative analysis");
 		}
 
-		// Get all locations and amplitudes
-		let locations: Vec<BigDecimal> = self.measurements.iter().filter_map(|m| m.get_vector_location().cloned()).collect();
+		// Check every measurement has a vector, preserving the old error message
+		// contract. The filter_map approach in the wip: commit would silently skip
+		// measurements without vectors and misalign the zip (defect #893 item 1).
+		let vectors: Vec<MeasurementVector> = self.measurements.iter().map(|m| m.vector().cloned().ok_or_else(|| anyhow::anyhow!("Location is not set for all measurements in the batch"))).collect::<Result<Vec<_>>>()?;
 
-		let amplitudes: Vec<BigDecimal> = self.measurements.iter().filter_map(|m| m.get_vector_amplitude().cloned()).collect();
+		let relatives = relative_from_vectors(&vectors)?;
 
-		if locations.is_empty() || amplitudes.is_empty() {
-			bail!("No valid locations or amplitudes found in measurements");
-		}
-
-		// Calculate max_x as the difference between highest and lowest location values
-		let min_location = locations.iter().min().ok_or_else(|| anyhow::anyhow!("Failed to find min location"))?.clone();
-		let max_location = locations.iter().max().ok_or_else(|| anyhow::anyhow!("Failed to find max location"))?.clone();
-		let max_x = max_location - min_location;
-
-		// Calculate max_y as the difference between highest and lowest amplitude values
-		let min_amplitude = amplitudes.iter().min().ok_or_else(|| anyhow::anyhow!("Failed to find min amplitude"))?.clone();
-		let max_amplitude = amplitudes.iter().max().ok_or_else(|| anyhow::anyhow!("Failed to find max amplitude"))?.clone();
-		let max_y = max_amplitude - min_amplitude;
-
-		// Avoid division by zero
-		if max_x.is_zero() || max_y.is_zero() {
-			bail!("Cannot perform relative analysis: max_x or max_y is zero");
-		}
-
-		for measurement in &mut self.measurements {
-			let Some(location) = measurement.get_vector_location() else {
-				bail!("Location is not set for all measurements in the batch");
-			};
-			let Some(amplitude) = measurement.get_vector_amplitude() else {
-				bail!("Amplitude is not set for all measurements in the batch");
-			};
-
-			// Relative.Location = Location / Max-X - percentage of movement relative to max movement
-			let relative_location = location / &max_x;
-
-			// Relative.Amplitude = Amplitude / Max-Y - percentage of movement relative to max movement
-			let relative_amplitude = amplitude / &max_y;
-
-			let measurement_vector = MeasurementVector::new(relative_location, relative_amplitude);
-			let relative = Relative::new(measurement_vector, max_x.clone(), max_y.clone());
+		for (measurement, relative) in self.measurements.iter_mut().zip(relatives.iter()) {
 			let mut analysis = measurement.analysis().map_or_else(Analysis::default, Clone::clone);
-			analysis.set_relative(Some(relative));
+			analysis.set_relative(Some(relative.clone()));
 			measurement.set_analysis(analysis);
 		}
 
