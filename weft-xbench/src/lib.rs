@@ -1165,6 +1165,40 @@ mod tests {
 		assert!(!report.all_correct(), "a failed TSBS query fails the run");
 	}
 
+	#[tokio::test]
+	async fn cpu_max_all_32_24_is_timed_and_gated_over_32_hosts() {
+		// 33 hosts, a reading every ten minutes for 26 hours: enough for its 24-hour window.
+		let mut rng = ChaCha8Rng::seed_from_u64(32);
+		let mut loaded = tsbs::TsbsCpu::default();
+		for h in 0..33 {
+			let readings = (0..156_i64).map(|step| tsbs::CpuReading { ts_ns: 1_451_606_400_000_000_000 + step * 600_000_000_000, values: std::array::from_fn(|_| rng.random_range(0..100)) }).collect();
+			loaded.hosts.insert(format!("host_{h}"), readings);
+		}
+		let (queries, skipped) = loaded.queries();
+		assert!(skipped.is_empty(), "{skipped:?}");
+		let q = tsbs::TsbsQuery::IF_ANSWERABLE[0];
+		assert_eq!(queries.last(), Some(&q));
+		let results = run_tsbs_queries(&loaded, &[q], 2, 7).await.expect("runs");
+		assert_eq!(results.len(), 1);
+		let r = &results[0];
+		assert_eq!(r.query, "cpu-max-all-32-24");
+		assert!(r.passed && r.mismatches == 0, "{} mismatches", r.mismatches);
+		// A 24-hour window starting inside an hour touches 25 hourly buckets; the first is empty
+		// when the window starts after that hour's last ten-minute reading.
+		assert_eq!(r.hosts, 33);
+		assert!((2 * 24..=2 * 25).contains(&r.answer_rows), "{} rows", r.answer_rows);
+		// Every reading's last field one higher in the reference: every hour's MAX differs, so both
+		// instances must fail the gate.
+		let mut reference = loaded.clone();
+		for readings in reference.hosts.values_mut() {
+			for r in readings {
+				r.values[9] += 1;
+			}
+		}
+		let results = run_tsbs_queries_against(&loaded, &reference, &[q], 2, 7).await.expect("runs");
+		assert!(!results[0].passed && results[0].mismatches == 2, "{:?}", (results[0].passed, results[0].mismatches));
+	}
+
 	#[test]
 	fn a_container_is_described_with_its_secrets_redacted() {
 		let json = serde_json::json!([{ "Image": "sha256:abc", "Config": { "Image": "timescale/timescaledb:2.17.2-pg16", "Entrypoint": ["docker-entrypoint.sh"], "Cmd": ["postgres", "-c", "timescaledb.telemetry_level=off"], "Env": ["POSTGRES_PASSWORD=hunter2", "POSTGRES_DB=xbench", "API_TOKEN=t"] } }]);
