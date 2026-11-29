@@ -9817,7 +9817,7 @@ exactly the kind of change the #238 public-surface freeze exists to catch. Escal
    `relative_from_vectors` change and collide with #908 in `weft-orchestration`, and the test is meaningless
    against main because main's fallback does not yet call the shared function.
 
-    ## 2026-11-28 — the B-snapshot audit: what was verified, and what the first draft got wrong (#371, #229)
+## 2026-11-28 — the B-snapshot audit: what was verified, and what the first draft got wrong (#371, #229)
 
 `docs/research/pipeline-state-snapshot-audit.md` (PR #914) is the audit for the Phase 28 **B-snapshot**
 box. I re-checked its load-bearing claims rather than trusting the report, because the two previous
