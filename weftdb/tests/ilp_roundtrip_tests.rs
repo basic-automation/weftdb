@@ -6,7 +6,7 @@
 //!
 //! Every test goes all the way: ILP text through [`parse_points`] into
 //! [`InputMeasurement`]s, ingested via [`batch_capture_measurements`], read
-//! back through [`get_raw_measurements`], and asserted with exact BigDecimal
+//! back through [`get_raw_measurements`], and asserted with exact `BigDecimal`
 //! comparison (not f64).
 //!
 //! The refusals test asserts that a non-finite value is caught before any
@@ -73,6 +73,7 @@ weather temp=0i 400
 	db.batch_capture_measurements(aspect.id(), dataset, inputs).await?;
 
 	let raw: Vec<_> = db.get_raw_measurements(&aspect.id(), None, None, 100, 0).await?.collect::<Vec<_>>().await.into_iter().collect::<Result<Vec<_>>>()?;
+	drop(aspect);
 	assert_eq!(raw.len(), 4, "four measurements read back");
 
 	// Expected: sorted by timestamp: 100, 200, 300, 400
@@ -119,12 +120,14 @@ weather,loc=us_south temp=2.5 200
 
 	// Read back aspect_a ("weather,loc=us_south"), field "temp"
 	let raw_a: Vec<_> = db.get_raw_measurements(&aspect_a.id(), None, None, 100, 0).await?.collect::<Vec<_>>().await.into_iter().collect::<Result<Vec<_>>>()?;
+	drop(aspect_a);
 	assert_eq!(raw_a.len(), 2);
 	assert_eq!(*raw_a[0].value(), bd("1.5"));
 	assert_eq!(*raw_a[1].value(), bd("2.5"));
 
 	// Read back aspect_b ("humidity,loc=eu"), field "level"
 	let raw_b: Vec<_> = db.get_raw_measurements(&aspect_b.id(), None, None, 100, 0).await?.collect::<Vec<_>>().await.into_iter().collect::<Result<Vec<_>>>()?;
+	drop(aspect_b);
 	assert_eq!(raw_b.len(), 1);
 	assert_eq!(*raw_b[0].value(), bd("80"));
 
@@ -154,6 +157,7 @@ load value=2.718 2000
 	db.batch_capture_measurements(aspect.id(), dataset, inputs).await?;
 
 	let raw: Vec<_> = db.get_raw_measurements(&aspect.id(), None, None, 100, 0).await?.collect::<Vec<_>>().await.into_iter().collect::<Result<Vec<_>>>()?;
+	drop(aspect);
 	assert_eq!(raw.len(), 2);
 
 	// 1000 ms → DateTime<Utc> at 1000 ms after epoch
