@@ -146,11 +146,11 @@ async fn library_and_fallback_agree() -> Result<()> {
 	let m1 = BatchedMeasurement::new(Point::new(epoch + Duration::seconds(5), bd("5")));
 	let m2 = BatchedMeasurement::new(Point::new(epoch + Duration::seconds(10), bd("0")));
 
-	let measurements = vec![m0, m1, m2];
+	let measurements = [m0, m1, m2];
 	let size = 3;
 
 	// --- Route A: batch.process() ---
-	let mut batch_a = Batch::new(size, measurements.iter().map(|m| m.clone()).collect(), Resolution::Minutes, aspect_id, db_info.clone());
+	let mut batch_a = Batch::new(size, measurements.to_vec(), Resolution::Minutes, aspect_id, db_info.clone());
 	batch_a.process()?;
 
 	let relatives_a: Vec<Relative> = batch_a.measurements().iter().filter_map(|m| m.analysis()?.relative().cloned()).collect();
@@ -162,29 +162,30 @@ async fn library_and_fallback_agree() -> Result<()> {
 		assert!(!rel.max_x().is_zero(), "Route A relative {i} has zero max_x");
 		assert!(!rel.max_y().is_zero(), "Route A relative {i} has zero max_y");
 	}
+	drop(batch_a);
 
 	// --- Route B: build_patterns_queue ---
 	// Process the batch first so its vectors match Route A's
 	// (level_transform, transpose_origin, etc.). Then strip the
 	// analysis so the fallback fires and reads the same vectors
 	// that Route A's relative_analysis saw.
-	let mut batch_b = Batch::new(size, measurements.iter().map(|m| m.clone()).collect(), Resolution::Minutes, aspect_id, db_info.clone());
+	let mut batch_b = Batch::new(size, measurements.to_vec(), Resolution::Minutes, aspect_id, db_info.clone());
 	batch_b.process()?;
-	for m in batch_b.measurements.iter_mut() {
+	for m in &mut batch_b.measurements {
 		m.set_analysis(Analysis::new(None, None)); // relatives stripped
 	}
 
-	db.bulk_insert_processed_batches(&aspect_id, &[batch_b]).await?;
+	db.bulk_insert_processed_batches(&aspect_id, &[batch_b.clone()]).await?;
+	drop(batch_b);
 
-	let constraints = DictionaryConstraints::new(None, None);
-	let mut dictionary = Dictionary::new("test_agreement_dict".to_string(), "two-route agreement".to_string(), constraints);
+	let mut dictionary = Dictionary::new("test_agreement_dict".to_string(), "two-route agreement".to_string(), DictionaryConstraints::new(None, None));
 	build_patterns_queue(&db, &aspect_id, &mut dictionary).await?;
 
-	let patterns = dictionary.patterns();
-	assert_eq!(patterns.len(), 1, "Route B: should produce exactly one pattern");
+	let relatives_b: Vec<Relative> = dictionary.patterns()[0].relatives().clone();
+	let patterns_count = dictionary.patterns().len();
+	drop(dictionary);
 
-	let pattern = &patterns[0];
-	let relatives_b: &Vec<Relative> = pattern.relatives();
+	assert_eq!(patterns_count, 1, "Route B: should produce exactly one pattern");
 	assert_eq!(relatives_b.len(), size, "Route B: pattern should hold {size} relatives");
 
 	// --- Assert agreement ---
