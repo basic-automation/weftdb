@@ -8,7 +8,32 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **`weft-xbench --tsbs-queries` times TSBS `cpu-max-all-32-24` when the file can answer it
+  (TAG-12, #341):** the per-hour MAX of all ten CPU fields over 32 random hosts and 24 hours,
+  gated against the in-memory reference like the other query types. It runs only on a file with
+  at least 32 hosts and more than 24 hours of readings. On a smaller file, such as the 10-host
+  reference file, it is left out with the reason printed to stderr (TSBS's own generator refuses
+  it below `--scale=32`). It is timed after the other fifteen, so their seeded instances do not
+  change. `TsbsCpu::queries` returns the list to run, and `TsbsQuery::parse` now accepts
+  `cpu-max-all-32-24`.
+- **Pipeline delete audit table (`pipeline_delete_audit`).** `Database::delete_pipeline` now
+  records a snapshot of the erased `pipeline_state` (`last_run`, `run_count`, `version`) into a
+  new `pipeline_delete_audit` table inside `pipeline.db`, atomically with the four DELETEs that
+  erase the rows it describes. The table is append-only and created by an idempotent DDL that
+  runs ahead of the delete transaction (Turso rejects DDL inside `BEGIN CONCURRENT`), so a crash
+  between the two leaves an empty audit table and no deletes — the audit is best-effort, not
+  atomic (#917, H1).
+  - New tests: `weftdb/tests/pipeline_delete_audit_tests.rs` (three cases).
+
 ### Changed
+
+- **Rows-mode imports no longer re-probe the same legacy database file on repeated
+  attempts (#871).** A separate `ROWS_MODE_DATABASE_CACHE` in `rows_mode.rs` — isolated
+  from the MVCC `CONNECTION_DATABASES` cache — keeps one read-only `turso::Database`
+  handle per path, evicted only on process exit. Reopening the same `metadata.db` or
+  `measurements.db` during `discover` or `import_into` reuses the cached handle.
 
 - **A batch that cannot be processed is no longer marked processed, and its failure is
   reported instead of discarded (#905, PR #921).** `build_processed_batch_queue_with_report`
@@ -27,6 +52,12 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
   The contract, the crash window, and the known drift risk are recorded in DECISIONS.md and #925.
 
 ### Fixed
+
+- **The failure reason reported with a `Batch::process()` refusal is now derived
+  from the same check that produces it (#925).** `Batch::process()` calls
+  `diagnose_precondition()` as its single decision point and builds the refusal
+  error from the returned `BatchFailureReason`, so the reason can never drift
+  from the real cause.
 
 - **Pattern fallback now uses the same span-and-divide maths as the batch producer,
   not raw maxima and no division (#893).** `relative_from_vectors`

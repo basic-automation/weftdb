@@ -961,6 +961,21 @@ A debug `--tsbs-queries --reps 5` run over the reference file passed all twelve 
 2. `double-groupby-*`: decide how a mean is compared (an exact rational `sum / count` on both sides, or the store's `avg` against a stated tolerance) before adding it.
 3. The other engines' TSBS SQL, TimescaleDB first, each checked against `TsbsCpu`.
 
+## 2026-11-29 — Routine: TSBS `cpu-max-all-32-24` on a 32-host file (TAG-12, #341)
+
+**What landed.** `weft-xbench --tsbs-queries` now times `cpu-max-all-32-24`, the sixteenth TSBS query type, whenever the file can answer it. TSBS `master` (`c08b6b9`) registers it in [`cmd/tsbs_generate_queries/main.go`](https://github.com/timescale/tsbs/blob/master/cmd/tsbs_generate_queries/main.go) as `devops.NewMaxAllCPU(32, 24*time.Hour)`: the same per-hour MAX of all ten fields as `cpu-max-all-1`/`-8`, but over 32 hosts and 24 hours. `TsbsQuery::IF_ANSWERABLE` holds it, and `TsbsCpu::queries` appends it after the fifteen in `TsbsQuery::ALL` only when an instance can be drawn. Otherwise it returns the query with `TsbsCpu::instances`' refusal ("names 32 hosts and the data holds 10"), and the CLI prints that to stderr. Appending it last keeps every other query's seeded instance stream unchanged. `ALL` itself is never filtered, so a file too short for a 12-hour query still fails the run as before.
+
+**Runtime check (not a benchmark).** A two-day, 32-host file was generated with the reference drive's pinned generator: `/mnt/weftbench/tsbs/bin/tsbs_generate_data --use-case=cpu-only --seed=123 --scale=32 --log-interval=10s --timestamp-start=2016-01-01T00:00:00Z --timestamp-end=2016-01-03T00:00:10Z --format=influx`. It holds 552,992 lines and 32 hosts, with sha256 `5343aede…3a26`. A debug build was then run as `weft-xbench --scales tiny --reps 5 --load-reps 1 --tsbs <file> --tsbs-queries`, with `TMPDIR` in the run's scratch dir. It exited 0 after 713 s. All sixteen query types passed their gate on all 5 instances with 0 mismatches, and `cpu-max-all-32-24` returned 125 rows, 25 hourly buckets per instance. The evidence is in `/mnt/deepmem/Development/weftdb-routine/runs/20261129-025740/` (`xbench-tsbs32.log`, `xbench-tsbs32/xbench.json`, schema v9). The load average was 39–42 with about 7 GB available, and the build was unoptimised, so **no timing from this run is quoted anywhere**. The 10-host skip path is covered by `tsbs::tests::cpu_max_all_32_24_runs_only_on_data_that_can_answer_it` and was not re-run against the full reference file.
+
+**Research: the column types TSBS's loaders create** (read 2026-11-29). This settles the question the 2026-11-27 entry left open for gating other engines' `double-groupby`.
+- TimescaleDB: [`pkg/targets/timescaledb/creator.go`](https://github.com/timescale/tsbs/blob/master/pkg/targets/timescaledb/creator.go) `getFieldAndIndexDefinitions` declares every field column `DOUBLE PRECISION` (only `hostname` becomes `TEXT`, and only with `--in-table-partition-tag`). The `58i` integers of the cpu-only file are therefore stored as doubles. PostgreSQL's [aggregate functions](https://www.postgresql.org/docs/current/functions-aggregate.html) give `sum(double precision) → double precision` and `avg(double precision) → double precision`.
+- ClickHouse: [`pkg/targets/clickhouse/creator.go`](https://github.com/timescale/tsbs/blob/master/pkg/targets/clickhouse/creator.go) declares every metric column `Nullable(Float64)`.
+- **So**: both engines' `sum` is a float, but it is still exact here. Every cpu-only value is an integer in 0–100, and an hour holds at most 360 ten-second readings per host, so a per-host, per-hour sum is at most 36,000. That is far below 2^53, so every partial sum is an exactly representable integer, whatever the summation order. Gating `sum(x)` and `count(*)` exactly therefore stays valid against these loaders. Only `avg` needs the rounded comparison. The argument holds only for TSBS's generated magnitudes, and a gate should assert them (all values integral, |sum| < 2^53) before it relies on them.
+
+**Next (tomorrow).**
+1. On a quiet host: `cargo bench -p weftdb --bench latest_read`, then the release-build `--tsbs-queries` run over `/mnt/weftbench/tsbs/cpu-only.lp` (fifteen queries) and over a 32-host file (all sixteen), published as report artifacts. The 32-host file is regenerable from the command above; it is not checked in.
+2. The other engines' TSBS SQL, TimescaleDB first, gating `double-groupby` on exact `sum` and `count` with the magnitude assertion above.
+
 ## 2026-11-27 — Routine: TSBS `double-groupby-*` with an exact mean (TAG-12, #341)
 
 **What landed.** `weft-xbench --tsbs-queries` now answers `double-groupby-1`, `-5` and `-all`, so it covers fifteen TSBS query types. The definition was re-read from TSBS `master`. In [`databases/timescaledb/devops.go`](https://github.com/timescale/tsbs/blob/master/cmd/tsbs_generate_queries/databases/timescaledb/devops.go), `GroupByTimeAndPrimaryTag` computes `avg(metric)` per `time_bucket('3600 seconds')` and `hostname`, with `time >= start AND time < end`, `ORDER BY hour, hostname`, and no host filter. The window is `DoubleGroupByDuration`, 12 h ([`uses/devops/common.go`](https://github.com/timescale/tsbs/blob/master/cmd/tsbs_generate_queries/uses/devops/common.go)). [`main.go`](https://github.com/timescale/tsbs/blob/master/cmd/tsbs_generate_queries/main.go) registers 1, 5 and all ten metrics. A mean is compared as the exact rational sum / count, and the store's own `avg` must equal that sum ÷ count as `bigdecimal` divides (`DECISIONS.md` 2026-11-27). This stacks on the open PR #898.
@@ -1191,6 +1206,33 @@ the four `CONTROL_PLANE_FILES` (`segment_index.db`, `metadata.db`, `aspect_catal
 by a fixed-constant iteration — no directory walk or glob. Pipeline db files live per-aspect at
 `<store>/<db>/<subject>/<aspect>/pipeline.db` and are never discovered. Verdict: **not covered**.
 
+## 2026-11-29 — Review debt #929 followups (P1)
+
+### 1. `conformance_single_vector_does_not_panic` message-text coupling
+
+The conformance test `single_vector_does_not_panic`
+(`weftdb/tests/relative_from_vectors_tests.rs:116`) pins the error-message wording
+`"span is zero"` from `relative_from_vectors` (`weftdb/src/types/relative.rs:97`).
+The test cannot use a stable error discriminator because the public `relative_from_vectors`
+function returns `anyhow::Result` with a string-only error — there is no error variant or
+code to assert on. Adding one would be a public API change, frozen by issue #238 ("public
+surface freeze"). The coupling is therefore accepted while #238 is open. It would be
+unblocked by either closing #238 (allowing a `RelativeFromVectorsError` with a named
+variant for zero-span) or by replacing the conformance test with a pre-condition-length
+check in the caller (a caller-side fix that bypasses the message), but both are post-1.0
+work.
+
+### 2. `end_idx > values.len()` debt item — not applicable
+
+The earlier audit item about guarding `end_idx > values.len()` in the relative-distance
+code does not apply. `relative_from_vectors` has no index parameters — its signature is
+`relative_from_vectors(vectors: &[MeasurementVector]) -> Result<Vec<Relative>>`
+(`weftdb/src/types/relative.rs:80`). A grep for `end_idx` across `*.rs` finds it only in prose
+comments — `weftdb/tests/relative_from_vectors_tests.rs:112`, and
+`weft-orchestration/tests/pattern_relative_conformance.rs:424` and `:433` — all of them a thought experiment about
+how a sub-slice caller could mis-invoke the function; no parameter named `end_idx` exists
+in any source file. There is no caller-side bound to check, and therefore no debt to clear.
+(2026-11-29)
 ## 2026-11-29 — The lint gates, and why one wave rediscovered them three times (CI-GATES)
 
 Three PRs in the same wave failed **only** on lint jobs, and all three were locally reproducible in

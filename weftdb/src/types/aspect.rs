@@ -1040,6 +1040,9 @@ impl AspectStructure for Aspect {
 			)
 			.await?;
 
+		// Pipeline delete audit table (append-only, id INTEGER PRIMARY KEY is safe here)
+		Self::wireframe_pipeline_delete_audit(conn).await?;
+
 		Ok(())
 	}
 
@@ -1635,6 +1638,52 @@ impl Aspect {
 			)
 			.await?;
 
+		// Pipeline delete audit table (append-only, id INTEGER PRIMARY KEY is safe here)
+		Self::wireframe_pipeline_delete_audit(conn).await?;
+
+		Ok(())
+	}
+
+	/// Pipeline delete audit table — records the last `pipeline_state` snapshot before
+	/// `delete_pipeline` erases the rows it describes.
+	///
+	/// `id INTEGER PRIMARY KEY` is safe here because the table is append-only and holds no
+	/// TEXT key, so the unindexed-TEXT rule that protects the MVCC writers above does not
+	/// apply.
+	async fn wireframe_pipeline_delete_audit(conn: &Connection) -> Result<()> {
+		conn.as_ref()
+			.execute(
+				r"
+			CREATE TABLE IF NOT EXISTS pipeline_delete_audit (
+				id INTEGER PRIMARY KEY,
+				deleted_at INTEGER NOT NULL,
+				last_run INTEGER,
+				run_count INTEGER NOT NULL DEFAULT 0,
+				version INTEGER NOT NULL DEFAULT 1
+			)
+			",
+				turso::params![],
+			)
+			.await?;
+
+		Ok(())
+	}
+
+	/// Ensure the pipeline delete audit table exists in an existing pipeline database.
+	///
+	/// Aspect databases are wireframed only when the file is first created (the `was_new`
+	/// guards in `Self::new` and `Self::pipeline`), there is no schema-version/migration
+	/// mechanism anywhere, and Turso rejects DDL inside `BEGIN CONCURRENT`
+	/// ("DDL statements require an exclusive transaction"). So a pre-existing `pipeline.db`
+	/// would not have the table and the audit INSERT in `delete_pipeline` would fail.
+	///
+	/// The idempotent DDL runs first in its own immediate transaction, so a crash between
+	/// this call and the subsequent delete transaction leaves an empty audit table but no
+	/// deletes — the audit is best-effort, not atomic.
+	pub(crate) async fn ensure_pipeline_delete_audit(db: &turso::Database) -> Result<()> {
+		let schema_conn = Database::begin_immediate(db).await?;
+		Self::wireframe_pipeline_delete_audit(&schema_conn).await?;
+		Database::commit_immediate(&schema_conn).await?;
 		Ok(())
 	}
 

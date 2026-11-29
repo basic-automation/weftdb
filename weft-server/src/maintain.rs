@@ -1274,19 +1274,26 @@ mod tests {
 	}
 
 	/// ROB-14 cut 4: the expired-purge daemon tick is deferred when the
-	/// memory budget is exhausted.
+	/// memory budget is exhausted, and the pending expired rows survive the
+	/// deferral.
 	#[tokio::test]
 	async fn expired_purge_tick_is_deferred_when_budget_is_exhausted() {
 		use crate::metrics::Metrics;
 		let dir = TempDir::new().unwrap();
-		let store = SegmentStore::open_with_options(dir.path(), weftdb::SegmentStoreOptions::default()).await.unwrap();
-		store.declare("a", &AspectSchema::new(PhysicalType::F64, "0".parse().unwrap(), TimeUnit::Seconds)).await.unwrap();
+		let store = SegmentStore::open_with_options(dir.path(), weftdb::SegmentStoreOptions::default().with_expiry(weftdb::RowExpiryPolicy::Ttl { ttl: 10, unit: TimeUnit::Seconds })).await.unwrap();
+		let schema = AspectSchema::new(PhysicalType::F64, "0".parse().unwrap(), TimeUnit::Seconds);
+		store.declare("a", &schema).await.unwrap();
+		// Seal an expired frame: timestamps from 1970 fall well outside the
+		// 10-second TTL under any wall clock.
+		store.seal("a", &schema, &[60_i64, 70, 79], &["1".parse().unwrap(), "2".parse().unwrap(), "3".parse().unwrap()]).await.unwrap();
 		let metrics: Arc<Metrics> = Arc::new(Metrics::default());
 		let budget = crate::memory_budget::MemoryBudget::new(Some(0u64));
 		let sweep = crate::reconcile_daemon::reconcile_tick_purge_expired(&store, &metrics, &budget).await;
-		assert_eq!(sweep.segments_dropped, 0, "no TTL store, nothing dropped anyway");
+		assert_eq!(sweep.segments_dropped, 0, "the tick is deferred when the budget is exhausted");
 		// A deferred tick still records a maintenance sweep (the daemon's tick loop
 		// records the outcome; the function itself only logs and returns default).
+		// The pending expired rows survive the deferral.
+		assert_eq!(store.segment_count("a").await.unwrap(), 1, "pending work is not dropped by deferral");
 		drop(store);
 		dir.close().unwrap();
 	}

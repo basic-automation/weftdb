@@ -120,7 +120,7 @@
 //! what it could not read.
 
 use std::{
-	num::NonZeroUsize, path::{Path, PathBuf}, str::FromStr
+	collections::HashMap, num::NonZeroUsize, path::{Path, PathBuf}, str::FromStr, sync::LazyLock
 };
 
 use anyhow::{bail, Context, Result};
@@ -717,10 +717,85 @@ fn catalog_int(row: &turso::Row, index: usize, catalog: &Path, column: &str) -> 
 /// and 14a's whole promise is that nothing in it changes; its writes go to the store.
 /// `role` names the database in errors (`series` for a `measurements.db`, `catalog`
 /// for `metadata.db`).
+/// Read-only cache of Turso database handles for rows-mode opens.
+///
+/// # MVCC isolation (issue #871, cached-connection-audit.md §Correctness couplings)
+///
+/// This cache is separate from [`CONNECTION_DATABASES`](`database/mod.rs`) because
+/// that cache calls `enable_mvcc_full` which writes an MVCC header to the database file.
+/// A rows-mode reader must never receive a handle that has had MVCC enabled, and a
+/// rows-mode Database must never reach the MVCC cache. The rows-mode path opens legacy
+/// (0.1.x) databases read-only — no `PRAGMA journal_mode=experimental_mvcc` is ever run.
+///
+/// # Write-leg exclusion
+///
+/// Only read-only legs may use this cache. At time of writing every caller of [`open`]
+/// is a reader: `survey`, `read_catalog`, `columns_of`, `scalar`, `survey_encoding`,
+/// `seal_streaming`. A writing leg would need its own cache entry point because the
+/// `Drop`-based flush coupling (audit Section 1,
+/// `docs/research/cached-connection-audit.md:183`) makes it unsafe to serve a write from
+/// a cache that can evict the handle while a transaction is in-flight.
+///
+/// # Interaction with `close_idle_databases` (#872)
+///
+/// Rows-mode handles are NOT covered by `close_idle_databases`; that function only
+/// sweeps [`CONNECTION_DATABASES`](`database/mod.rs`). Nothing evicts this cache either:
+/// an entry lives until the process exits. That is fine for the trees rows-mode was built
+/// for, but a `discover` or `import_into` walk over many legacy trees keeps one open file
+/// per `measurements.db` for the whole run, so the handle count grows with the number of
+/// distinct paths touched. Bounding or sweeping that is #872's lane, not this cache's.
+/// If a leg ever needs to forget a path, it must drop the last `turso::Connection` it
+/// holds first — the `Drop`-based flush coupling (audit Section 1,
+/// `docs/research/cached-connection-audit.md:183`) is what makes eviction unsafe.
+///
+/// The cache is process-global and keyed by the lossy path string, so a test that opens a
+/// path and then deletes the file keeps the handle until exit; tests must use a fresh
+/// path per case (the `COLD_OPEN_COUNTS` assertions below depend on that).
+static ROWS_MODE_DATABASE_CACHE: LazyLock<std::sync::Mutex<HashMap<String, turso::Database>>> = LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// Per-path cold-open count, test only (issue #871).
+#[cfg(test)]
+static COLD_OPEN_COUNTS: LazyLock<std::sync::Mutex<HashMap<String, u64>>> = LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// Opens one database of the tree, to read it.
+///
+/// Deliberately bare: the crate's control-plane databases open through
+/// [`connect`](crate::types::durable::control_plane::connect) and `enable_mvcc_full`, and
+/// both **write** to the database they open. The readable leg reads a tree it does not own,
+/// and 14a's whole promise is that nothing in it changes; its writes go to the store.
+/// `role` names the database in errors (`series` for a `measurements.db`, `catalog`
+/// for `metadata.db`).
 async fn open(database: &Path, role: &str) -> Result<turso::Connection> {
 	// `Builder::new_local` takes a `&str`; a lossy conversion is fine here because the path
 	// came off the disk, and a name that is not valid UTF-8 still reads the same file.
-	let db = Builder::new_local(&database.to_string_lossy()).build().await.with_context(|| format!("opening the 0.1.x {role} database {}", database.display()))?;
+	let path_key = database.to_string_lossy().into_owned();
+
+	// Fast path: reuse a cached Database handle (avoids Builder::new_local().build()).
+	// This cache holds only Database handles that have NEVER had MVCC enabled.
+	{
+		let cache = ROWS_MODE_DATABASE_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		if let Some(cached) = cache.get(&path_key) {
+			let db = cached.clone();
+			drop(cache);
+			return db.connect().with_context(|| format!("connecting to the 0.1.x {role} database {}", database.display()));
+		}
+	}
+
+	// Cold open — not in cache. Record the cold open for test assertions.
+	#[cfg(test)]
+	{
+		let mut counts = COLD_OPEN_COUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		*counts.entry(path_key.clone()).or_default() += 1;
+	}
+
+	let db = Builder::new_local(&path_key).build().await.with_context(|| format!("opening the 0.1.x {role} database {}", database.display()))?;
+
+	// Store in cache for next time.
+	{
+		let mut cache = ROWS_MODE_DATABASE_CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+		cache.insert(path_key, db.clone());
+	}
+
 	db.connect().with_context(|| format!("connecting to the 0.1.x {role} database {}", database.display()))
 }
 
@@ -1683,5 +1758,36 @@ mod tests {
 		tokio::fs::write(root.join("metadata.db"), b"the 0.1.x catalog, as a stand-in").await.expect("a catalog-shaped file");
 		let error = discover(&root).await.expect_err("bytes that are not a database are not a catalog");
 		assert!(matches!(error.downcast_ref::<RowsModeError>(), Some(RowsModeError::NoCatalogSchema { .. })), "{error}");
+	}
+
+	/// The read-only connection cache avoids opening the same legacy file twice
+	/// (issue #871). Opening the same database twice must show exactly one cold open.
+	///
+	/// If this test fails after reverting the cache, the caching is working. To
+	/// demonstrate, revert the cache by returning from `open` before the cache read
+	/// (e.g. comment out the cache-lookup block) — the cold count rises to 2 and the
+	/// assertion breaks.
+	#[tokio::test]
+	async fn the_same_rows_mode_database_is_opened_only_once() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("measurements.db");
+		write_series(&path, "value", &[(1_767_225_600_000, "42.0000")]).await;
+
+		let before: Option<u64> = COLD_OPEN_COUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&path.to_string_lossy().into_owned()).copied();
+		let cold_before = before.unwrap_or(0);
+
+		// First open: cold miss.
+		let conn1 = open(&path, "series").await.expect("the series database opens");
+		drop(conn1);
+
+		let after_first: u64 = COLD_OPEN_COUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&path.to_string_lossy().into_owned()).copied().unwrap_or(0);
+		assert_eq!(after_first, cold_before + 1, "first open is a cold open (cache miss)");
+
+		// Second open: cache hit — no new cold open.
+		let conn2 = open(&path, "series").await.expect("the series database opens a second time");
+		drop(conn2);
+
+		let after_second: u64 = COLD_OPEN_COUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&path.to_string_lossy().into_owned()).copied().unwrap_or(0);
+		assert_eq!(after_second, cold_before + 1, "second open is a cache hit (no new cold open)");
 	}
 }

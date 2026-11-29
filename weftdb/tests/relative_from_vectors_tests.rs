@@ -111,6 +111,14 @@ async fn single_distinct_amplitude_span_is_zero() -> Result<()> {
 // ---------------------------------------------------------------------------
 // Test 5: single vector (effectively `end_idx > values.len()` if called
 // with a sub-slice) never panics — it returns an Err with the zero-span message.
+//
+// ## Message-text coupling (review debt #929, P1)
+// The assertion below pins the **error-message wording** (`"span is zero"`).
+// A future wording change to the message at `relative.rs:97` would break this
+// conformance test for no behavioural reason. The test cannot be made
+// wording-independent without adding a stable error discriminator to the
+// public type — which is frozen by issue #238 ("public surface freeze").
+// This coupling is therefore accepted while #238 is open.
 // ---------------------------------------------------------------------------
 #[tokio::test]
 async fn single_vector_does_not_panic() -> Result<()> {

@@ -117,7 +117,7 @@ The phase also cleared the remaining loose ends. The stale README status was fix
   - [x] Resource limits: ROB-19 scheduler with per-aspect breaker, and ROB-20 byte, disk-reserve and time budgets with `merge_k_way` and output re-split (#765, #761, #781, #772, #773)
 - [x] **Compatibility tests** (FRE-13 + PAC-14a) (2026-11-16, #240: legs A and C are on main and green — run 43759178987 at `8b00486` succeeded, and all ten `weftdb/tests/compat_v010.rs` tests report `ok` in `test (ubuntu|windows|macos)`, including `v010_compat_fre13_upgrade_contract` (leg A: a store the real v0.1.0 binary wrote, read by this build) and `v010_compat_fre13_rollback_after_writes_loses_nothing` (leg C); `UPGRADING.md` and `compat/releases.toml` pin v0.1.0. The third leg those files name, `binary` — a released binary reading a store this build wrote — still has **no** runner: that gap is #762, and it is not claimed by this line.)
 - [ ] Ship honesty pages *(2026-11-22: EVI-16 (#277) and EVI-17 (#319) are closed and `HONESTY.md` is on main, so the pages themselves are shipped; what is left is the owner narrative, which is the project owner's to approve, so this box stays unchecked)*
-- [ ] Move the T7 reference drive (`/mnt/weftbench`) to a 10 Gbps port before calibration *(owner)*
+- [x] Move the T7 reference drive (`/mnt/weftbench`) to a 10 Gbps port before calibration *(owner)* (#334)
 - [x] **FRE-9b** OpenAPI: storage and operator endpoints — the last change before the beta tag
   - [x] Extend the release tag grammar to `vX.Y.Z-beta.N` (`TAG_RE` in `scripts/release/verify.sh`)
 - [x] **FRE-10b** Contract tests: storage and operator endpoints, plus coverage
@@ -138,7 +138,7 @@ The phase also cleared the remaining loose ends. The stale README status was fix
     - [ ] `double-groupby-*`, `high-cpu-*`, `cpu-max-all-*` and `groupby-orderby-limit`
       - [x] `cpu-max-all-1`, `cpu-max-all-8`, `high-cpu-1`, `high-cpu-all` and `groupby-orderby-limit`, gated against the reference in the timed phase (2026-11-25, `routine/weftdb-2026-11-25`: `TsbsCpu::{cpu_max_all, high_cpu, groupby_orderby_limit}` and `TsbsWeft`'s answers, defined from TSBS's TimescaleDB generator; a mutant per query fails its tests; a debug run over `/mnt/weftbench/tsbs/cpu-only.lp` passes all twelve queries on a busy host, timings unpublished)
       - [x] `double-groupby-1`, `-5` and `-all`, gated against the reference in the timed phase (2026-11-27, `routine/weftdb-2026-11-27`: `TsbsCpu::double_groupby` and `TsbsWeft::double_groupby`; the mean is compared as the exact rational sum / count, and the store's own `avg` must equal that sum ÷ count as `bigdecimal` divides (`DECISIONS.md` 2026-11-27); an inclusive-end mutant and an `avg` mutant each fail the store test)
-      - [ ] `cpu-max-all-32-24` (32 hosts: needs a TSBS file with at least 32 hosts; the reference file has 10)
+      - [x] `cpu-max-all-32-24`, gated against the reference in the timed phase when the file holds at least 32 hosts (2026-11-29, `routine/weftdb-2026-11-29`: `TsbsQuery::IF_ANSWERABLE` and `TsbsCpu::queries`, which add it after the other fifteen and leave it out with TSBS's reason on the 10-host reference file; a debug run over a `tsbs_generate_data --scale=32` file of two days (552,992 readings) passes all sixteen query types on 5 instances each, on a busy host, timings unpublished)
   - [ ] Tagged fixtures and freeze docs
 - [x] **ROB-24** Limits and overload evidence; frozen configuration documentation
 - [x] **SOA-15** part 2: TTL lane
@@ -149,7 +149,7 @@ The changes up to this point ship first as **v0.4.0** (breaking weftdb API chang
 
 - [ ] Approve and push the **v1.0.0-beta.1** tag on FRE-9b's merge *(owner)*
 - [x] **FRE-16** CI compatibility gates: OpenAPI breaking-change check, fixture guard, golden coverage
-- [ ] **7.6 Quotas/limits** (ROB-14 + ROB-24 evidence)
+- [x] **7.6 Quotas/limits** (ROB-14 + ROB-24 evidence; ROB-14 closed in cut 4 (#827), evidence doc updated in #930)
 - [x] **Panic audit on server paths** (ROB-2/3/4 + ROB-24)
 
 ## Phase 15 — Calibration (was W11)
@@ -208,7 +208,7 @@ The changes up to this point ship first as **v0.4.0** (breaking weftdb API chang
 - [ ] **B-ilp** ILP/Influx interop connector crate — audited 2026-11-22 (#359, `docs/research/ilp-interop-audit.md`): inbound interop is real (own parser crate, four HTTP ILP endpoints, `write_ilp` in both SDKs, precision mapping), outbound is absent (no InfluxDB client in `Cargo.lock`, no ILP writer, no connector trait, no UDP); prerequisite #358 (B-conn trait) is filed and unassigned, follow-ups #866 writer / #867 connector crate / #868 round-trip suite / #869 docs + examples.
 - [ ] **B-rest** REST facade remainder — audited 2026-11-22 (#360, `docs/research/rest-facade-audit.md`): the facade covers 74 routes across 10 scopes, and the library work it still does not expose is filed as #878 row-TTL expire / #879 manual segment split / #880 metadata repair + rollup backfill / #881 series resolution + tag lookup; the `interpolate_range_f64` optimization is deliberately library-only.
 - [ ] **B-resilience** Write retry, size-tiered write selector, interpolation window extension
-- [ ] **B-conncache** Complete the cached-connection migration — audited 2026-11-22 (PR #870, `docs/research/cached-connection-audit.md`): the process-wide `CONNECTION_DATABASES` cache and its idle sweep exist and already cover the sub-aspect databases; what is left is a read-only cache for rows-mode opens (#871), calling `close_idle_databases` from the server loop (#872), and a per-path `Database` singleton (#873). Left unchecked on purpose — #871/#872 sit in the owner's `p12/fanctl-correlation-growth` connection-reuse lane (`docs/roadmap-notes.md:767`) and #873 changes public surface while the #238 freeze is open; **2026-11-29**: #871 shipped here as PR #935 (`1cff406`), closing that issue, so the lane is no longer wholly the owner's; #872 is in flight in this loop on branch `perf/872-idle-sweep-tick`; #873 is still blocked on the `Arc<Database>` facade decision while the #238 freeze holds. Box stays unticked — the migration is not complete end-to-end (`docs/roadmap-notes.md`, 2026-11-29 entry "The connection-reuse lane after #871")
+- [ ] **B-conncache** Complete the cached-connection migration — audited 2026-11-22 (PR #870, `docs/research/cached-connection-audit.md`): the process-wide `CONNECTION_DATABASES` cache and its idle sweep exist and already cover the sub-aspect databases; what is left is a read-only cache for rows-mode opens (#871), calling `close_idle_databases` from the server loop (#872), and a per-path `Database` singleton (#873). (#871 done: a separate `ROWS_MODE_DATABASE_CACHE` in `rows_mode.rs` caches read-only handles, MVCC-isolated from `CONNECTION_DATABASES`. Write legs and #872's closer still miss this cache, so the roadmap line stays unchecked.) Left unchecked on purpose — #871/#872 sit in the owner's `p12/fanctl-correlation-growth` connection-reuse lane (`docs/roadmap-notes.md:767`) and #873 changes public surface while the #238 freeze is open; **2026-11-29**: #871 shipped here as PR #935 (`1cff406`), closing that issue, so the lane is no longer wholly the owner's; #872 is in flight in this loop on branch `perf/872-idle-sweep-tick`; #873 is still blocked on the `Arc<Database>` facade decision while the #238 freeze holds. Box stays unticked — the migration is not complete end-to-end (`docs/roadmap-notes.md`, 2026-11-29 entry "The connection-reuse lane after #871")
 - [ ] Grafana → Prometheus remote write/read (if monitoring) → R/Arrow workflows
   - [ ] **Prometheus remote write/read**: a remote-write series is a metric plus a label set
 - [ ] Lean on production MVCC concurrent writes for concurrent ingest + catalog updates under load
@@ -238,7 +238,7 @@ The changes up to this point ship first as **v0.4.0** (breaking weftdb API chang
 - [ ] **Backup 7.4 residue (b) is UPSTREAM-GATED, not an open design question (research 2026-09-23)**
 - [ ] **Backup cost residue (a) — the root cause is documented upstream, and it is per-call fsync + TRUNCATE checkpoint (research 2026-09-23).**
 - [ ] **Backup cost residue (b) — (i) MEASURED 2026-10-08: `synchronous=OFF` is NOT a material win.**
-- [ ] **Backup cost residue (c) — DO NOT reach for Turso's experimental passive checkpoint.**
+- [x] **Backup cost residue (c) — DO NOT reach for Turso's experimental passive checkpoint.** (#377)
 - [ ] **Backup cost residue (d) — evaluate an `sqlite3_rsync`-style page-delta replica.**
 - [ ] Triggers (`BEFORE/AFTER/INSTEAD OF` + `WHEN`)
 - [ ] Dynamic auth tokens as closures

@@ -1,8 +1,48 @@
 # Decisions
 
 Judgement calls made while working the 1.0 buildout, where the instruction set was silent or
-self-conflicting and the choice is not visible in the diff. Recorded so the next session does not
+self-conflicting and the choice is not visible in the diff.
+
+## 2026-11-29 — Batch::process() reports the first precondition diagnose_precondition() finds (#925)
+
+**Context.** `Batch::diagnose_precondition()` classifies why a batch cannot be processed using an
+ordered check: `Empty → NoVectors → fewer-than-2-valid-measurements → ZeroSpan → None`.
+Before #925, `Batch::process()` duplicated these checks independently and could return an
+error that disagreed with the classified reason.
+
+**Chosen: `process()` now calls `diagnose_precondition()` at the top and builds its refusal
+error from the returned `BatchFailureReason`.** The check order in `diagnose_precondition()`
+now determines which failure is reported when several preconditions are all true. The order
+in the method is the documented precedence:
+
+1. `Empty` — batch has no measurements
+2. `NoVectors` — at least one measurement has no vector set
+3. `Other("Batch has fewer than 2 valid measurements…")` — vector count check
+4. `ZeroSpan` — location or amplitude span is zero
+5. `None` — no known precondition failure (proceed to transforms)
+
+Recorded so the next session does not
 re-litigate them, and so a reader of a ticked roadmap item can see what it was decided to mean.
+
+## 2026-11-29 — Pipeline delete audit (#917, H1): intra-db trace without operator/reason column
+
+**Context.** The brief for this slice decided the table shape (`deleted_at`, `last_run`,
+`run_count`, `version`) inside `pipeline.db`, read and written atomically with the four DELETEs
+that erase the rows it describes. Three caveats were identified during implementation.
+
+1. **Intra-db only.** The audit row lives inside `pipeline.db` and is erased when the whole
+   aspect/subject directory is removed (which deletes the file). There is no cross-database
+   change log entry.
+2. **No operator or reason column.** The table records only `deleted_at` plus the snapshot of the
+   erased pipeline state, not who triggered the deletion or why. An operator column would require
+   plumbing caller identity through `PipelineInputs::delete_pipeline`, which every current caller
+   satisfies with the same `AspectId`; a reason column would be entirely speculative until an
+   actual consumer exists.
+3. **Atomicity caveat.** The `pipeline_delete_audit` table is created by a DDL statement that
+   runs in its own immediate transaction (Turso rejects DDL inside `BEGIN CONCURRENT`). The
+   actual delete — audit INSERT plus four DELETEs — runs in a concurrent transaction that starts
+   after the DDL commits. A crash between the two leaves an empty audit table and no deletes.
+   This is documented in the code and is an accepted limitation of the storage layer.
 
 ## 2026-11-28 — ROB-14 cut 4 (#827): fsck_store and quarantine purge endpoints are deliberately unbudgeted
 
