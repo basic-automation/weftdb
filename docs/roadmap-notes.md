@@ -1183,3 +1183,10 @@ breaking #238"). Summary for the phase lane:
   `weftdb/src/types/aspect.rs:1499`).
 - **No box moved:** `ROADMAP.md:329` and `ROADMAP.md:333` stay open until stage records exist end-to-end
   and a crash-mid-run test pins the trail.
+
+## 2026-11-28 — Pipeline.db backup coverage research (Phase 28)
+
+Research done in `docs/research/backup-coverage-pipeline-db.md`. The backup/restore path only enumerates
+the four `CONTROL_PLANE_FILES` (`segment_index.db`, `metadata.db`, `aspect_catalog.db`, `catalog.db`)
+by a fixed-constant iteration — no directory walk or glob. Pipeline db files live per-aspect at
+`<store>/<db>/<subject>/<aspect>/pipeline.db` and are never discovered. Verdict: **not covered**.
