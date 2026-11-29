@@ -5,6 +5,10 @@
 //!   `run_count` and `version`;
 //! - when there was no `pipeline_state` row, the delete still succeeds and
 //!   no audit row is written.
+//!
+//! The turso and `Database` handles in these tests have a significant `Drop`, so each
+//! one ends at its last use: this file forbids `clippy::nursery`, which otherwise fails CI
+//! on `significant_drop_tightening`.
 
 #![recursion_limit = "1024"]
 #![forbid(clippy::pedantic, clippy::nursery, clippy::all)]
@@ -41,6 +45,9 @@ async fn delete_pipeline_empties_all_pipeline_tables() -> Result<()> {
 	let pipeline_db = turso::Builder::new_local(&pipeline_path).build().await.map_err(|e| anyhow::anyhow!("Failed to open pipeline.db at {pipeline_path}: {e}"))?;
 
 	let conn = pipeline_db.connect().map_err(|e| anyhow::anyhow!("Failed to connect to pipeline.db: {e}"))?;
+	drop(db);
+	drop(aspect);
+	drop(pipeline_db);
 
 	for table in ["pipeline_config", "pipeline_state", "pipeline_dictionaries", "pipeline_detectors"] {
 		let sql = format!("SELECT COUNT(*) FROM {table}");
@@ -78,6 +85,9 @@ async fn delete_pipeline_writes_one_audit_row_with_snapshot() -> Result<()> {
 	let pipeline_db = turso::Builder::new_local(&pipeline_path).build().await.map_err(|e| anyhow::anyhow!("Failed to open pipeline.db: {e}"))?;
 
 	let conn = pipeline_db.connect().map_err(|e| anyhow::anyhow!("Failed to connect: {e}"))?;
+	drop(db);
+	drop(aspect);
+	drop(pipeline_db);
 
 	// Exactly one audit row
 	let mut rows = conn.query("SELECT COUNT(*) FROM pipeline_delete_audit", ()).await.map_err(|e| anyhow::anyhow!("Count query failed: {e}"))?;
@@ -135,6 +145,9 @@ async fn delete_pipeline_without_state_writes_no_audit() -> Result<()> {
 	let pipeline_db = turso::Builder::new_local(&pipeline_path).build().await.map_err(|e| anyhow::anyhow!("Failed to open pipeline.db: {e}"))?;
 
 	let conn = pipeline_db.connect().map_err(|e| anyhow::anyhow!("Failed to connect: {e}"))?;
+	drop(db);
+	drop(aspect);
+	drop(pipeline_db);
 
 	// The audit table should exist (created by ensure_pipeline_delete_audit)
 	// but contain zero rows
