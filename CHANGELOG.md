@@ -8,6 +8,24 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- **A batch that cannot be processed is no longer marked processed, and its failure is
+  reported instead of discarded (#905, PR #921).** `build_processed_batch_queue_with_report`
+  (`weft-orchestration/src/lib.rs:906`) returns a `BatchProcessReport { processed, failed }`
+  (`weft-orchestration/src/types/mod.rs`), where each `BatchFailure` carries the `batch_id`, the
+  error `process()` returned, and a classified `reason` — `BatchFailureReason::{Empty, NoVectors,
+  ZeroSpan, Other}` (`weftdb/src/types/batches/batch.rs:66`, `#[non_exhaustive]`), produced by
+  `Batch::diagnose_precondition()` (`batch.rs:441`) from the same preconditions, never by matching
+  error text. A failing batch is deleted from the unprocessed queue rather than promoted, and when
+  its stored `batch_hash` column is non-NULL a tombstone is written into `extracted_batches` first,
+  so it is not re-reported on every pass; tombstones older than `WEFT_EXTRACTED_BATCH_RETENTION_SECS`
+  (default 48 h) are pruned, after which a still-broken batch becomes reportable again. The old
+  signature stays as a compatibility wrapper that warns per failure and returns `Ok(())`, so existing
+  callers see no behavioural break. A row whose `batch_hash` column is NULL (reachable only by
+  hand-inserting into the unprocessed table) is deleted with no tombstone and stays reportable.
+  The contract, the crash window, and the known drift risk are recorded in DECISIONS.md and #925.
+
 ### Fixed
 
 - **Pattern fallback now uses the same span-and-divide maths as the batch producer,

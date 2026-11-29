@@ -9979,3 +9979,51 @@ live and not mine to delete. Either raise the tmpfs user quota for uid 1000 or c
 `…spare-MBkIjg` 1.5 G from 2026-11-23, `…config-Claude-scratch-workspaces-…-2026-11-20-…` 2.3 G).
 Until then any subagent launch can wedge mid-run, and a wedged run can be neither steered nor
 stopped — which is how I ended up with two writers in a shared checkout.
+
+## 2026-11-29 — What #905's shipped contract actually promises (B-ANALYSIS-4)
+
+#905 shipped as PR #921, but the issue's acceptance criterion (c) required the chosen contract
+stated in `CHANGELOG.md` and here. This is that record. The code is unchanged by this entry;
+`ROADMAP.md`'s B-analysis line stays unticked and already carries the criterion-by-criterion
+breakdown.
+
+**Ambiguous, and what I chose:**
+
+1. **Retry forever vs record a tombstone.** Chose tombstone. A permanently unprocessable batch was
+   previously promoted to processed, which made a degraded batch indistinguishable from a good one and
+   let downstream stages take the pattern-fallback path; retrying it forever instead would re-read,
+   re-fail and re-report it on every pass. A failing batch is now deleted from the unprocessed queue,
+   and when its stored `batch_hash` column is non-NULL a tombstone goes into `extracted_batches` first,
+   so the same batch is skipped rather than re-reported.
+2. **Which hash decides the tombstone: the struct field or the stored column.** Chose the stored column,
+   which corrects the brief. `insert_unprocessed_batch` always computes and writes an MD5 (`batch_identity`,
+   `weftdb/src/types/database/inputs.rs:2579`) and `get_unprocessed_batches` repopulates the struct from that
+   column, so a `None` `Batch::batch_hash` is not reachable from the streamed path — branching on it would
+   have been dead code that looked like a safety net. A row whose `batch_hash` column is NULL (reachable only
+   by hand-inserting into the unprocessed table) is deleted with no tombstone and stays reportable, rather
+   than silently vanishing from the queue.
+3. **Fail the run vs continue it.** Chose continue: failures ride back in `BatchProcessReport`, the
+   compatibility wrapper warns per failure and returns `Ok(())` so existing callers see no break, and the
+   library itself stays silent — #363's direction is to return outcomes rather than emit log lines.
+4. **Atomicity, stated honestly.** The tombstone lives in the processed-batches DB and the failing row in the
+   unprocessed-batches DB: two files, so no single transaction covers both. `remove_failed_unprocessed_batches`
+   commits the tombstone first, then calls `bulk_remove_unprocessed_batches`. A crash in between leaves the
+   batch unprocessed but already tombstoned, so the next pass dedupes it instead of reprocessing it. That is a
+   documented consequence of the storage layout, not an atomic guarantee, and any future caller must treat it
+   that way.
+5. **Prune window.** Every call first deletes tombstones older than `WEFT_EXTRACTED_BATCH_RETENTION_SECS`
+   (default `48 * 60 * 60`, `inputs.rs:47,59`). So a still-broken batch becomes reportable again roughly once
+   per window — deliberate, in preference to either spamming every pass or disappearing forever.
+
+**Known limitation, filed as #925.** `BatchFailureReason`'s rustdoc says each variant corresponds to a
+precondition check "shared by [`Batch::diagnose_precondition`] and the refusals inside [`Batch::process`]"
+(`weftdb/src/types/batches/batch.rs:60-64`), but `diagnose_precondition` (`batch.rs:441`) re-derives that
+logic — emptiness, missing vectors, fewer than two valid measurements, hand-computed min/max `BigDecimal`
+spans — instead of calling it. The reason reported alongside an error can therefore drift from the refusal it
+describes. The fix is for `process()` to call the same helper and build its error from `BatchFailureReason`.
+
+**Not done here.** Criterion (a)'s queue-level assertion — what a downstream read of the processed queue sees
+for a failed batch. The two shipped tests assert tombstones and re-report counts instead. Briefed in
+`.briefs/905-residue.md`.
+
+**Needs human:** nothing for this entry.
