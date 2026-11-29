@@ -109,7 +109,20 @@ async fn single_distinct_amplitude_span_is_zero() -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// Test 5: [`Batch::relative_analysis`] refuses with old error message when any
+// Test 5: single vector (effectively `end_idx > values.len()` if called
+// with a sub-slice) never panics — it returns an Err with the zero-span message.
+// ---------------------------------------------------------------------------
+#[tokio::test]
+async fn single_vector_does_not_panic() -> Result<()> {
+	let vectors = vec![MeasurementVector::new(bd("10"), bd("100"))];
+	let err = relative_from_vectors(&vectors).expect_err("single vector must error");
+	let msg = err.to_string();
+	assert!(msg.to_lowercase().contains("span is zero"), "single vector must produce a zero-span error, got: {msg}");
+	Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Test 6: [`Batch::relative_analysis`] refuses with old error message when any
 // measurement lacks a vector (defect #893 item 1 — the wip: used filter_map and
 // zip, which silently misaligns relatives when the middle measurement has no
 // vector).

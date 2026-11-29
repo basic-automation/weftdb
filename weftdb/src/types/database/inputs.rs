@@ -3515,6 +3515,100 @@ impl Database {
 		})
 		.await
 	}
+
+	/// Remove failed batches from the unprocessed queue.
+	///
+	/// The hash value is read from the stored row (`batch_hash` column), not from the
+	/// in-memory struct's `Batch::batch_hash()`: every batch persisted through
+	/// `insert_unprocessed_batch` carries a computed hash (see `batch_identity` there),
+	/// while the struct field may be `None` for in-memory-constructed batches.
+	///
+	/// * **Non-NULL hash** — records the hash in `extracted_batches` (tombstone) **and**
+	///   deletes the batch from the unprocessed queue, so a future re-queue of the same
+	///   window is recognised as a duplicate (crash-consistency design, S18).
+	/// * **NULL hash** — deletes the batch from the unprocessed queue without a
+	///   tombstone, so the same window **can** be re-reported.
+	///
+	/// ## Crash window
+	///
+	/// `extracted_batches` lives in the processed batches DB while the unprocessed queue
+	/// is in a different SQLite database, so the two operations cannot share one
+	/// transaction. The tombstone is recorded first: if the process crashes between the
+	/// INSERT and the DELETE the hash is recorded (the batch is not re-queued by the
+	/// dedupe), but the batch row stays in the unprocessed queue — it is skipped on the
+	/// next run because the extracted-batch check sees it. A crash the other way (DELETE
+	/// first, then crash before the INSERT) is avoided because the delete runs only after
+	/// the insert succeeds.
+	///
+	/// The tombstone transaction also prunes `extracted_batches` records older than the
+	/// retention (`WEFT_EXTRACTED_BATCH_RETENTION_SECS`, 48 hours by default).
+	pub async fn remove_failed_unprocessed_batches(&self, aspect_id: &AspectId, batch_ids: &[BatchId]) -> Result<()> {
+		if batch_ids.is_empty() {
+			return Ok(());
+		}
+
+		// ── Read the batch_hash from the unprocessed batches DB for each id ──
+		let (hashed_ids, hash_map): (Vec<BatchId>, Vec<(BatchId, String)>) = {
+			let db = self.get_unprocessed_batches_db(aspect_id).await?;
+			let db_path = self.get_unprocessed_batches_db_path(aspect_id).await?;
+			let conn = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
+
+			let mut hashed = Vec::new();
+			let mut all_hashes = Vec::new();
+			for chunk in batch_ids.chunks(500) {
+				let placeholders: Vec<&str> = (0..chunk.len()).map(|_| "?").collect();
+				let sql = format!("SELECT id, batch_hash FROM batches WHERE id IN ({})", placeholders.join(", "));
+				let params: Vec<String> = chunk.iter().map(std::string::ToString::to_string).collect();
+				let mut rows = conn.as_ref().query(&sql, turso::params_from_iter(params)).await.map_err(|e| Error::DatabaseError(format!("Failed to read batch hashes: {e}")))?;
+				while let Some(row) = rows.next().await? {
+					let id_raw: String = row.get::<_, String>(0).map_err(|e| anyhow::anyhow!("Failed to read batch id: {e}"))?;
+					let id = BatchId::from_str(&id_raw).map_err(|e| anyhow::anyhow!("Failed to parse batch id: {e}"))?;
+					let hash_opt: Option<String> = row.get::<_, Option<String>>(1).map_err(|e| anyhow::anyhow!("Failed to read batch_hash: {e}"))?;
+					match hash_opt {
+						Some(h) => {
+							hashed.push(id);
+							all_hashes.push((id, h));
+						}
+						None => {}
+					}
+				}
+			}
+
+			let _ = Self::rollback_concurrent(&conn).await;
+			(hashed, all_hashes)
+		};
+
+		// ── Record tombstones for hashed batches in processed batches DB ──
+		if !hashed_ids.is_empty() {
+			legacy_metadata_write(async move {
+				let db = self.get_processed_batches_db(aspect_id).await?;
+				let db_path = self.get_processed_batches_db_path(aspect_id).await?;
+				let conn = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
+				drop(db);
+
+				let extracted_at = chrono::Utc::now().timestamp_millis();
+				let expired_before = extracted_at.saturating_sub(extracted_batch_retention_millis());
+
+				let done = async {
+					conn.as_ref().execute("DELETE FROM extracted_batches WHERE extracted_at < ?", turso::params![expired_before]).await?;
+					for &(ref batch_id, ref h) in &hash_map {
+						conn.as_ref().execute("INSERT INTO extracted_batches (batch_hash, extracted_at) VALUES (?, ?)", turso::params![h.to_string(), extracted_at]).await.map_err(|e| anyhow::anyhow!("Failed to record tombstone for batch {batch_id}: {e}"))?;
+					}
+					Ok::<_, anyhow::Error>(())
+				}
+				.await;
+				if let Err(e) = done {
+					let _ = Self::rollback_concurrent(&conn).await;
+					return Err(e);
+				}
+				Self::commit_concurrent(&conn).await
+			})
+			.await?;
+		}
+
+		// ── Delete all failed batches from unprocessed ──
+		self.bulk_remove_unprocessed_batches(aspect_id, batch_ids).await
+	}
 }
 
 #[cfg(test)]

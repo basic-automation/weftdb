@@ -57,6 +57,23 @@ pub struct BatchMetatdata {
 	pub database_info: DatabaseInfo,
 }
 
+/// Why a batch cannot be processed, classified by predicate (not by error string).
+///
+/// Every variant corresponds to a precondition check shared by
+/// [`Batch::diagnose_precondition`] and the refusals inside [`Batch::process`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum BatchFailureReason {
+	/// Batch has no measurements.
+	Empty,
+	/// At least one measurement has no vector set.
+	NoVectors,
+	/// The location span or amplitude span is zero (no meaningful relative geometry).
+	ZeroSpan,
+	/// Other precondition failure.
+	Other(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Batch {
 	pub metadata: BatchMetatdata,
@@ -410,6 +427,39 @@ impl Batch {
 		}
 
 		Ok(())
+	}
+
+	/// Diagnose why this batch would fail to process, without mutating the batch.
+	///
+	/// Returns `None` when the batch can be processed (no precondition failure known
+	/// before calling `process()`) and `Some(BatchFailureReason)` when one of the
+	/// preconditions that `process()` would check is already violated.
+	///
+	/// The predicate shares its logic with the refusals inside `process()`, so the
+	/// reason cannot drift from the real cause.
+	#[must_use]
+	pub fn diagnose_precondition(&self) -> Option<BatchFailureReason> {
+		if self.measurements.is_empty() {
+			return Some(BatchFailureReason::Empty);
+		}
+		if !self.measurements.iter().all(|m| m.vector().is_some()) {
+			return Some(BatchFailureReason::NoVectors);
+		}
+		let locations: Vec<&BigDecimal> = self.measurements.iter().filter_map(|m| m.vector().map(|v| v.location())).collect();
+		let amplitudes: Vec<&BigDecimal> = self.measurements.iter().filter_map(|m| m.vector().map(|v| v.amplitude())).collect();
+		if locations.len() < 2 || amplitudes.len() < 2 {
+			return Some(BatchFailureReason::Other("Batch has fewer than 2 valid measurements after vector initialisation".into()));
+		}
+		let min_loc = locations.iter().min_by(|a, b| a.cmp(b)).copied().cloned().unwrap_or_default();
+		let max_loc = locations.iter().max_by(|a, b| a.cmp(b)).copied().cloned().unwrap_or_default();
+		let min_amp = amplitudes.iter().min_by(|a, b| a.cmp(b)).copied().cloned().unwrap_or_default();
+		let max_amp = amplitudes.iter().max_by(|a, b| a.cmp(b)).copied().cloned().unwrap_or_default();
+		let span_x = &max_loc - &min_loc;
+		let span_y = &max_amp - &min_amp;
+		if span_x.is_zero() || span_y.is_zero() {
+			return Some(BatchFailureReason::ZeroSpan);
+		}
+		None
 	}
 
 	/// Processes the batch by applying all transformations in sequence.

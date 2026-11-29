@@ -853,24 +853,63 @@ fn collect_expired_signals(signals: &Signals, events: &[weftdb::Event], correlat
 	(signals_to_remove, expired_historical, expired_forward)
 }
 
-/// Builds a processed batch queue from unprocessed batches in the database.
+/// Builds a processed batch queue from unprocessed batches in the database,
+/// warning on each failure and discarding the per-batch outcomes.
 ///
-/// This function retrieves unprocessed batches, processes them in parallel,
-/// and marks them as processed in the database.
+/// Compatibility wrapper around
+/// [`build_processed_batch_queue_with_report`].
 ///
 /// # Errors
 ///
-/// Returns an error if:
-/// - Database operations fail (getting batches, marking as processed)
-/// - Batch processing fails
+/// Returns an error only on database failures. Batch processing failures are
+/// logged with `tracing::warn!` and do not propagate.
 pub async fn build_processed_batch_queue(database: &Database, aspect_id: &weftdb::AspectId) -> Result<()> {
+	let report = build_processed_batch_queue_with_report(database, aspect_id).await?;
+	for failure in &report.failed {
+		tracing::warn!(batch_id = %failure.batch_id, reason = ?failure.reason, error = %failure.error, "Batch processing failed");
+	}
+	tracing::info!(processed = report.processed.len(), failures = report.failed.len(), "Batch processing completed");
+	Ok(())
+}
+
+/// Process unprocessed batches, returning a structured report of successes and
+/// failures.
+///
+/// Each batch is processed in parallel (synchronous `batch.process()`). Batches
+/// that succeed are moved to the processed queue. Batches that fail are removed
+/// from the unprocessed queue:
+///
+/// - With `batch_hash == Some(h)` — recorded as a tombstone in `extracted_batches`
+///   (one transaction, reuse the existing retention window) so that a future
+///   re-queue of the same window is recognised as a duplicate and not re-processed.
+/// - With `batch_hash == None` — dropped without a tombstone, so the same window
+///   **can** be re-reported.
+///
+/// ## Crash-window caveat
+///
+/// `extracted_batches` lives in the processed batches DB while the unprocessed
+/// queue is in a different SQLite database, so the tombstone insert and the
+/// unprocessed delete cannot share one transaction. The tombstone is recorded
+/// first; if the process crashes between the INSERT and the DELETE, the hash is
+/// recorded (the batch is not re-queued by the dedupe), but the batch row stays
+/// in the unprocessed queue — it is skipped on the next run as a known extractee
+/// (the hash in `extracted_batches` makes it a duplicate).
+///
+/// Reported failures are classified by predicate
+/// ([`Batch::diagnose_precondition`]), never by string-matching error messages.
+///
+/// # Errors
+///
+/// Returns an error if the database operations (reading batches, recording
+/// tombstones, deleting batches) fail. Batch processing failures are collected in
+/// the report and do not abort the function.
+pub async fn build_processed_batch_queue_with_report(database: &Database, aspect_id: &weftdb::AspectId) -> Result<BatchProcessReport> {
 	use std::time::Instant;
 
 	let mut stream = database.get_unprocessed_batches(aspect_id).await?;
 
-	// Process batches in chunks to avoid loading all into memory
 	let chunk_size = 1000;
-	let mut processed_count = 0;
+	let mut report = BatchProcessReport::default();
 	let mut total_cpu_time = std::time::Duration::ZERO;
 	let mut total_db_time = std::time::Duration::ZERO;
 
@@ -882,28 +921,63 @@ pub async fn build_processed_batch_queue(database: &Database, aspect_id: &weftdb
 
 		tracing::debug!(chunk_size = chunk.len(), "Processing chunk of batches");
 
-		// Process batches in parallel (batch.process() is synchronous)
+		// Process batches in parallel and collect results (rayon's collect is safe)
 		let cpu_start = Instant::now();
-		chunk.par_iter_mut().for_each(|batch| {
-			let _ = batch.process();
-		});
+		let results: Vec<(Batch, Result<(), BatchFailure>)> = chunk.par_iter_mut().map(|batch| {
+			let reason = batch.diagnose_precondition();
+			let batch_id = *batch.batch_id();
+			let clone = batch.clone();
+			match batch.process() {
+				Ok(()) => (clone, Ok(())) as (Batch, Result<(), BatchFailure>),
+				Err(e) => {
+					let error = format!("{e:#}");
+					let reason = reason.or_else(|| match batch.diagnose_precondition() {
+						Some(r) => Some(r),
+						None => Some(BatchFailureReason::Other(error.clone())),
+					});
+					let failure = BatchFailure { batch_id, error, reason: reason.unwrap_or(BatchFailureReason::Other("unknown".into())) };
+					(clone, Err(failure))
+				}
+			}
+		}).collect();
 		let cpu_elapsed = cpu_start.elapsed();
 		total_cpu_time += cpu_elapsed;
 
-		// Use bulk operation: single transaction for INSERT + single transaction for DELETE
-		// This replaces 2000 individual transactions with 2 bulk transactions
-		let db_start = Instant::now();
-		database.move_batches_to_processed(aspect_id, &chunk).await?;
-		let db_elapsed = db_start.elapsed();
-		total_db_time += db_elapsed;
+		let mut succeeded: Vec<Batch> = Vec::with_capacity(results.len());
+		let mut failures: Vec<BatchFailure> = Vec::new();
+		for (batch, outcome) in results {
+			match outcome {
+				Ok(()) => succeeded.push(batch),
+				Err(f) => failures.push(f),
+			}
+		}
 
-		processed_count += chunk.len();
+		// ── Handle succeeded batches: move to processed ──
+		if !succeeded.is_empty() {
+			let db_start = Instant::now();
+			database.move_batches_to_processed(aspect_id, &succeeded).await?;
+			total_db_time += db_start.elapsed();
+		}
+
+		// ── Handle failed batches: remove from unprocessed ──
+		if !failures.is_empty() {
+			let hashed: Vec<(BatchId, &str)> = failures.iter().filter_map(|f| {
+				chunk.iter().find(|b| *b.batch_id() == f.batch_id).and_then(|b| b.batch_hash().map(|h| (f.batch_id, h.as_str())))
+			}).collect();
+			let no_hash: Vec<BatchId> = failures.iter().filter_map(|f| {
+				chunk.iter().find(|b| *b.batch_id() == f.batch_id).filter(|b| b.batch_hash().is_none()).map(|_| f.batch_id)
+			}).collect();
+			database.remove_failed_unprocessed_batches(aspect_id, &hashed, &no_hash).await?;
+		}
+
+		report.processed.extend(succeeded.iter().map(|b| *b.batch_id()));
+		report.failed.extend(failures);
 		drop(chunk);
-		tracing::info!(processed_count = processed_count, cpu_ms = cpu_elapsed.as_millis(), db_ms = db_elapsed.as_millis(), "Processed batches chunk");
+		tracing::info!(processed = report.processed.len(), cpu_ms = cpu_elapsed.as_millis(), "Processed batch chunk");
 	}
 
 	tracing::info!(total_cpu_secs = total_cpu_time.as_secs_f64(), total_db_secs = total_db_time.as_secs_f64(), "Batch processing completed");
-	Ok(())
+	Ok(report)
 }
 
 /// Extract [`Relative`] values for pattern creation from a batch's active measurements.
