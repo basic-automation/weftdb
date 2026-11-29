@@ -4,6 +4,83 @@ Judgement calls made while working the 1.0 buildout, where the instruction set w
 self-conflicting and the choice is not visible in the diff. Recorded so the next session does not
 re-litigate them, and so a reader of a ticked roadmap item can see what it was decided to mean.
 
+## 2026-11-28 — ROB-14 cut 4 (#827): fsck_store and quarantine purge endpoints are deliberately unbudgeted
+
+**Context.** The brief for cut 4 named every manual maintenance entry point
+(`reconcile_aspect`, `reconcile_store`, `squash_aspect`, `compact_aspect`) and the
+expired-row purge path, but was silent on `fsck_store` (the HTTP `POST
+/api/v1/storage/fsck` handler) and the quarantine purge endpoints (`reconcile_aspect`
+handles quarantine purge — no separate endpoints).
+
+**Chosen: `fsck_store` stays unbudgeted.** Repair is exactly the situation where a
+memory-budget refusal would do the most harm — the store may already be damaged, and
+the operator's intent is to diagnose and recover. The fsck path reads segments, checks
+integrity, and does not write large intermediate data proportional to the segments it
+checks; its peak memory use is bounded by one segment at a time and by the quarantine
+list, both independently limited. Making the budget check a requirement would mean a
+stressed server cannot even answer a diagnostic request, which is a worse outcome
+than a large fsck allocation pushing RSS higher momentarily.
+
+**Chosen: the quarantine purge endpoints are unbudgeted by the same reasoning.**
+A quarantine purge (`reconcile_aspect` with `WEFT_RECONCILE_QUARANTINE=true`) removes
+quarantined segment files from disk — it is a metadata-and-unlink operation that does
+not allocate memory proportional to the segments it removes. This is consistent with
+how `reconcile_aspect` already treats quarantine purge as a quick pass that does not
+read segment content.
+
+**Not decided: a future cut could add a coarse budget check to fsck_store that only
+refuses when the budget is critically low (< one-segment-worth).** The trade-off is
+that a half-budget check would be a more nuanced policy than "repair always runs, and
+the OS kills us if we are wrong", and no operator has asked for it. This document
+records the judgement; the ROADMAP line and the `docs/limits-overload-evidence.md`
+known-gap section name the exclusion.
+
+## 2026-11-28 — ROB-14 cut 4 (#827): what the manual-maintenance budget check can honestly promise
+
+**Context.** The brief for cut 4 threaded `MemoryBudget` through the manual maintenance
+endpoints (`reconcile_aspect`, `reconcile_store`, `squash_aspect`, `compact_aspect`)
+and the purge path (`reconcile_tick_purge_expired`). The cherry-picked draft used a
+1-byte probe adopted from the daemon's `has_budget_for_pass`, reserving it and
+dropping it immediately. Should the manual endpoints keep the same probe, or should
+they hold a real reservation for the pass duration?
+
+**Chosen: keep the 1-byte probe, consistent with the daemon check.** Every argument
+from cut 3 applies here too: a maintenance pass allocates inside the store, and the
+server cannot know the size of a fold before asking the store to plan it, so
+inventing a per-pass estimate would be a made-up number that silently decides how
+much background work the limit admits. The honest question at that point is "is there
+any headroom at all", and one byte answers it. A pass that runs is still bounded by
+the store's own output ceiling (`WEFT_MAINTENANCE_MAX_OUTPUT_BYTES`) and the
+wall-clock budget (#758).
+
+**What the check can honestly promise.** With a bounded budget and any headroom at
+all, `try_reserve(1)` succeeds: the check is a pressure gate, not a per-pass
+reservation. It refuses only when `reserved >= limit` (every byte spoken for). This
+means:
+- A server with a tight container budget will defer manual passes when in-flight
+  requests have exhausted the reservation, which is exactly when an operator-triggered
+  pass would push RSS over the limit.
+- A server with a generous budget (say 1 GiB limit with 800 MiB free) will always
+  admit the pass, even if the pass itself could allocate hundreds of megabytes — the
+  store's own output ceiling (`WEFT_MAINTENANCE_MAX_OUTPUT_BYTES`) and the
+  wall-clock budget (#758) are the bounds that actually limit per-pass allocation.
+- The probe is NOT a guarantee that the pass will stay within budget. It is a
+  coarse pressure gate that defers the worst-timed requests, not a safety net that
+  prevents overshoot.
+
+**Relationship with the daemon check.** The daemon's `has_budget_for_pass` and the
+manual `check_budget_for_pass` are semantically identical, just differing in return
+type (`bool` vs `Option<ApiError>`). Both probe at 1 byte, both drop the reservation
+before returning, and both log at `debug` on admit and `warn` on refusal. A future
+refactor could unify them into one shared function; they are not unified in cut 4
+because `check_budget_for_pass` sits in `maintain.rs` and `has_budget_for_pass` is
+`pub(crate)` in `reconcile_daemon.rs`, and a shared utility belongs in an extracted
+home, not in either.
+
+**Unbounded stays unbounded.** `budget.limit()` of `None` returns `None` (pass runs)
+without calling `try_reserve`, so the default server (no `WEFT_MEMORY_BUDGET_BYTES`,
+no cgroup limit) behaves exactly as before.
+
 ## 2026-11-17 — SOA-15 part 2: the TTL lane opens its own store; it does not use the soak NullServer (ISSUE #727)
 
 **Context.** The 1.0 plan names SOA-15 part 2 as an exercise of the store's row-level TTL
