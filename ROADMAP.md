@@ -117,7 +117,7 @@ The phase also cleared the remaining loose ends. The stale README status was fix
   - [x] Resource limits: ROB-19 scheduler with per-aspect breaker, and ROB-20 byte, disk-reserve and time budgets with `merge_k_way` and output re-split (#765, #761, #781, #772, #773)
 - [x] **Compatibility tests** (FRE-13 + PAC-14a) (2026-11-16, #240: legs A and C are on main and green — run 43759178987 at `8b00486` succeeded, and all ten `weftdb/tests/compat_v010.rs` tests report `ok` in `test (ubuntu|windows|macos)`, including `v010_compat_fre13_upgrade_contract` (leg A: a store the real v0.1.0 binary wrote, read by this build) and `v010_compat_fre13_rollback_after_writes_loses_nothing` (leg C); `UPGRADING.md` and `compat/releases.toml` pin v0.1.0. The third leg those files name, `binary` — a released binary reading a store this build wrote — still has **no** runner: that gap is #762, and it is not claimed by this line.)
 - [ ] Ship honesty pages *(2026-11-22: EVI-16 (#277) and EVI-17 (#319) are closed and `HONESTY.md` is on main, so the pages themselves are shipped; what is left is the owner narrative, which is the project owner's to approve, so this box stays unchecked)*
-- [ ] Move the T7 reference drive (`/mnt/weftbench`) to a 10 Gbps port before calibration *(owner)*
+- [x] Move the T7 reference drive (`/mnt/weftbench`) to a 10 Gbps port before calibration *(owner)* (#334)
 - [x] **FRE-9b** OpenAPI: storage and operator endpoints — the last change before the beta tag
   - [x] Extend the release tag grammar to `vX.Y.Z-beta.N` (`TAG_RE` in `scripts/release/verify.sh`)
 - [x] **FRE-10b** Contract tests: storage and operator endpoints, plus coverage
@@ -238,7 +238,7 @@ The changes up to this point ship first as **v0.4.0** (breaking weftdb API chang
 - [ ] **Backup 7.4 residue (b) is UPSTREAM-GATED, not an open design question (research 2026-09-23)**
 - [ ] **Backup cost residue (a) — the root cause is documented upstream, and it is per-call fsync + TRUNCATE checkpoint (research 2026-09-23).**
 - [ ] **Backup cost residue (b) — (i) MEASURED 2026-10-08: `synchronous=OFF` is NOT a material win.**
-- [ ] **Backup cost residue (c) — DO NOT reach for Turso's experimental passive checkpoint.**
+- [x] **Backup cost residue (c) — DO NOT reach for Turso's experimental passive checkpoint.** (#377)
 - [ ] **Backup cost residue (d) — evaluate an `sqlite3_rsync`-style page-delta replica.**
 - [ ] Triggers (`BEFORE/AFTER/INSTEAD OF` + `WHEN`)
 - [ ] Dynamic auth tokens as closures
