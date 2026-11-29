@@ -13,20 +13,14 @@
 //! against a pinned baseline.
 
 use std::{
-	collections::BTreeSet,
-	path::{Path, PathBuf},
+	collections::BTreeSet, path::{Path, PathBuf}
 };
 
-use weft_physical_type::AspectSchema;
 use serial_test::serial;
 use tempfile::TempDir;
-use weft_physical_type::{timestamp::TimeUnit, PhysicalType};
+use weft_physical_type::{timestamp::TimeUnit, AspectSchema, PhysicalType};
 use weftdb::{
-	backup::{
-		restore_control_plane, restore_store, BackupManifest, BackupMode, CONTROL_PLANE_FILES,
-	},
-	BACKUP_MANIFEST, VerifyMode,
-	SegmentStore,
+	backup::{restore_control_plane, restore_store, BackupManifest, BackupMode, CONTROL_PLANE_FILES}, SegmentStore, VerifyMode, BACKUP_MANIFEST
 };
 
 fn schema() -> AspectSchema {
@@ -69,15 +63,8 @@ async fn control_plane_backup_lists_only_the_four_control_plane_files() {
 	let manifest_names: BTreeSet<&str> = manifest.files.iter().map(|f| f.name.as_str()).collect::<BTreeSet<_>>();
 	let expected: BTreeSet<&str> = CONTROL_PLANE_FILES.into_iter().collect::<BTreeSet<_>>();
 
-	assert_eq!(
-		manifest_names,
-		expected,
-		"the manifest's file list must be exactly the four control-plane names",
-	);
-	assert!(
-		manifest.files.iter().all(|f| f.name != "pipeline.db"),
-		"pipeline.db must not appear in the manifest",
-	);
+	assert_eq!(manifest_names, expected, "the manifest's file list must be exactly the four control-plane names",);
+	assert!(manifest.files.iter().all(|f| f.name != "pipeline.db"), "pipeline.db must not appear in the manifest",);
 }
 
 // ---------------------------------------------------------------------------
@@ -139,10 +126,7 @@ async fn restore_refuses_manifest_with_fifth_file() {
 
 	let err = restore_control_plane(&backup_dir, &dir.path().join("restored")).await.unwrap_err();
 	let msg = format!("{err}");
-	assert!(
-		msg.contains("not exactly the control-plane files"),
-		"expected error to contain 'not exactly the control-plane files', got: {msg}",
-	);
+	assert!(msg.contains("not exactly the control-plane files"), "expected error to contain 'not exactly the control-plane files', got: {msg}",);
 	// Nothing should have been created under the restore destination.
 	assert!(!dir.path().join("restored").exists(), "a refused restore must not create the root directory");
 }
@@ -180,9 +164,6 @@ async fn whole_store_restore_refuses_manifest_with_pipeline_db() {
 
 	let err = restore_store(&backup_dir, &dir.path().join("restored")).await.unwrap_err();
 	let msg = format!("{err}");
-	assert!(
-		msg.contains("not exactly the control-plane files"),
-		"expected error to contain 'not exactly the control-plane files', got: {msg}",
-	);
+	assert!(msg.contains("not exactly the control-plane files"), "expected error to contain 'not exactly the control-plane files', got: {msg}",);
 	assert!(!dir.path().join("restored").exists(), "a refused restore must not create the root directory");
 }
