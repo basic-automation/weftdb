@@ -20,6 +20,7 @@
 //! [`Inputs::clear_unprocessed_batches`]: crate::database::traits::Inputs::clear_unprocessed_batches
 
 use anyhow::Result;
+use std::time::SystemTime;
 
 use super::{traits::Connection as _, Database};
 use crate::{database::traits::DatabaseStructure as _, AspectId};
@@ -61,7 +62,7 @@ impl Database {
 		if self.batching_started(aspect_id).await? {
 			return Ok(());
 		}
-		let now = chrono::Utc::now().timestamp_millis();
+		let now = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX);
 		self.write_marker(aspect_id, &[CREATE], Some(now)).await
 	}
 

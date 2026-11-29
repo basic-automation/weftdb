@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 /// Pipeline runtime state stored in pipeline.db.
@@ -27,7 +28,8 @@ impl PipelineState {
 	/// Increments the run count and updates the last run timestamp.
 	pub fn record_run(&mut self) {
 		self.run_count += 1;
-		self.last_run = Some(Utc::now());
+		let now_ms = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX);
+		self.last_run = Some(chrono::DateTime::from_timestamp_millis(now_ms).unwrap_or_default());
 	}
 }
 
