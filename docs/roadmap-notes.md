@@ -1190,3 +1190,31 @@ Research done in `docs/research/backup-coverage-pipeline-db.md`. The backup/rest
 the four `CONTROL_PLANE_FILES` (`segment_index.db`, `metadata.db`, `aspect_catalog.db`, `catalog.db`)
 by a fixed-constant iteration — no directory walk or glob. Pipeline db files live per-aspect at
 `<store>/<db>/<subject>/<aspect>/pipeline.db` and are never discovered. Verdict: **not covered**.
+
+## 2026-11-29 — Review debt #929 followups (P1)
+
+### 1. `conformance_single_vector_does_not_panic` message-text coupling
+
+The conformance test `single_vector_does_not_panic`
+(`weftdb/tests/relative_from_vectors_tests.rs:116`) pins the error-message wording
+`"span is zero"` from `relative_from_vectors` (`weftdb/src/types/relative.rs:97`).
+The test cannot use a stable error discriminator because the public `relative_from_vectors`
+function returns `anyhow::Result` with a string-only error — there is no error variant or
+code to assert on. Adding one would be a public API change, frozen by issue #238 ("public
+surface freeze"). The coupling is therefore accepted while #238 is open. It would be
+unblocked by either closing #238 (allowing a `RelativeFromVectorsError` with a named
+variant for zero-span) or by replacing the conformance test with a pre-condition-length
+check in the caller (a caller-side fix that bypasses the message), but both are post-1.0
+work.
+
+### 2. `end_idx > values.len()` debt item — not applicable
+
+The earlier audit item about guarding `end_idx > values.len()` in the relative-distance
+code does not apply. `relative_from_vectors` has no index parameters — its signature is
+`relative_from_vectors(vectors: &[MeasurementVector]) -> Result<Vec<Relative>>`
+(`weftdb/src/types/relative.rs:80`). A grep for `end_idx` across `weftdb/*.rs` returns
+only a prose mention in the test comment at
+`weftdb/tests/relative_from_vectors_tests.rs:112`, which was a thought experiment about
+how a sub-slice caller could mis-invoke the function; no parameter named `end_idx` exists
+in any source file. There is no caller-side bound to check, and therefore no debt to clear.
+(2026-11-29)
