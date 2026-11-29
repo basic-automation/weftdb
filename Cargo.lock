@@ -5808,6 +5808,7 @@ dependencies = [
  "tracing-subscriber",
  "turso",
  "uuid",
+ "weft-line-protocol",
  "weft-physical-type",
  "weft-reduce",
  "wide",
