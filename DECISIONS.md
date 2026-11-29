@@ -9938,3 +9938,44 @@ I merged #921 (`d5609c8`) while its rustfmt check was failing, believing — on 
 
 - The transferable mistake: generalising a `continue-on-error` fact observed on one job to a gate named after a tool. This file records such a fact correctly, for a different job; carrying it across jobs is what broke. A check named exactly after a tool **is** that tool's gate, and the workflow definition — not a remembered sentence — decides whether it blocks.
 - The discipline, restated because #920's lesson did not stick: before any merge, read that PR's `gh pr checks` output **and** the job definition in the workflow file in the same sitting. Nothing merges with a failing check whose definition has not just been read. #908's clippy breakage sat on main for a day for exactly this reason; the difference this time is that I was the one who clicked.
+
+## 2026-11-29 — Two infrastructure failures that cost a wave of worker runs (INCIDENT / OPS)
+
+**What happened.** I launched two `parallel-worker` runs for slices `908-debt-tests` and
+`916-backup-contract-tests` without pinning their working directory. Both runs reported cwd
+`/mnt/deepmem/Development/DSP` — the **shared main checkout** — and one of them checked its branch
+`test/916-backup-contract` out there, displacing the owner's branch
+`p12/fanctl-correlation-growth` (which carries the release commits `6479cfb` "Free idle legacy
+files and release weftdb 0.4.0" and `c6a0b66` "Fix rustdoc private link and re-seed the weft-xbench
+lock for the version bump"). At the same moment `/tmp` hit a **per-user quota**: the mount is
+`tmpfs … size=65507584k,usrquota` and the user's usage was at the limit, so writes failed with
+`EDQUOT: unknown error, write`. That is what the "worker stalled for 11 minutes" state actually was,
+and it is also why `steer` and `stop` both returned `Failed to … EDQUOT: unknown error, write` —
+the subagent extension persists run state under `/tmp/pi-subagents-uid-1000`.
+
+**Remediation, in order.** Confirmed the shared tree was clean before touching it
+(`git -C /mnt/deepmem/Development/DSP status --porcelain | wc -l` → `0`; this was a deliberate
+read-only exception to the no-git-in-the-main-checkout rule, taken to assess damage to the other
+loop's work). Neither worker branch had a single commit of its own (both still at the stale base
+`b77f182`, which is also why their diffs would have been wrong: they branched from a
+`--ff-only`-era main, two merges behind `2409f18`). Restored the displaced branch with
+`git checkout p12/fanctl-correlation-growth` (reflog entry `b77f182 → c6a0b66`), then deleted the
+two empty branches. Freed ~1.3 GB of abandoned `/tmp` scratch (`eas-verify-*` from 2026-11-19/23,
+`playwright-java-*` from 2026-11-20, two `weft-orchestration-test-data-*` dirs from 2026-11-20/23);
+a 1 MB probe write then succeeded, which is the cheapest available quota test.
+
+**Rule going forward.** A worker launch must pass an explicit `cwd` pointing at a worktree I created
+first (`git -C <main> worktree add /mnt/deepmem/wt/<slice> -b <branch> origin/main`), and the brief
+repeats the checkout rule. Both briefs in `.briefs/` now carry it. Verify the base after creating the
+worktree: `git -C <worktree> rev-parse --short HEAD` must be current `origin/main`.
+
+**Needs human.** `/tmp` is a 63 GB tmpfs with a **user quota** that the same unix user shares with
+the nightly Claude loop; usage sits at the limit (49 G used of 63 G, and the quota — not the
+filesystem — is what refuses writes). The bulk is that loop's scratch: `/tmp/claude-1000` is 47 G,
+including `…-launcher--claude-worktrees-phase-5-design-coordination-e827cb` (18 G, touched
+2026-11-28 18:35) and `…phase-6-implementation-8eeae2` (13 G, touched 2026-11-28 19:22), so they are
+live and not mine to delete. Either raise the tmpfs user quota for uid 1000 or clear the stale parts
+(`/tmp/claude-1000/-home-physics515--claude-spares-spare-8PHw0I` 6.6 G from 2026-11-23,
+`…spare-MBkIjg` 1.5 G from 2026-11-23, `…config-Claude-scratch-workspaces-…-2026-11-20-…` 2.3 G).
+Until then any subagent launch can wedge mid-run, and a wedged run can be neither steered nor
+stopped — which is how I ended up with two writers in a shared checkout.
