@@ -27,15 +27,13 @@ fn bd(s: &str) -> BigDecimal {
 fn process_refuses_empty_batch() -> Result<()> {
 	let aspect_id = AspectId::new();
 	let info = DatabaseInfo::new("test".into(), "/tmp".into());
-	let meta = BatchMetatdata { aspect: aspect_id, resolution: Resolution::Minutes, size: 0, database_info: info };
-	let batch = Batch { metadata: meta, measurements: vec![], batch_id: BatchId::new(), batch_hash: None };
+	let mut batch = Batch { metadata: BatchMetatdata { aspect: aspect_id, resolution: Resolution::Minutes, size: 0, database_info: info }, measurements: vec![], batch_id: BatchId::new(), batch_hash: None };
 
 	assert_eq!(batch.diagnose_precondition(), Some(BatchFailureReason::Empty));
 
-	let mut mutable = batch.clone();
-	let err = mutable.process().expect_err("empty batch must fail to process");
+	let err = batch.process().expect_err("empty batch must fail to process");
 	let msg = err.to_string().to_lowercase();
-	assert!(msg.contains("empty"), "expected 'empty' in error message, got: {err}",);
+	assert!(msg.contains("empty"), "expected 'empty' in error message, got: {err}");
 	Ok(())
 }
 
@@ -46,17 +44,15 @@ fn process_refuses_empty_batch() -> Result<()> {
 fn process_refuses_batch_without_vectors() -> Result<()> {
 	let aspect_id = AspectId::new();
 	let info = DatabaseInfo::new("test".into(), "/tmp".into());
-	let meta = BatchMetatdata { aspect: aspect_id, resolution: Resolution::Minutes, size: 1, database_info: info };
 	let m0 = BatchedMeasurement::new(Point { timestamp: Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap(), value: bd("100") });
 	// No `set_vector` — vector stays `None`, triggering NoVectors.
-	let batch = Batch { metadata: meta, measurements: vec![m0], batch_id: BatchId::new(), batch_hash: None };
+	let mut batch = Batch { metadata: BatchMetatdata { aspect: aspect_id, resolution: Resolution::Minutes, size: 1, database_info: info }, measurements: vec![m0], batch_id: BatchId::new(), batch_hash: None };
 
 	assert_eq!(batch.diagnose_precondition(), Some(BatchFailureReason::NoVectors));
 
-	let mut mutable = batch.clone();
-	let err = mutable.process().expect_err("batch without vectors must fail to process");
+	let err = batch.process().expect_err("batch without vectors must fail to process");
 	let msg = err.to_string().to_lowercase();
-	assert!(msg.contains("vector"), "expected 'vector' in error message, got: {err}",);
+	assert!(msg.contains("vector"), "expected 'vector' in error message, got: {err}");
 	Ok(())
 }
 
@@ -75,14 +71,12 @@ fn process_refuses_zero_span_batch() -> Result<()> {
 	let mut m1 = BatchedMeasurement::new(Point { timestamp: base + Duration::minutes(1), value: bd("200") });
 	m1.set_vector(MeasurementVector::new(bd("20"), bd("100"))); // same amplitude
 
-	let meta = BatchMetatdata { aspect: aspect_id, resolution: Resolution::Minutes, size: 2, database_info: info };
-	let batch = Batch { metadata: meta, measurements: vec![m0, m1], batch_id: BatchId::new(), batch_hash: None };
+	let mut batch = Batch { metadata: BatchMetatdata { aspect: aspect_id, resolution: Resolution::Minutes, size: 2, database_info: info }, measurements: vec![m0, m1], batch_id: BatchId::new(), batch_hash: None };
 
 	assert_eq!(batch.diagnose_precondition(), Some(BatchFailureReason::ZeroSpan));
 
-	let mut mutable = batch.clone();
-	let err = mutable.process().expect_err("zero-span batch must fail to process");
+	let err = batch.process().expect_err("zero-span batch must fail to process");
 	let msg = err.to_string().to_lowercase();
-	assert!(msg.contains("span"), "expected 'span' in error message, got: {err}",);
+	assert!(msg.contains("span"), "expected 'span' in error message, got: {err}");
 	Ok(())
 }
