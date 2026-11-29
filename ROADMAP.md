@@ -149,7 +149,7 @@ The changes up to this point ship first as **v0.4.0** (breaking weftdb API chang
 
 - [ ] Approve and push the **v1.0.0-beta.1** tag on FRE-9b's merge *(owner)*
 - [x] **FRE-16** CI compatibility gates: OpenAPI breaking-change check, fixture guard, golden coverage
-- [ ] **7.6 Quotas/limits** (ROB-14 + ROB-24 evidence)
+- [x] **7.6 Quotas/limits** (ROB-14 + ROB-24 evidence; ROB-14 closed in cut 4 (#827), evidence doc updated in #930)
 - [x] **Panic audit on server paths** (ROB-2/3/4 + ROB-24)
 
 ## Phase 15 — Calibration (was W11)
