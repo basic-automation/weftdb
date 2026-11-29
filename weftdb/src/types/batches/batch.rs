@@ -59,8 +59,9 @@ pub struct BatchMetatdata {
 
 /// Why a batch cannot be processed, classified by predicate (not by error string).
 ///
-/// Every variant corresponds to a precondition check shared by
-/// [`Batch::diagnose_precondition`] and the refusals inside [`Batch::process`].
+/// Every variant corresponds to a precondition checked by
+/// [`Batch::diagnose_precondition`], the single decision point shared with
+/// [`Batch::process`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum BatchFailureReason {
@@ -435,8 +436,9 @@ impl Batch {
 	/// before calling `process()`) and `Some(BatchFailureReason)` when one of the
 	/// preconditions that `process()` would check is already violated.
 	///
-	/// The predicate shares its logic with the refusals inside `process()`, so the
-	/// reason cannot drift from the real cause.
+	/// This method is the single decision point for precondition checks:
+	/// `process()` calls it and builds its refusal error from the returned
+	/// reason, so the reason can never drift from the real cause.
 	#[must_use]
 	pub fn diagnose_precondition(&self) -> Option<BatchFailureReason> {
 		use std::cmp::Ord;
@@ -469,6 +471,13 @@ impl Batch {
 	///
 	/// Returns an error if any of the transformation steps fail.
 	pub fn process(&mut self) -> Result<()> {
+		match self.diagnose_precondition() {
+			Some(BatchFailureReason::Empty) => bail!("Batch is empty, cannot process"),
+			Some(BatchFailureReason::NoVectors) => bail!("Batch has measurements without vectors, cannot process"),
+			Some(BatchFailureReason::ZeroSpan) => bail!("Cannot process batch: span is zero"),
+			Some(BatchFailureReason::Other(msg)) => bail!("{msg}"),
+			None => {},
+		}
 		self.level_transform()?;
 		self.transpose_origin()?;
 		self.simplify_transformation()?;
