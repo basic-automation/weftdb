@@ -20,7 +20,7 @@ use serial_test::serial;
 use tempfile::TempDir;
 use weft_physical_type::{timestamp::TimeUnit, AspectSchema, PhysicalType};
 use weftdb::{
-	backup::{restore_control_plane, restore_store, BackupManifest, BackupMode, CONTROL_PLANE_FILES}, SegmentStore, VerifyMode, BACKUP_MANIFEST
+	backup::{restore_control_plane, restore_store, BackupManifest, BackupMode}, SegmentStore, VerifyMode, BACKUP_MANIFEST
 };
 
 fn schema() -> AspectSchema {
@@ -61,7 +61,9 @@ async fn control_plane_backup_lists_only_the_four_control_plane_files() {
 	let manifest = BackupManifest::read(&backup_dir).await.expect("reads manifest").expect("a manifest exists");
 
 	let manifest_names: BTreeSet<&str> = manifest.files.iter().map(|f| f.name.as_str()).collect::<BTreeSet<_>>();
-	let expected: BTreeSet<&str> = CONTROL_PLANE_FILES.into_iter().collect::<BTreeSet<_>>();
+	// Spelled as literals on purpose: derived from `CONTROL_PLANE_FILES` this assertion would
+	// pass unchanged if that constant grew a fifth entry, which is the fact the suite pins.
+	let expected: BTreeSet<&str> = ["segment_index.db", "metadata.db", "aspect_catalog.db", "catalog.db"].into_iter().collect::<BTreeSet<_>>();
 
 	assert_eq!(manifest_names, expected, "the manifest's file list must be exactly the four control-plane names",);
 	assert!(manifest.files.iter().all(|f| f.name != "pipeline.db"), "pipeline.db must not appear in the manifest",);
