@@ -10,7 +10,6 @@
 
 use std::str::FromStr;
 
-use anyhow::Result;
 use bigdecimal::BigDecimal;
 use chrono::{Duration, TimeZone, Utc};
 use splimes::{Point, Resolution};
@@ -24,7 +23,7 @@ fn bd(s: &str) -> BigDecimal {
 /// [`BatchFailureReason::Empty`] and [`Batch::process`] refuses with a matching
 /// error.
 #[test]
-fn process_refuses_empty_batch() -> Result<()> {
+fn process_refuses_empty_batch() {
 	let aspect_id = AspectId::new();
 	let info = DatabaseInfo::new("test".into(), "/tmp".into());
 	let mut batch = Batch { metadata: BatchMetatdata { aspect: aspect_id, resolution: Resolution::Minutes, size: 0, database_info: info }, measurements: vec![], batch_id: BatchId::new(), batch_hash: None };
@@ -32,16 +31,16 @@ fn process_refuses_empty_batch() -> Result<()> {
 	assert_eq!(batch.diagnose_precondition(), Some(BatchFailureReason::Empty));
 
 	let err = batch.process().expect_err("empty batch must fail to process");
+	drop(batch);
 	let msg = err.to_string().to_lowercase();
 	assert!(msg.contains("empty"), "expected 'empty' in error message, got: {err}");
-	Ok(())
 }
 
 /// A batch whose measurements have no vectors: [`diagnose_precondition`] returns
 /// [`BatchFailureReason::NoVectors`] and [`process`] refuses with a matching
 /// error.
 #[test]
-fn process_refuses_batch_without_vectors() -> Result<()> {
+fn process_refuses_batch_without_vectors() {
 	let aspect_id = AspectId::new();
 	let info = DatabaseInfo::new("test".into(), "/tmp".into());
 	let m0 = BatchedMeasurement::new(Point { timestamp: Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap(), value: bd("100") });
@@ -51,16 +50,16 @@ fn process_refuses_batch_without_vectors() -> Result<()> {
 	assert_eq!(batch.diagnose_precondition(), Some(BatchFailureReason::NoVectors));
 
 	let err = batch.process().expect_err("batch without vectors must fail to process");
+	drop(batch);
 	let msg = err.to_string().to_lowercase();
 	assert!(msg.contains("vector"), "expected 'vector' in error message, got: {err}");
-	Ok(())
 }
 
 /// A batch whose amplitude span is zero: [`diagnose_precondition`] returns
 /// [`BatchFailureReason::ZeroSpan`] and [`process`] refuses with a matching
 /// error.
 #[test]
-fn process_refuses_zero_span_batch() -> Result<()> {
+fn process_refuses_zero_span_batch() {
 	let aspect_id = AspectId::new();
 	let info = DatabaseInfo::new("test".into(), "/tmp".into());
 	let base = Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
@@ -76,7 +75,7 @@ fn process_refuses_zero_span_batch() -> Result<()> {
 	assert_eq!(batch.diagnose_precondition(), Some(BatchFailureReason::ZeroSpan));
 
 	let err = batch.process().expect_err("zero-span batch must fail to process");
+	drop(batch);
 	let msg = err.to_string().to_lowercase();
 	assert!(msg.contains("span"), "expected 'span' in error message, got: {err}");
-	Ok(())
 }
