@@ -9768,3 +9768,51 @@ routine loop down together. The worker briefs therefore now carry `-j 2` and an 
 rule exists to keep wall-clock on cheap paid models; if the builds thrash, the rule's own goal
 (throughput) is lost, so honouring it literally here is self-defeating. Recorded so the next session
 does not read the single-worker state as drift.
+
+## 2026-11-28 — #892: the analytics pipeline stays out of `weft-server`; the B-analysis line splits in two
+
+**Ambiguous item.** `ROADMAP.md`'s **B-analysis** line recorded the per-point analysis model as "not
+wired end-to-end", and issue #892 asks where the pipeline runs — a maintenance tick in `weft-server`, an
+explicit `run_all_pipelines` call from a client, or a scheduler in the `weft-orchestration` binary. That
+is an architecture call, and the answer changes whether the server gains a dependency at all, which is
+exactly the kind of change the #238 public-surface freeze exists to catch. Escalated to the `oracle`
+(fresh context, read-only) with the verified facts; its recommendation and this decision agree.
+
+**Decision.**
+1. **Do not add `weft-orchestration` to `weft-server`, and do not build the bridge now.** The bridge is
+   not a dependency edge: orchestration is written against the `weftdb::Database` object layer
+   (`weft-orchestration/src/lib.rs:435`, `weft-orchestration/src/detectors.rs:135`,
+   `weft-orchestration/src/batch_utils/load_unprocessed_batch_queue.rs:6`) while shipped server handlers
+   take `weftdb::SegmentStore` (`weft-server/src/maintain.rs:136` `reconcile_aspect_inner`). A
+   `SegmentStore → InputMeasurement → Database`-backed `Pipeline` path re-hydrates a second storage model
+   of the same data: that is a product feature, not an additive method on a trait, and inventing it under
+   the freeze is the failure mode the freeze exists to prevent.
+2. **#892 becomes Needs-human (owner decision) and stays open.** Of its three options, the third — a
+   scheduler in the `weft-orchestration` binary — is not an option today: the crate has no `bin` target
+   (`git ls-files 'weft-orchestration/src/bin/*' 'weft-orchestration/src/main.rs'` is empty). The only
+   manifest that depends on orchestration is `weft-bench/Cargo.toml:34-36`. `weft-server/Cargo.toml`
+   mentions it in a comment only (lines 22-27), and `git grep weft_orchestration -- weft-server/src
+   weft-server/tests` is empty. Until the owner picks, the honest roadmap statement is that **the server
+   does not run per-point analysis**.
+3. **Split the roadmap line** into **B-analysis (model)** — crate-internal correctness, schedulable now —
+   and **B-analysis (invocation)** — owner-gated. The in-crate slices do not depend on where the pipeline
+   eventually runs, so stopping them would waste queued, low-risk work; only the invocation slice stops.
+4. **`#893` is not part of #892.** The oracle's wording assumed #893 might be a "no server surface" facet
+   folded into the invocation question. It is not: #893 is B-ANALYSIS-3, the pattern-fallback relative
+   bug fixed by PR #908 (both routes now call `weftdb::relative_from_vectors`,
+   `weftdb/src/types/relative.rs:80`). It stays a fix slice, and the "defects filed" clause names it as such.
+5. **#862 stays open, re-scoped to its docs residual.** Its headline premise ("`analysis` is never
+   persisted; every read resets it to `None`") was false — `serde_json::to_string(&batch.measurements)`
+   at `weftdb/src/types/database/inputs.rs:993` persists it — and has been retracted in the issue body and
+   in the shipped roadmap line. Closing it would drop the remaining work: correcting the stale comment at
+   `weftdb/src/types/batches/batch.rs:303-304` (which refers to a `trend_analysis` that does not exist) and
+   the same false claim in `docs/research/per-point-analysis-wiring.md` and `docs/roadmap-notes.md`. That
+   residual is briefed as #862c.
+6. **The two-route agreement test lands on PR #908's own branch, not a new PR.** The review of #908 returned
+   OK-with-notes with one P1: the acceptance criterion's "same batch through the library producer and
+   through the fallback, assert stored vectors and spans equal" test is absent from
+   `weft-orchestration/tests/pattern_relative_conformance.rs`. The standing process rule ("workers open PRs,
+   never merge") does not cover extending an open PR we already own. Landing it on
+   `b-analysis/pattern-fallback-relatives` is chosen deliberately: a fresh branch would fork the same
+   `relative_from_vectors` change and collide with #908 in `weft-orchestration`, and the test is meaningless
+   against main because main's fallback does not yet call the shared function.
