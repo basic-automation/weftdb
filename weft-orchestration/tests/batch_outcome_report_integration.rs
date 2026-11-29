@@ -56,9 +56,10 @@ fn failing_batch(aspect_id: &AspectId) -> Batch {
 }
 
 /// A batch that will successfully complete `Batch::process()`.
-/// Different timestamps (different vector locations) and different values
-/// (different amplitudes) → no zero span, and `Batch::new` initialises
-/// distances so `level_transform` does not bail.
+/// Three measurements with distinct timestamps and a middle value that
+/// differs from both ends → after `level_transform` the amplitude span
+/// stays non-zero, so `relative_analysis` does not bail.
+/// `Batch::new` initialises vectors and distances.
 fn good_batch(aspect_id: &AspectId) -> Batch {
 	let m0 = BatchedMeasurement::new(Point {
 		timestamp: Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap(),
@@ -66,10 +67,14 @@ fn good_batch(aspect_id: &AspectId) -> Batch {
 	});
 	let m1 = BatchedMeasurement::new(Point {
 		timestamp: Utc.with_ymd_and_hms(2024, 1, 1, 0, 1, 0).unwrap(),
+		value: bd("100"),
+	});
+	let m2 = BatchedMeasurement::new(Point {
+		timestamp: Utc.with_ymd_and_hms(2024, 1, 1, 0, 2, 0).unwrap(),
 		value: bd("20"),
 	});
 
-	Batch::new(2, vec![m0, m1], Resolution::Minutes, *aspect_id, DatabaseInfo::new("test".into(), "/tmp".into()))
+	Batch::new(3, vec![m0, m1, m2], Resolution::Minutes, *aspect_id, DatabaseInfo::new("test".into(), "/tmp".into()))
 }
 
 /// Write a batch directly into the unprocessed batches table with a
@@ -204,13 +209,26 @@ async fn failing_batch_does_not_appear_in_processed_queue() -> Result<()> {
 	let failing_id = *failing.batch_id();
 	let succeeding_id = *succeeding.batch_id();
 
-	// Use insert_batch_raw for both (NULL hash → no tombstone) so the failing
-	// batch really disappears from unprocessed during report processing.
-	// Insert succeeding batch first so it is ordered first.
-	insert_batch_raw(&db, &aspect_id, &succeeding, None).await?;
+	// Insert succeeding batch via the normal path (initialises distances).
+	// Insert failing batch via insert_batch_raw (NULL hash so it is not
+	// tombstoned; the tombstone assertions belong to the three existing tests).
+	// Succeeding first for queue order.
+	db.insert_unprocessed_batch(&aspect_id, &succeeding).await?;
 	insert_batch_raw(&db, &aspect_id, &failing, None).await?;
 
+	// Debug: does process() work on the good batch outside rayon?
+	let unproc: Vec<Batch> = db.get_unprocessed_batches(&aspect_id).await?.try_collect().await?;
+	let good = unproc.iter().find(|b| b.batch_id() == &succeeding_id).expect("good batch in queue");
+	let mut test = good.clone();
+	eprintln!("MANUAL process() on good batch: diagnose={:?} distances={:?}", good.diagnose_precondition(), test.measurements.iter().map(|m| m.distance().cloned()).collect::<Vec<_>>());
+	match test.process() {
+		Ok(()) => eprintln!("  process OK!"),
+		Err(e) => eprintln!("  process FAILED: {e}"),
+	}
+
 	let report = build_processed_batch_queue_with_report(&db, &aspect_id).await?;
+
+	eprintln!("failed={:?}", report.failed.iter().map(|f| (&f.reason, &f.error)).collect::<Vec<_>>());
 
 	// ── Report assertions ──
 	assert_eq!(report.failed.len(), 1, "one batch must be reported as failed");
