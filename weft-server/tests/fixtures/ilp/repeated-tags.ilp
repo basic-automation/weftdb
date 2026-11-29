@@ -1,0 +1,2 @@
+# Repeated tag keys — must be refused
+weather,loc=a,loc=b temp=1 100

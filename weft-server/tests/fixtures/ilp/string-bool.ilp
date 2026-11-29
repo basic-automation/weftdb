@@ -1,0 +1,3 @@
+# String and boolean fields alongside a numeric field
+weather temp=1.5,label="warm",flag=t 100
+weather temp=2.0,label="cold",flag=f 200

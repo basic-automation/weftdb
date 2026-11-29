@@ -463,11 +463,16 @@ The interpolation item (B-interp, Phase 5) is done.
   - 2026-11-22: REST facade audit produced (`docs/research/rest-facade-audit.md`) — **four gaps remain**: row TTL expiry (#878), manual segment split (#879), metadata repair and rollup backfill (#880), series resolution and tag lookup (#881). The `interpolate_range_f64` optimization is deliberately library-only (already documented); `changes_since`/`ack_changes` overlap with B-conncache (#871). `ROADMAP.md` line stays unchecked (#360).
 - **B-poll / B-retry / B-register** *(Phase 7 · absent)*
 - **B-analysis** *(Phase 4/9 · verify)*
-  - 2026-11-22: wiring audit produced (`docs/research/per-point-analysis-wiring.md`) — **not wired** end-to-end: no producer on any product path (`Batch::process()` is called only from `weft-orchestration` and two `weftdb` tests; `process_batches()` has zero call sites), never persisted and every read path resets it (`BatchedMeasurement::new` fixes `analysis: None`), no `weft-server` surface, and the `trend` half has no producer. Defects filed as #862/#863; the `ROADMAP.md` line stays unchecked (#362)
+  - 2026-11-22: wiring audit produced (`docs/research/per-point-analysis-wiring.md`) — **not wired** end-to-end: no producer on any product path (`Batch::process()` is called only from `weft-orchestration` and two `weftdb` tests; `process_batches()` has zero call sites), ~~never persisted and every read path resets it~~ **superseded the same day: `analysis` IS
+    persisted and read back** — `weftdb/src/types/database/inputs.rs:993` serialises the whole
+    measurement vector into the processed-batches table and `outputs.rs:1721` deserialises it, so the
+    surviving defect is that no product path *populates* it (retracted in #901; the `BatchCollection`
+    naming in the same bullet is also wrong — the type is `Batches`, corrected in #904), no `weft-server` surface, and the `trend` half has no producer. Defects filed as #862/#863; the `ROADMAP.md` line stays unchecked (#362)
 - **B-object** *(Phase 28 · absent)*
   - 2026-11-22: object-store audit produced (`docs/research/object-store-audit.md`) — **does not exist** anywhere in the codebase; every PhysicalType variant is numeric, every ingest path parses BigDecimal, the segment frame has no non-numeric column model, and the HTTP surface has no object/annotation route. The freeze (#238, Phase 18) blocks adding routes. Defer to post-1.0; the ROADMAP.md line stays unchecked (#363). Label corrected from Phase 4 to Phase 28 to match the live ROADMAP.md position.
 
   - 2026-11-22 correction: two claims in the entry above are retracted — `analysis` **is** persisted (`weftdb/src/types/database/inputs.rs:993` serialises `batch.measurements`; `outputs.rs:1721` reads it back into `Vec<BatchedMeasurement>`) and the producer **does** run on a live path (`weft-orchestration/src/pipeline.rs:747,849` call `build_processed_batch_queue`, `weft-orchestration/src/lib.rs:773`, which holds the `batch.process()` call at `lib.rs:795`). Surviving defects: `BatchCollection::process_batches()` dead and skipping `relative_analysis`, `let _ = batch.process();` swallowing transform errors, no `trend` producer, no `weft-server` surface. #862 re-titled to the verified defect; #892 filed for the absent production caller of the whole crate, and #893 for the raw-maxima fallback in `build_patterns_queue` (#862, #892, #893)
+  - 2026-11-28: #893 fixed — the pattern fallback (`build_patterns_queue`) now calls `relative_from_vectors`, the same span-and-divide function used by `Batch::relative_analysis`. Pre-fix pattern rows need a re-extraction run; no automatic backfill. Details in `CHANGELOG.md` and `DECISIONS.md` entries under 2026-11-28. (#893, PR #908)
 - **B-object** *(Phase 4 · absent)*
 - **B-windows** *(Phase 9 · absent/partial)*
 - **B-dedup** *(Phase 7 · partial)*
@@ -988,6 +993,19 @@ reference drive (L120, `*(owner)*`) and a claims entry that satisfies §3 of `do
 malformed heading at L844 of this file, a wrapped heading from the SEAL-HASH1 slice that had folded onto
 one line.
 
+## 2026-11-28 — ROB-6 decimal-domain bound is unreachable from ILP text (B-ILP-3)
+
+`MAX_PLAIN_DIGITS = 1_024` (`weft-physical-type/src/lib.rs:327`) guards the decimal domain
+on every ingest path, but an ILP float enters as an `f64`, and `1e1024` overflows to `inf`
+before the domain check runs — the non-finite guard (`is_non_finite_decimal_text`,
+`weft-physical-type/src/lib.rs:388`) refuses it first. The largest finite f64 expands to
+≈309 plain digits, well inside the bound. **The 1024-digit bound is reachable only from the
+JSON/decimal ingest path** (`weftdb/src/types/ingest.rs:179`), not from ILP text.
+
+This is not a bug — the f64 ceiling is `DBL_MAX`, and the decimal domain was set to 1024
+digits to accommodate JSON/big-decimal ingest. But the fixture `out-of-domain.ilp`
+previously asserted a `DecimalOutOfRange` that cannot occur, and the suite now documents
+the ceiling instead.
 ## 2026-11-28 — Host-install CI: the 45-minute ceiling is not what bites (CI-GATES)
 
 A previous session carried the working assumption that the `host-install` job "keeps hitting its
@@ -1056,6 +1074,34 @@ own PR, because the breakage was that PR's doing.
 
 **No roadmap box moved.** `ROADMAP.md:88` (**CI**) stays ticked: every job the change affected ran and
 reported, and a red job on a PR branch is the gate working, not a broken gate.
+
+## 2026-11-28 — #892: where the analytics pipeline runs is an owner decision, and the answer changes the roadmap line
+
+`ROADMAP.md` recorded **B-analysis** as one box. It is now two: **B-analysis (model)** (crate-internal
+correctness, schedulable) and **B-analysis (invocation)** (owner-gated, #892). The split is a wording change
+only — **no box moved**, because neither half is true end-to-end today.
+
+Evidence, all `git grep`-checked on `31ab278` (the line the old note carried, `ROADMAP.md:317`, has drifted
+to `:332`; the split keeps one line where the old single line was):
+
+- `weft-orchestration` has no `bin` target: `git ls-files 'weft-orchestration/src/bin/*'
+  'weft-orchestration/src/main.rs'` is empty. So #892's third option, "a scheduler in the
+  `weft-orchestration` binary", does not describe anything that exists.
+- Only one manifest outside the root depends on it: `weft-bench/Cargo.toml:34-36` ("analytics-pipeline
+  workload (#145) runs weft-orchestration's `Pipeline` over a legacy `Database`"). `weft-server/Cargo.toml`
+  names it in a comment only (lines 22-27), and `git grep weft_orchestration -- weft-server/src
+  weft-server/tests` returns nothing. There is no accidental wiring to unwind.
+- The two halves of the sentence people read as "not wired" are different mismatches. Entry points exist and
+  are callable — `Pipeline::prepare_data` (`weft-orchestration/src/pipeline.rs:744` →
+  `build_processed_batch_queue`, `weft-orchestration/src/lib.rs:797`), `build_patterns_queue`
+  (`weft-orchestration/src/lib.rs`) — but they drive `weftdb::Database`
+  (`weftdb/src/types/database/mod.rs:288`), while the server's own maintenance surface drives
+  `weftdb::SegmentStore` (`weft-server/src/maintain.rs:136`). Nothing in the repo bridges those two models,
+  and inventing the bridge is a product feature, not an additive API change.
+- The capability is therefore recorded as **present as a library, absent as a product path**, which is what
+  the new invocation line says. The false-premise audit trail on this chain (four retractions: "never
+  persisted", the `BatchCollection` naming, the host-install ceiling, the 1024-digit bound reachable from
+  ILP) is the reason every clause here carries a file:line.
 
 ## 2026-11-28 — Pipeline state-snapshot audit trail (B-snapshot)
 

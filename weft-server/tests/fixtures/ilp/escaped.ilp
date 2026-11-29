@@ -1,0 +1,12 @@
+# Escaped characters in measurement and field names.
+#
+# The tag `tag\=key=tag\,val` unescapes to key = "tag=key", value = "tag,val".
+# The `=` character is invalid in a tag key (the tag grammar allows only
+# ASCII letters, digits, `_`, `.`, `-`), so the fixture is REFUSED with
+# `invalid_tag` — the round-trip test asserts the refusal message.
+#
+# This exercises the ILP unescape → tag‑grammar path even though the tag
+# does not survive: a test that a well-formed escaped tag round-trips would
+# need a different payload (e.g. `tag\ spaces` with key `tag spaces` and a
+# key grammar that allows spaces — which the current tag grammar does not).
+my\ measurement,tag\=key=tag\,val field\ name=1 100

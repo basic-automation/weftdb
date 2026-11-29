@@ -8,6 +8,30 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Pattern fallback now uses the same span-and-divide maths as the batch producer,
+  not raw maxima and no division (#893).** `relative_from_vectors`
+  (`weftdb/src/types/relative.rs`) is the single source of truth for computing
+  [`Relative`] from [`MeasurementVector`] slices, used by **both**
+  `Batch::relative_analysis` and the pattern fallback in
+  `build_patterns_queue`. The fallback no longer silently defaults to `0`
+  denominators. Aspects with pre-fix pattern rows need a re-extraction run;
+  there is no automatic backfill (see DECISIONS.md).
+
+### Test suites
+
+- B-ILP-3: an ILP round-trip suite (`weft-server/tests/ilp_roundtrip.rs`) — posts
+  fixtures through `POST /api/v1/storage/{aspect}/ilp`, reads rows back through
+  the points endpoint, and asserts numeric, precision, string/bool, escaped-name,
+  and refusal cases.
+  - Fixture corpus moved from workspace-root `tests/fixtures/` to
+    `weft-server/tests/fixtures/ilp/`.
+  - `out-of-domain.ilp` corrected: the 1024-digit decimal-domain bound is
+    **unreachable from ILP text** (an f64 overflows to `inf` before the domain
+    check runs); the fixture now documents this finding and asserts acceptance of
+    a large finite float.
+
 ## [0.4.0] - 2026-11-28
 
 ### Documentation
@@ -53,6 +77,10 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
   every run; a durable per-aspect batching marker records the first full build.
 - **Unread-queue prune** keeps going past a chunk that loses a write conflict, retries it, and
   reports every failed aspect.
+- **Pooled connections keep their temp database in memory** (`PRAGMA temp_store=MEMORY`). With
+  Turso's file temp store, each new connection left an entry in Turso's process-wide database
+  registry that was never removed and kept the dead database allocated: the largest growing
+  allocation in a 144-virtual-hour soak.
 - **Page caches** are 2 MiB per Turso connection, 8 MiB for the root `metadata.db`.
 - **Read cache** is bounded by bytes with LRU eviction and eager expiry; a replaced dictionary's old
   list can no longer be cached after the replace.
