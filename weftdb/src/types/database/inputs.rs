@@ -1,5 +1,4 @@
-use std::future::Future;
-use std::str::FromStr;
+use std::{future::Future, str::FromStr};
 
 use anyhow::Result;
 
@@ -3595,7 +3594,7 @@ impl Database {
 				let done = async {
 					conn.as_ref().execute("DELETE FROM extracted_batches WHERE extracted_at < ?", turso::params![expired_before]).await?;
 					for (batch_id, h) in &hash_map {
-						conn.as_ref().execute("INSERT INTO extracted_batches (batch_hash, extracted_at) VALUES (?, ?)", turso::params![h.clone(), extracted_at]).await.map_err(|e| Error::DatabaseError(format!("Failed to record tombstone for batch {batch_id}: {e}")))?; 
+						conn.as_ref().execute("INSERT INTO extracted_batches (batch_hash, extracted_at) VALUES (?, ?)", turso::params![h.clone(), extracted_at]).await.map_err(|e| Error::DatabaseError(format!("Failed to record tombstone for batch {batch_id}: {e}")))?;
 					}
 					Ok::<_, anyhow::Error>(())
 				}

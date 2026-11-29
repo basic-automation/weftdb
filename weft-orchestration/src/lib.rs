@@ -923,23 +923,24 @@ pub async fn build_processed_batch_queue_with_report(database: &Database, aspect
 
 		// Process batches in parallel and collect results (rayon's collect is safe)
 		let cpu_start = Instant::now();
-		let results: Vec<(Batch, Result<(), BatchFailure>)> = chunk.par_iter_mut().map(|batch| {
-			let reason = batch.diagnose_precondition();
-			let batch_id = *batch.batch_id();
-			let clone = batch.clone();
-			match batch.process() {
-				Ok(()) => (clone, Ok(())),
-				Err(e) => {
-					let error = format!("{e:#}");
-					let reason = reason.or_else(|| batch.diagnose_precondition().map_or_else(
-						|| Some(BatchFailureReason::Other(error.clone())), Some
-					));
-					let reason = reason.unwrap_or_else(|| BatchFailureReason::Other("unknown".into()));
-					let failure = BatchFailure { batch_id, error, reason };
-					(clone, Err(failure))
+		let results: Vec<(Batch, Result<(), BatchFailure>)> = chunk
+			.par_iter_mut()
+			.map(|batch| {
+				let reason = batch.diagnose_precondition();
+				let batch_id = *batch.batch_id();
+				let clone = batch.clone();
+				match batch.process() {
+					Ok(()) => (clone, Ok(())),
+					Err(e) => {
+						let error = format!("{e:#}");
+						let reason = reason.or_else(|| batch.diagnose_precondition().map_or_else(|| Some(BatchFailureReason::Other(error.clone())), Some));
+						let reason = reason.unwrap_or_else(|| BatchFailureReason::Other("unknown".into()));
+						let failure = BatchFailure { batch_id, error, reason };
+						(clone, Err(failure))
+					}
 				}
-			}
-		}).collect();
+			})
+			.collect();
 		let cpu_elapsed = cpu_start.elapsed();
 		total_cpu_time += cpu_elapsed;
 
