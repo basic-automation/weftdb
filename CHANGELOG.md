@@ -27,7 +27,6 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
   atomic (#917, H1).
   - New tests: `weftdb/tests/pipeline_delete_audit_tests.rs` (three cases).
 
-
 ### Changed
 
 - **Rows-mode imports no longer re-probe the same legacy database file on repeated
