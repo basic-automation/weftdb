@@ -26,6 +26,14 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
   between the two leaves an empty audit table and no deletes — the audit is best-effort, not
   atomic (#917, H1).
   - New tests: `weftdb/tests/pipeline_delete_audit_tests.rs` (three cases).
+- **Periodic idle handle sweep in the maintenance tick (`WEFT_IDLE_HANDLE_SWEEP_SECS`, default
+  300 s; `0` disables).** `close_idle_databases` now runs on its own schedule instead of only as a
+  side effect of a cache lookup, so a process whose ticks do no lookups no longer holds every idle
+  handle open forever. The `weftdb` sweep's own env name, 300 s default and 30 s rate limit are
+  unchanged, and the two windows stay separate on purpose (#872).
+  - New test: `idle_handle_is_closed_after_the_window_and_reopened_on_next_use`
+    (`weft-server/src/reconcile_daemon.rs`) — a handle is closed after the window and re-opened on
+    next use.
 
 ### Changed
 

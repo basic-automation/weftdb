@@ -86,6 +86,14 @@ const RECONCILE_SPLIT_MIN_BYTES_ENV: &str = "WEFT_RECONCILE_SPLIT_MIN_BYTES";
 /// no squash runs.
 const RECONCILE_MAX_SPLITS_ENV: &str = "WEFT_RECONCILE_MAX_SPLITS";
 
+/// Environment variable naming the **idle handle sweep interval** in seconds.
+/// Each periodic maintenance tick calls `close_idle_databases(after)` with this
+/// window, dropping the process-wide Turso handle — and its ~3 MB buffer arena —
+/// for every legacy-aspect database file that has been unused at least this long.
+/// `0` or unset disables the sweep (the existing `WEFT_DB_IDLE_CLOSE_SECS`-driven
+/// on-demand auto-sweep in weftdb still runs).
+const IDLE_HANDLE_SWEEP_ENV: &str = "WEFT_IDLE_HANDLE_SWEEP_SECS";
+
 /// Environment variable naming the **target segment size in rows** for the scheduler's
 /// size-aware compaction pass (roadmap Phase 4.6). Each tick coalesces every aspect's
 /// segments toward ~this many rows per segment (leaving already-large segments
@@ -93,6 +101,13 @@ const RECONCILE_MAX_SPLITS_ENV: &str = "WEFT_RECONCILE_MAX_SPLITS";
 /// to one (`WEFT_RECONCILE_MAX_SPLITS`). When unset, the pass runs at
 /// [`DEFAULT_COMPACT_TARGET_ROWS`] (ROB-19: compaction is on by default).
 const COMPACT_TARGET_ROWS_ENV: &str = "WEFT_COMPACT_TARGET_ROWS";
+
+/// Default idle handle sweep window (300 s, matching `WEFT_DB_IDLE_CLOSE_SECS`
+/// default). The periodic maintenance tick calls `close_idle_databases` with this
+/// window every interval, closing cached handles that have been idle at least this
+/// long. `0` disables the sweep and the existing on-demand auto-sweep in weftdb
+/// still runs.
+pub const DEFAULT_IDLE_HANDLE_SWEEP_SECS: u64 = 300;
 
 /// Environment variable enabling the background **control-plane backup** daemon
 /// (roadmap Phase 7.4): its snapshot interval in seconds. Unset or `0` disables it.
@@ -137,7 +152,8 @@ fn resolve_maintenance_config(get: impl Fn(&str) -> Option<String>) -> anyhow::R
 	let split_min_bytes = numeric(RECONCILE_SPLIT_MIN_BYTES_ENV)?;
 	let squash_max_segments = numeric(RECONCILE_MAX_SPLITS_ENV)?.map(|raw| usize::try_from(raw).unwrap_or(usize::MAX));
 	let compact_target_rows = Some(numeric(COMPACT_TARGET_ROWS_ENV)?.map_or(DEFAULT_COMPACT_TARGET_ROWS, |raw| usize::try_from(raw).unwrap_or(usize::MAX)));
-	Ok(Some(ReconcileDaemonConfig { interval: Duration::from_secs(interval_secs), threshold, hot_cold, overlaps, split_min_bytes, squash_max_segments, compact_target_rows }))
+	let idle_handle_sweep_secs = numeric(IDLE_HANDLE_SWEEP_ENV)?.unwrap_or(DEFAULT_IDLE_HANDLE_SWEEP_SECS);
+	Ok(Some(ReconcileDaemonConfig { interval: Duration::from_secs(interval_secs), threshold, hot_cold, overlaps, split_min_bytes, squash_max_segments, compact_target_rows, idle_handle_sweep_secs: Duration::from_secs(idle_handle_sweep_secs) }))
 }
 
 /// Start the background maintenance scheduler (the reconcile daemon, roadmap
@@ -167,6 +183,7 @@ pub fn spawn_reconcile_if_configured(state: &AppState, daemons: &Daemons) -> any
 	let split_min_bytes = config.split_min_bytes;
 	let squash_max_segments = config.squash_max_segments;
 	let compact_target_rows = config.compact_target_rows;
+	let idle_handle_sweep_secs = config.idle_handle_sweep_secs;
 	// Registered with the Daemons registry (ROB-3): the factory re-spawns
 	// the daemon after a panic, under the registry's supervision.
 	let metrics = state.metrics().clone();
@@ -183,7 +200,8 @@ pub fn spawn_reconcile_if_configured(state: &AppState, daemons: &Daemons) -> any
 	};
 	let squash_note = squash_max_segments.map_or_else(String::new, |max| format!(" + squash (max {max} segment(s))"));
 	let compact_note = compact_target_rows.map_or_else(String::new, |target| format!(" + compact (target {target} row(s)/segment)"));
-	println!("maintenance scheduler: enabled ({mode} mode{overlap_note}{squash_note}{compact_note}, every {interval_secs}s, threshold {threshold} out-of-order segment(s))");
+	let idle_sweep_note = if idle_handle_sweep_secs <= Duration::ZERO { String::new() } else { format!(" + idle-sweep ({}s)", idle_handle_sweep_secs.as_secs()) };
+	println!("maintenance scheduler: enabled ({mode} mode{overlap_note}{squash_note}{compact_note}{idle_sweep_note}, every {interval_secs}s, threshold {threshold} out-of-order segment(s))");
 	Ok(())
 }
 
