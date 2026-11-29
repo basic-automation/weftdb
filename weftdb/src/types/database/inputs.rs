@@ -1,4 +1,4 @@
-use std::{future::Future, str::FromStr};
+use std::{future::Future, str::FromStr, time::SystemTime};
 
 use anyhow::Result;
 
@@ -201,7 +201,7 @@ impl Inputs for Database {
 			// Process in chunks to avoid SQLite variable limits
 			let chunk_size = 500;
 			let aspect_id_str = aspect_id.as_uuid().to_string();
-			let queued_at = chrono::Utc::now().timestamp_millis();
+			let queued_at = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX);
 
 			for chunk in data_timestamps.chunks(chunk_size) {
 				let placeholder = "(?, ?, ?)";
@@ -911,7 +911,7 @@ impl Inputs for Database {
 				}
 			};
 
-			let res = conn.as_ref().execute(insert_sql, turso::params![b.id().to_string(), b.metadata.aspect.as_uuid().to_string(), self.id().as_uuid().to_string(), batch_metadata_size, format!("{}", b.metadata.resolution), "{}", batch_measurements_len, "stub_hash", "unprocessed", chrono::Utc::now().timestamp_millis()]).await;
+			let res = conn.as_ref().execute(insert_sql, turso::params![b.id().to_string(), b.metadata.aspect.as_uuid().to_string(), self.id().as_uuid().to_string(), batch_metadata_size, format!("{}", b.metadata.resolution), "{}", batch_measurements_len, "stub_hash", "unprocessed", i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)]).await;
 			if let Err(e) = res {
 				return Err(anyhow::anyhow!("Failed to insert batch chunk: {e}"));
 			}
@@ -1016,7 +1016,7 @@ impl Inputs for Database {
 				}
 			};
 
-			let res = conn.as_ref().execute(insert_sql, turso::params![batch_id.clone(), aspect_id.as_uuid().to_string(), self.id().as_uuid().to_string(), batch_metadata_size, format!("{}", batch.metadata.resolution), measurements_json.clone(), batch_hash.clone(), "processed", chrono::Utc::now().timestamp_millis()]).await;
+			let res = conn.as_ref().execute(insert_sql, turso::params![batch_id.clone(), aspect_id.as_uuid().to_string(), self.id().as_uuid().to_string(), batch_metadata_size, format!("{}", batch.metadata.resolution), measurements_json.clone(), batch_hash.clone(), "processed", i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)]).await;
 			if let Err(e) = res {
 				tracing::warn!("Failed to insert processed batch {batch_id}: {e}");
 				Self::rollback_after_error(&conn).await;
@@ -1115,7 +1115,7 @@ impl Inputs for Database {
 			let db_path = self.get_processed_batches_db_path(aspect_id).await?;
 			let conn = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
 			drop(db);
-			let extracted_at = chrono::Utc::now().timestamp_millis();
+			let extracted_at = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX);
 			let expired_before = extracted_at.saturating_sub(extracted_batch_retention_millis());
 
 			let removed = async {
@@ -1215,7 +1215,7 @@ impl Inputs for Database {
 			// Each batch has 9 columns, so max ~3600 batches per INSERT
 			// Using 100 for safety and to keep individual statements fast
 			let sub_chunk_size = 100;
-			let now = chrono::Utc::now().timestamp_millis();
+			let now = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX);
 			let db_id_str = self.id().as_uuid().to_string();
 			let aspect_id_str = aspect_id.as_uuid().to_string();
 
@@ -1447,7 +1447,7 @@ impl Inputs for Database {
 			let conn = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
 			drop(db);
 
-			let res = conn.as_ref().execute("INSERT INTO events (id, database_id, name, manifestations, created_at) VALUES (?, ?, ?, ?, ?)", turso::params![event_id.clone(), self.id().as_uuid().to_string(), event_name.clone(), manifestations_json.clone(), chrono::Utc::now().timestamp_millis()]).await;
+			let res = conn.as_ref().execute("INSERT INTO events (id, database_id, name, manifestations, created_at) VALUES (?, ?, ?, ?, ?)", turso::params![event_id.clone(), self.id().as_uuid().to_string(), event_name.clone(), manifestations_json.clone(), i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)]).await;
 			match res {
 				Ok(_) => tracing::debug!("Stored event {} in database {}", event_id, self.id()),
 				Err(e) => {
@@ -1674,7 +1674,7 @@ impl Inputs for Database {
 			// Insert into correlations table with average_distance
 			let (avg_dist_value, avg_dist_units) = correlation.average_distance().map_or((None, None), |dist| (Some(dist.value().to_string()), Some(dist.units().to_string())));
 			let insert_sql = r"INSERT INTO correlations (id, dictionary_id, subject_id, aspect_id, pattern_id, event_id, average_distance_value, average_distance_units, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-			let res = conn.as_ref().execute(insert_sql, turso::params![correlation.id().to_string(), correlation.dictionary_id().to_string(), correlation.subject_id().to_string(), correlation.aspect_id().to_string(), correlation.pattern_id().to_string(), correlation.event_id().to_string(), avg_dist_value, avg_dist_units, chrono::Utc::now().timestamp_millis(), chrono::Utc::now().timestamp_millis()]).await;
+			let res = conn.as_ref().execute(insert_sql, turso::params![correlation.id().to_string(), correlation.dictionary_id().to_string(), correlation.subject_id().to_string(), correlation.aspect_id().to_string(), correlation.pattern_id().to_string(), correlation.event_id().to_string(), avg_dist_value, avg_dist_units, i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX), i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)]).await;
 			match res {
 				Ok(_) => (),
 				Err(e) => {
@@ -1728,7 +1728,7 @@ impl Inputs for Database {
 			// Update correlations table with all fields including average_distance
 			let (avg_dist_value, avg_dist_units) = correlation.average_distance().map_or((None, None), |dist| (Some(dist.value().to_string()), Some(dist.units().to_string())));
 			let update_sql = r"UPDATE correlations SET dictionary_id = ?, subject_id = ?, aspect_id = ?, pattern_id = ?, event_id = ?, average_distance_value = ?, average_distance_units = ?, updated_at = ? WHERE id = ?";
-			let res = conn.as_ref().execute(update_sql, turso::params![correlation.dictionary_id().to_string(), correlation.subject_id().to_string(), correlation.aspect_id().to_string(), correlation.pattern_id().to_string(), correlation.event_id().to_string(), avg_dist_value, avg_dist_units, chrono::Utc::now().timestamp_millis(), correlation.id().to_string()]).await;
+			let res = conn.as_ref().execute(update_sql, turso::params![correlation.dictionary_id().to_string(), correlation.subject_id().to_string(), correlation.aspect_id().to_string(), correlation.pattern_id().to_string(), correlation.event_id().to_string(), avg_dist_value, avg_dist_units, i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX), correlation.id().to_string()]).await;
 			match res {
 				Ok(_) => (),
 				Err(e) => {
@@ -1813,7 +1813,7 @@ impl Inputs for Database {
 			let conn = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
 			drop(db);
 
-			let now = chrono::Utc::now().timestamp_millis();
+			let now = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX);
 			let update_sql = r"UPDATE correlations SET dictionary_id = ?, subject_id = ?, aspect_id = ?, pattern_id = ?, event_id = ?, average_distance_value = ?, average_distance_units = ?, updated_at = ? WHERE id = ?";
 			for correlation in &unique {
 				let (avg_dist_value, avg_dist_units) = correlation.average_distance().map_or((None, None), |dist| (Some(dist.value().to_string()), Some(dist.units().to_string())));
@@ -2115,7 +2115,7 @@ impl Inputs for Database {
 			let _manifestations_json = serde_json::to_string(event.manifestations()).map_err(|e| anyhow::anyhow!(format!("Failed to serialize event manifestations: {e}")))?;
 			let event_id = event.id().to_string();
 			let description = event.description().clone().unwrap_or_default();
-			let res = conn.as_ref().execute("INSERT INTO events (id, name, description, created_at) VALUES (?, ?, ?, ?)", turso::params![event_id.clone(), event.name().to_string(), description, chrono::Utc::now().timestamp_millis()]).await;
+			let res = conn.as_ref().execute("INSERT INTO events (id, name, description, created_at) VALUES (?, ?, ?, ?)", turso::params![event_id.clone(), event.name().to_string(), description, i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)]).await;
 			match res {
 				Ok(_) => tracing::debug!("Inserted processed event {} in database {}", event_id, self.id()),
 				Err(e) => {
@@ -2364,7 +2364,7 @@ impl Database {
 	async fn upsert_event_rows(conn: &Connection, event: &Event) -> Result<u64> {
 		let event_id = event.id().to_string();
 		let description = event.description().clone().unwrap_or_default();
-		let mut added = conn.as_ref().execute("INSERT INTO events (id, name, description, created_at) SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM events WHERE id = ?)", turso::params![event_id.clone(), event.name().to_string(), description, chrono::Utc::now().timestamp_millis(), event_id.clone()]).await.map_err(|e| queue_write_error("Failed to insert unprocessed event", &e))?;
+		let mut added = conn.as_ref().execute("INSERT INTO events (id, name, description, created_at) SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM events WHERE id = ?)", turso::params![event_id.clone(), event.name().to_string(), description, i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX), event_id.clone()]).await.map_err(|e| queue_write_error("Failed to insert unprocessed event", &e))?;
 
 		// Each stored manifestation of the event: its id and span. A detected span that is the
 		// same occurrence as a stored one (see [`crate::spans_coincide`]) widens it in place
@@ -2884,7 +2884,7 @@ impl Database {
 			}
 		};
 
-		let res = conn.as_ref().execute(insert_sql, turso::params![batch_id.clone(), aspect_id.as_uuid().to_string(), self.id().as_uuid().to_string(), batch_metadata_size, format!("{}", batch.metadata.resolution), measurements_json, batch_hash, "unprocessed", chrono::Utc::now().timestamp_millis()]).await;
+		let res = conn.as_ref().execute(insert_sql, turso::params![batch_id.clone(), aspect_id.as_uuid().to_string(), self.id().as_uuid().to_string(), batch_metadata_size, format!("{}", batch.metadata.resolution), measurements_json, batch_hash, "unprocessed", i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)]).await;
 		if let Err(e) = res {
 			tracing::warn!("Failed to insert unprocessed batch {batch_id}: {e}");
 			Self::rollback_after_error(conn).await;
@@ -2931,10 +2931,10 @@ impl Database {
 				let conn = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
 				drop(db);
 
-				let now = chrono::Utc::now();
+				let now_ms = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX);
 
 				// Insert the dirty region
-				conn.as_ref().execute("INSERT INTO dirty_regions (region_start, region_end, marked_at, reason) VALUES (?, ?, ?, ?)", turso::params![start_millis, end_millis, now.timestamp_millis(), "New measurement inserted into compressed range".to_string(),]).await?;
+				conn.as_ref().execute("INSERT INTO dirty_regions (region_start, region_end, marked_at, reason) VALUES (?, ?, ?, ?)", turso::params![start_millis, end_millis, now_ms, "New measurement inserted into compressed range".to_string(),]).await?;
 
 				// Update dirty_regions_count in compression_state
 				conn.as_ref().execute("UPDATE compression_state SET dirty_regions_count = (SELECT COUNT(*) FROM dirty_regions) WHERE id = 1", turso::params![]).await?;
@@ -2988,11 +2988,11 @@ impl Database {
 			if !compressed_ranges.is_empty() {
 				let conn = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
 				drop(db);
-				let now = chrono::Utc::now();
+				let now_ms = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX);
 
 				for (start_millis, end_millis) in &compressed_ranges {
 					// Insert the dirty region
-					conn.as_ref().execute("INSERT INTO dirty_regions (region_start, region_end, marked_at, reason) VALUES (?, ?, ?, ?)", turso::params![*start_millis, *end_millis, now.timestamp_millis(), "Batch insert overlapped with compressed range".to_string(),]).await?;
+					conn.as_ref().execute("INSERT INTO dirty_regions (region_start, region_end, marked_at, reason) VALUES (?, ?, ?, ?)", turso::params![*start_millis, *end_millis, now_ms, "Batch insert overlapped with compressed range".to_string(),]).await?;
 				}
 
 				// Update dirty_regions_count in compression_state
@@ -3106,7 +3106,7 @@ impl Database {
 		conn.as_ref().execute("DELETE FROM dictionary_metadata WHERE name = ?", turso::params![name]).await?;
 
 		let id = id.as_uuid().to_string();
-		conn.as_ref().execute("INSERT INTO dictionary_metadata (id, name, description, created_at) VALUES (?, ?, ?, ?)", turso::params![id.as_str(), name, description, chrono::Utc::now().timestamp_millis()]).await?;
+		conn.as_ref().execute("INSERT INTO dictionary_metadata (id, name, description, created_at) VALUES (?, ?, ?, ?)", turso::params![id.as_str(), name, description, i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)]).await?;
 
 		let steps_count = constraints.steps().as_ref().map(|s| s.count().to_string());
 		let steps_interpolation = constraints.steps().as_ref().map(|s| s.interpolation().to_string());
@@ -3343,7 +3343,7 @@ impl Database {
 		let aspects: Vec<AspectId> = {
 			let conn = Self::begin_concurrent(self.metadata(), self.metadata_path(), Some(self.cache.clone())).await?;
 			// Only queues a day old: a consumer that has read a younger one may be about to batch it.
-			let stale_before = chrono::Utc::now().timestamp_millis() - 86_400_000;
+			let stale_before = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX) - 86_400_000;
 			let mut rows = conn.as_ref().query("SELECT aspect_id FROM unbatched_measurements GROUP BY aspect_id HAVING MIN(queued_at) < ?", turso::params![stale_before]).await?;
 			let mut ids = Vec::new();
 			while let Some(row) = rows.next().await? {
@@ -3470,7 +3470,7 @@ impl Database {
 		// Only entries queued before this started: one queued while it runs is a capture
 		// that landed after the prune, as if it had come just after, and chasing those
 		// would never end under a steady ingest.
-		let cut = chrono::Utc::now().timestamp_millis();
+		let cut = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX);
 		let sql = format!("DELETE FROM unbatched_measurements WHERE rowid IN (SELECT rowid FROM unbatched_measurements WHERE aspect_id = ? AND queued_at <= {cut} LIMIT {UNREAD_PRUNE_CHUNK})");
 		let aspect = aspect_id.as_uuid().to_string();
 		let mut removed = 0;
@@ -3588,7 +3588,7 @@ impl Database {
 				let conn = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
 				drop(db);
 
-				let extracted_at = chrono::Utc::now().timestamp_millis();
+				let extracted_at = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX);
 				let expired_before = extracted_at.saturating_sub(extracted_batch_retention_millis());
 
 				let done = async {
