@@ -1,0 +1,5 @@
+# ILP precision fixtures: the same absolute instant expressed in each precision.
+# Seconds precision: ts=100 → 100 seconds after epoch
+weather temp=1.5 100
+weather temp=2.5 200
+weather temp=3.5 300
