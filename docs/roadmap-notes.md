@@ -1062,22 +1062,53 @@ reported, and a red job on a PR branch is the gate working, not a broken gate.
 Audited the pipeline state persistence end-to-end in
 `docs/research/pipeline-state-snapshot-audit.md`. Key findings:
 
-- **State is saved only at run end.** `Pipeline::save()` at `pipeline.rs:652` writes config, state,
-  and detector metadata, called once per `run()` at line 734. No mid-stage write exists, so any
-  crash mid-run loses all stage progress.
+- **State is written at run end and at creation.** `Pipeline::save()` (`weft-orchestration/src/pipeline.rs:652`)
+  writes config, state, and one row per registered detector. It has four call sites — the create path
+  reached from `load_or_create` (`:623`), `run()` (`:724`, after `state.record_run()` at `:721`),
+  `run_with_compression()` (`:818`, after `record_run()` at `:817`), and the builder's initial persist
+  (`:1427`) — and none of them falls between stages, so a crash mid-run still loses all stage progress.
+  The extra nuance: a `pipeline_state` row can exist with `run_count = 0`, so "state was written" is not
+  "a run happened".
 - **No pipeline-level backup or restore.** The `Database` layer has zero `fn backup`/`fn snapshot`/
   `fn restore`/`fn vacuum` in `inputs.rs`, `outputs.rs`, or `mod.rs`. The only backup mechanism
-  (`backup.rs`'s `VACUUM INTO`) covers whole aspect databases — pipeline state is backed up only
-  incidentally.
-- **No change-log entries for pipeline state.** The `segment_changes` table records data changes;
-  pipeline config/state changes are never logged there.
-- **No shipped binary reaches the crate** (#892 confirmed). Only `weft-bench` depends on
-  `weft-orchestration`; the server has it commented out in `Cargo.toml:25`. The crate has no bin
-  target.
-- **Zero spans in orchestration.** The crate has no `#[instrument]`, `span!`, or `info_span` —
-  only `tracing::info!`/`debug!` level messages.
+  (`weftdb/src/types/backup.rs`'s `VACUUM INTO`, `verify_snapshot:264` / `snapshot_and_verify:317` /
+  `snapshot_with_verify:334`) covers whole aspect databases — pipeline state is backed up only
+  incidentally. SegmentStore's own backup methods
+  (`weftdb/src/types/segment_store/maint.rs`: `backup_control_plane:601`, `..._with_verify:620`,
+  `..._via:653`, `backup_store:708`, `backup_store_via:721`) cover segment data, and the orchestrator
+  has no path to any of them.
+- **No change-log entries for pipeline state.** The `segment_changes` table
+  (`weftdb/src/types/migrations.rs:370`, written at `weftdb/src/types/index_txn.rs:668`, pruned by
+  `delete_changes:678`, existence-probed at `:681`) records data changes; pipeline config/state changes
+  are never logged there. The change log's only consumer is batch building —
+  `build_incremental_from_change_log` at
+  `weft-orchestration/src/batch_utils/load_unprocessed_batch_queue.rs:261`, dispatched at `:88` — which
+  never touches pipeline state.
+- **No shipped binary reaches the crate** (#892 confirmed). Only `weft-bench` depends on it
+  (`weft-bench/Cargo.toml:36`); `weft-server` has no dependency at all — its `Cargo.toml:25` is prose
+  inside the `fault-injection` feature comment, **not** a commented-out dependency line, so there is no
+  knob to re-enable. The crate has no bin target (`git ls-files 'weft-orchestration/src/bin/*'
+  'weft-orchestration/src/main.rs'` → no output). The 2026-11-28 #892 decision in `DECISIONS.md` keeps
+  it that way until an owner picks a storage model.
+- **Zero spans in orchestration.** The crate has no `#[instrument]`, `span!`, `info_span`, or
+  `debug_span` — only `tracing::info!`/`debug!`/`warn!` events. `weftdb` does instrument, including right
+  above the pipeline table wiring (`#[instrument]` at `weftdb/src/types/aspect.rs:980`), so this is a
+  crate-scoped gap rather than a repo-wide one — which is why #414's per-stage spans and this box are
+  different work.
 - **`build_patterns_fallback` does not exist** (zero grep hits in `weft-orchestration/`).
 
 **B-snapshot box stays open** (ROADMAP.md:333). The audit document identifies gaps; implementing a
 persisted audit trail would require addressing the no-mid-stage-state, no-backup, and no-audit-log
 findings above.
+
+**Review corrections (2026-11-28).** The first draft of the audit cited four wrong paths — the backup
+module is `weftdb/src/types/backup.rs`, not `weftdb/src/backup.rs`; the change-log writer is
+`weftdb/src/types/index_txn.rs`, not `weftdb/src/database/index_txn.rs`; SegmentStore's backup methods
+are in `weftdb/src/types/segment_store/maint.rs`, not `weftdb/src/segment/maint.rs`; and
+`build_incremental_from_change_log` is in the orchestration crate, not `weftdb`. It also implied
+`save()` runs only in `run()`, and treated `PipelineState`/`PipelineConfig` field types as the column
+types (`last_run` is `Option<DateTime<Utc>>`, `run_count: u64`, `version: u32`; `spline_method: Spline`,
+`batch_size: usize`). All corrected, with the commands recorded in the document's own appendix. Nothing
+in the corrections changes the gap list — they are citation and precision fixes, and they are recorded
+here rather than quietly amended because this repo's audits have needed the same fixes twice before
+(`docs/research/per-point-analysis-wiring.md`).

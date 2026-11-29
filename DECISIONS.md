@@ -9738,3 +9738,29 @@ routine loop down together. The worker briefs therefore now carry `-j 2` and an 
 rule exists to keep wall-clock on cheap paid models; if the builds thrash, the rule's own goal
 (throughput) is lost, so honouring it literally here is self-defeating. Recorded so the next session
 does not read the single-worker state as drift.
+
+## 2026-11-28 — the B-snapshot audit: what was verified, and what the first draft got wrong (#371, #229)
+
+`docs/research/pipeline-state-snapshot-audit.md` (PR #914) is the audit for the Phase 28 **B-snapshot**
+box. I re-checked its load-bearing claims rather than trusting the report, because the two previous
+audits in this repo both carried citation defects. Confirmed: `PipelineState` at
+`weftdb/src/types/pipeline/state.rs:8` and `PipelineConfig` at `config.rs:9`; the four pipeline tables
+wired in two places in `weftdb/src/types/aspect.rs:981` and `:1576`; `Database::get_pipeline_db` at
+`weftdb/src/types/database/pipeline.rs:354`; `Pipeline::save()` at
+`weft-orchestration/src/pipeline.rs:652` writing config, state, and one detector row each; the
+`segment_changes` DDL verbatim at `weftdb/src/types/migrations.rs:370` with its writer at
+`weftdb/src/types/index_txn.rs:668`; zero backup/snapshot/restore/vacuum functions in
+`weftdb/src/types/database/`; zero span or `#[instrument]` sites anywhere in `weft-orchestration/src`;
+`build_patterns_fallback` does not exist (zero grep hits); `Pipeline::delete()` (`pipeline.rs:691`) →
+`Database::delete_pipeline` (`database/pipeline.rs:76`) clears the run history in one transaction.
+
+What the draft got wrong, and what the corrections change: four paths were invented
+(`weftdb/src/backup.rs`, `weftdb/src/database/index_txn.rs`, `weftdb/src/segment/maint.rs`, and
+`build_incremental_from_change_log` attributed to `weftdb`) with the line numbers right; `save()` was
+called "only at the end of `run()`", when it has four call sites (`pipeline.rs:623`, `:724`, `:818`,
+`:1427`) — so a `pipeline_state` row can exist with `run_count = 0`; `PipelineState`/`PipelineConfig`
+field types were given as the column types; and `weft-server/Cargo.toml:25` was quoted as a
+eval-ready commented-out dependency when it is prose inside the `fault-injection` feature comment. That
+last one matters: it means #892 was never a case of a dependency someone commented out, and it matches
+the owner-gated ruling recorded the same day. **No roadmap box moved**: `ROADMAP.md:329` and `:333`
+stay unticked — an audit of the code is not a persisted audit trail.

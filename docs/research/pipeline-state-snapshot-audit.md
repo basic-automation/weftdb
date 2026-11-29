@@ -15,15 +15,17 @@ state — and records what exists, what does not, and what would need to change 
 
 ```rust
 pub struct PipelineState {
-    pub last_run:  Option<i64>,
-    pub run_count: i64,
-    pub version:   i64,
+	pub last_run: Option<DateTime<Utc>>,
+	pub run_count: u64,
+	pub version: u32,
 }
 ```
 
-Three fields: `last_run` (epoch millis of the most recent run, `None` before first run), `run_count`
-(tick count), `version` (schema version, default 1). The struct derives `Serialize`/`Deserialize`
-via serde.
+Three fields, as declared at `weftdb/src/types/pipeline/state.rs:8-14`: `last_run` is a
+`chrono::DateTime<Utc>` of the last successful run and `None` before the first (the *column* is
+INTEGER — the conversion happens at the storage boundary, not in the type), `run_count: u64`, and
+`version: u32`, documented at `state.rs:13` as "Schema version for future migrations". The struct
+derives `Debug, Clone, PartialEq, Eq, Serialize, Deserialize` (`state.rs:7`).
 
 **This is an end-of-run summary only.** The struct carries no mid-stage state — no per-stage
 timestamps, no per-stage error counts, no checkpoint IDs, no "which batches were consumed by stage
@@ -39,12 +41,14 @@ X" cursors. If the pipeline crashes mid-stage, the next `load_or_create` returns
 
 ```rust
 pub struct PipelineConfig {
-    pub spline_method: String,
-    pub batch_size:    i64,
+	pub spline_method: Spline,
+	pub batch_size: usize,
 }
 ```
 
-Two fields, both read from the database on pipeline load and written by `save()`. The config is
+Two fields, as declared at `weftdb/src/types/pipeline/config.rs:9-13`: `spline_method: Spline` and
+`batch_size: usize` — again Rust types, not the TEXT/INTEGER column types. Both are read from the
+database on pipeline load and written by `save()`. The config is
 persisted but has no change log or audit trail — no version history, no `updated_at` tracking
 beyond the row's own `updated_at` column (set by INSERT/UPDATE, not by application code).
 
@@ -52,9 +56,9 @@ beyond the row's own `updated_at` column (set by INSERT/UPDATE, not by applicati
 
 ## Persistence tables
 
-Two identical schema definitions in `weftdb/src/types/aspect.rs` — one for the `Aspect::pipeline()`
-path (`wireframe_pipeline_tables`, line 980) and one for the direct-Database path
-(`wireframe_pipeline_tables_direct`, line 1581):
+Two near-identical schema definitions in `weftdb/src/types/aspect.rs` — one for the
+`Aspect::pipeline()` path (`wireframe_pipeline_tables`, `aspect.rs:981`, carrying `#[instrument]` at
+`:980`) and one for the direct-`Database` path (`wireframe_pipeline_tables_direct`, `aspect.rs:1576`):
 
 **`pipeline_config` table** (line 986 / 1597):
 - `id` (INTEGER PRIMARY KEY — singleton row `id=1`)
@@ -73,7 +77,7 @@ path (`wireframe_pipeline_tables`, line 980) and one for the direct-Database pat
 - `dictionary_name` (TEXT)
 - `added_at` (INTEGER)
 
-**`pipeline_detectors` table** (line 1030 / 1640):
+**`pipeline_detectors` table** (line 1030 / 1625):
 - `detector_id` (TEXT)
 - `detector_name` (TEXT)
 - `description` (TEXT, nullable)
@@ -97,8 +101,13 @@ save_pipeline_state   → writes last_run + run_count + version
 add_pipeline_detector → writes each detector's metadata (idempotent per-loop)
 ```
 
-`save()` is called **only** at the end of `Pipeline::run()` (line 734) and
-`Pipeline::run_with_compression()` (line 802). It is never called mid-stage.
+`save()` has **four** call sites, not two: the create path reached from `load_or_create`
+(`weft-orchestration/src/pipeline.rs:623`, after the dictionaries and detectors are registered),
+`Pipeline::run` (`:724`, right after `state.record_run()` at `:721`), `Pipeline::run_with_compression`
+(`:818`, after `record_run()` at `:817`), and the builder's initial persist (`:1427`). None of them
+falls between stages — that part holds — but the first and fourth mean a `pipeline_state` row can
+exist with `run_count = 0`: a pipeline that was created and never run. Any audit trail built on
+`run_count`/`last_run` must read "state was written", not "a run happened".
 
 ```
 Pipeline::run():
@@ -115,7 +124,7 @@ Pipeline::run():
 
 ## Read path
 
-`Pipeline::load_or_create()` (`weft-orchestration/src/pipeline.rs:439+`):
+`Pipeline::load_or_create()` (`weft-orchestration/src/pipeline.rs:529`):
 
 ```
 load_pipeline_config     → spline_method + batch_size
@@ -131,39 +140,48 @@ partial-run or mid-crash state is recoverable.
 
 ## PipelineInputs / PipelineOutputs traits
 
-`weft-orchestration/src/pipeline.rs`:
+`weft-orchestration` does **not** define these traits. They are weftdb's, declared in
+`weftdb/src/types/database/traits/pipeline.rs`: `PipelineInputs` at `:9` — `save_pipeline_config`
+(`:12`), `save_pipeline_state` (`:16`), `delete_pipeline` (`:20`), `add_pipeline_dictionary` (`:24`),
+`remove_pipeline_dictionary` (`:27`), `clear_pipeline_dictionaries` (`:30`), `add_pipeline_detector`
+(`:34`), `remove_pipeline_detector` (`:37`), `clear_pipeline_detectors` (`:40`) — and
+`PipelineOutputs` at `:45`: `load_pipeline_config` (`:48`), `load_pipeline_state` (`:52`),
+`list_pipeline_dictionaries` (`:55`), `list_pipeline_detectors` (`:58`), `get_pipeline_detector`
+(`:61`), `is_pipeline_configured` (`:64`). `Database` implements them in
+`weftdb/src/types/database/pipeline.rs` (`impl PipelineInputs for Database` at `:15`,
+`impl PipelineOutputs for Database` at `:207`), not in `inputs.rs`/`outputs.rs`.
 
-- `PipelineInputs` (line 16+): `save_pipeline_config`, `save_pipeline_state`, `delete_pipeline`,
-  `add_pipeline_dictionary`, `remove_pipeline_dictionary`, `add_pipeline_detector`,
-  `remove_pipeline_detector`, `clear_pipeline_detectors`.
-- `PipelineOutputs` (line 207+): `load_pipeline_config`, `load_pipeline_state`,
-  `list_pipeline_dictionaries`, `list_pipeline_detectors`.
-
-`Database` implements both traits through `weftdb/src/types/database/inputs.rs` and
-`weftdb/src/types/database/outputs.rs`.
+That placement decides the shape of any B-snapshot slice: there is **no private seam inside
+`weft-orchestration`** where a stage record could be persisted without touching one of these shipped
+traits or a public `Database` method — the #238 surface freeze bites exactly here. The Rust-to-column
+conversion also lives in the impl, not the structs: `save_pipeline_state` (`pipeline.rs:46`) maps
+`last_run` with `.timestamp_millis()` (`:53`) and `run_count` with `i64::try_from` (`:54`, erroring
+`Run count too large: {e}`).
 
 ---
 
 ## Pipeline-level backups
 
-**None.** The Database layer (`weftdb/src/types/database/`) has zero `fn backup`, `fn snapshot`,
-`fn restore`, or `fn vacuum` functions in `inputs.rs`, `outputs.rs`, or `mod.rs`:
+**None at the pipeline layer.** `weftdb/src/types/database/` has no `fn backup`, `fn snapshot`,
+`fn restore`, or `fn vacuum` in its `inputs.rs`, `outputs.rs`, or `mod.rs`:
 
 ```
-$ git grep -c "fn backup\|fn snapshot\|fn restore\|fn vacuum" -- weftdb/src/types/database/
-inputs.rs:   0
-outputs.rs:  0
-mod.rs:      0
+$ grep -c "fn backup\|fn snapshot\|fn restore\|fn vacuum" weftdb/src/types/database/inputs.rs weftdb/src/types/database/outputs.rs weftdb/src/types/database/mod.rs
+weftdb/src/types/database/inputs.rs:0
+weftdb/src/types/database/outputs.rs:0
+weftdb/src/types/database/mod.rs:0
 ```
 
-The only database-level backup mechanism is in `weftdb/src/backup.rs`, which provides
-`VACUUM INTO`-based `snapshot_and_verify` (line 317), `verify_snapshot` (line 264), and
-`snapshot_with_verify` (line 343). These operate on the metadata database and the aspect databases,
+The only database-level backup mechanism is in `weftdb/src/types/backup.rs` — there is no
+`weftdb/src/backup.rs` at the crate root. It provides the `VACUUM INTO`-based `verify_snapshot`
+(`:264`), `snapshot_and_verify` (`:317`), and `snapshot_with_verify` (`:334`), with `user_tables`
+(`:126`) and `count_rows` (`:148`) as the verification helpers. These operate on the metadata database and the aspect databases,
 but there is **no pipeline-specific backup entry point** — no function takes a pipeline db path,
 names a pipeline db in its signature, or is called by any pipeline-related code.
 
-SegmentStore (`weftdb/src/segment/maint.rs:601+`) has `backup_control_plane`,
-`backup_control_plane_with_verify`, `backup_control_plane_via`, `backup_store`, `backup_store_via`.
+SegmentStore (`weftdb/src/types/segment_store/maint.rs`) has `backup_control_plane` (`:601`),
+`backup_control_plane_with_verify` (`:620`), `backup_control_plane_via` (`:653`), `backup_store`
+(`:708`), and `backup_store_via` (`:721`).
 These cover **segment data**, not pipeline state. The orchestrator has no path to call any of them.
 
 `AspectCatalog::backup_to` / `backup_to_with` (`weftdb/src/types/aspect_catalog.rs:110-123`)
@@ -178,22 +196,31 @@ from the aspect's measurement data.
 
 ## Change log (segment_changes)
 
-The change log (`segment_changes` table, created in `weftdb/src/types/migrations.rs:370`,
-written in `weftdb/src/database/index_txn.rs:668`) records data changes at the segment level,
-not pipeline state changes. Pipeline state changes (config updates, run records) are never logged
-to the change log. There is no pipeline-state audit log in any table.
+The change log (`segment_changes` table) is created at
+`weftdb/src/types/migrations.rs:370` — verbatim:
 
-`build_incremental_from_change_log` (`weftdb/src/types/batches/load_unprocessed_batch_queue.rs:261`)
-consumes change log entries for batch creation; it does not touch pipeline state.
+```
+"CREATE TABLE IF NOT EXISTS segment_changes (aspect TEXT NOT NULL, epoch INTEGER NOT NULL, min_ts INTEGER, max_ts INTEGER, row_count INTEGER NOT NULL, PRIMARY KEY (aspect, epoch))",
+```
+
+and is written at `weftdb/src/types/index_txn.rs:668` (an `INSERT INTO segment_changes (aspect,
+epoch, min_ts, max_ts, row_count)`), pruned by `delete_changes` at `:678`, and probed for existence
+at `:681` — a store whose registry never created the table records and deletes nothing. It records
+data changes at the segment level, not pipeline state changes: pipeline config updates and run
+records are never logged there, and no table holds a pipeline-state audit trail.
+
+`build_incremental_from_change_log` lives in the orchestration crate, not weftdb:
+`weft-orchestration/src/batch_utils/load_unprocessed_batch_queue.rs:261`, dispatched from the same
+file at `:88`. It consumes change-log entries for batch creation; it does not touch pipeline state.
 
 ---
 
 ## build_patterns_fallback
 
 **Does not exist.** A grep across `weft-orchestration/` returns zero hits. The only
-`build_patterns_queue` function is at `weft-orchestration/src/lib.rs:922`. The fallback path
-mentioned in the per-point-analysis audit (#892) references `build_patterns_queue`'s own fallback
-code, not a separate function.
+`build_patterns_queue` function is at `weft-orchestration/src/lib.rs:922`. The raw-maxima fallback
+that #893 is about lives **inside** `build_patterns_queue`, not in a separate function — so any
+slice that instruments "the fallback" has to instrument a branch, not a call.
 
 ```
 $ git grep -c "build_patterns_fallback" -- weft-orchestration/
@@ -226,13 +253,18 @@ $ git ls-files 'weft-orchestration/src/bin/*' 'weft-orchestration/src/main.rs'
 
 ## Spans / instrumentation in weft-orchestration
 
-**Zero.** The crate uses `tracing::info!`, `tracing::debug!`, `tracing::warn!` throughout, but
-no `tracing::span`, `span!`, `info_span`, `#[instrument]`, or `debug_span`:
+**Zero, in this crate only.** `weft-orchestration` uses `tracing::info!`, `tracing::debug!` and
+`tracing::warn!` throughout, but no `tracing::span`, `span!`, `info_span`, `#[instrument]`, or
+`debug_span`:
 
 ```
-$ git grep -c "tracing::span\(\)\|span!\|info_span\|#\[instrument\]\|debug_span" weft-orchestration/src/
+$ grep -rc "info_span\|debug_span\|span!\|#\[instrument\]\|tracing::span" weft-orchestration/src/*.rs weft-orchestration/src/types/*.rs
 (no output)
 ```
+
+That is a statement about the orchestration crate, not about tracing in general: `weftdb` does
+instrument, including the pipeline table wiring itself (`weftdb/src/types/aspect.rs:980` carries
+`#[instrument]` above `wireframe_pipeline_tables`).
 
 The server (`weft-server/src/`) has 47 spans across backup_daemon, downsample, flight, ingest,
 interpolate, reconcile, storage, stored_interpolate, trace — but none involve the pipeline.
@@ -246,8 +278,13 @@ the process is killed after `prepare_data` writes batches but before `save()` wr
 batches survive (they are in separate database tables) but the pipeline run count, last_run, and
 version are lost. On the next `load_or_create`, the state reflects the previous complete run.
 
-There is no `DROP TABLE IF EXISTS pipeline_state` anywhere, so state is never explicitly deleted or
-reset by normal operation.
+There is no `DROP TABLE IF EXISTS pipeline_state` anywhere in `weftdb/src`, so the tables are never
+dropped — but they **are** emptied explicitly: `Pipeline::delete()`
+(`weft-orchestration/src/pipeline.rs:691`) calls `Database::delete_pipeline`
+(`weftdb/src/types/database/pipeline.rs:76`), which runs four `DELETE`s (`pipeline_config WHERE id = 1`,
+`pipeline_state WHERE id = 1`, and all of `pipeline_dictionaries` and `pipeline_detectors`) inside one
+`begin_concurrent`/`commit_concurrent` pair (`:84-90`). A reset therefore erases the run history in the
+same transaction — the other half of why no audit trail exists.
 
 ---
 
@@ -261,7 +298,30 @@ reset by normal operation.
 | No change-log entries for pipeline state | No replayable audit trail of config changes or run history | Medium (operational audit gap) |
 | No spans/instrumentation in orchestration stage boundaries | No in-process stage timing or causal chain in tracing output | Low (info-level messages exist, but no structured span hierarchy) |
 | `pipeline_dictionaries` has no foreign key or unique constraint | Dictionary names can be duplicated accidentally | Low (application code inserts unique names) |
+| `save()` also runs on create and on builder construction | A `pipeline_state` row with `run_count = 0` is indistinguishable from a run that never recorded | Low–Medium (any run-history read must filter `run_count = 0`) |
 | No shipped binary reaches the crate | Pipeline code is exercised only by tests and benchmarks; no production route calls it | High (see #892 — pipeline functionality is untestable in production) |
+
+---
+
+## Commands run (reproduction)
+
+Every citation above was opened in a file, not taken from a grep hit. The absence claims were produced
+by:
+
+```bash
+grep -c "fn backup\|fn snapshot\|fn restore\|fn vacuum" weftdb/src/types/database/{inputs,outputs,mod}.rs
+grep -rc "info_span\|debug_span\|span!\|#\[instrument\]\|tracing::span" weft-orchestration/src/*.rs weft-orchestration/src/types/*.rs
+grep -rn "build_patterns_fallback" weft-orchestration/
+git ls-files 'weft-orchestration/src/bin/*' 'weft-orchestration/src/main.rs'
+grep -rn "DROP TABLE IF EXISTS pipeline_state" weftdb/src
+```
+
+Two of the paths this document first cited were wrong and were corrected in review: the backup module
+is `weftdb/src/types/backup.rs` (not `weftdb/src/backup.rs`), the change-log writer is
+`weftdb/src/types/index_txn.rs` (not `weftdb/src/database/index_txn.rs`), the SegmentStore backup
+methods are in `weftdb/src/types/segment_store/maint.rs` (not `weftdb/src/segment/maint.rs`), and
+`build_incremental_from_change_log` is in `weft-orchestration/src/batch_utils/` (not in `weftdb`).
+The line numbers on those sites were right; only the directory prefixes were not.
 
 ---
 
