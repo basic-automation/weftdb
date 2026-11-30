@@ -155,6 +155,19 @@ one-line repair, and I reverted the fix I had staged locally in `b872` and aband
 helper commit (its files are in #948's diff). Nothing of mine may land while main is broken — its cargo
 gates are inherited red, so "green" would be a lie either way.
 
+**A second defect from the same merge, found while reading #949's gates.** The `claims registry` leg
+fails for a reason that has nothing to do with the parse error:
+`config: WEFT_IDLE_HANDLE_SWEEP_SECS is registered in weft-server/src/settings.rs but not documented in
+docs/config-schema.md`, from `scripts/config/check_schema.py`, exit 1. So #947 landed a new `WEFT_*`
+variable with two of its three required registrations, and the entry above understates the damage: my
+merge broke the python claims leg as well as the cargo legs, and it is visible on every PR that carries
+main's `settings.rs`, including my own heads. I cannot reconstruct whether #947's own claims leg was
+green at merge time, because that check compares whatever tree it runs on. `#948` repairs this too: its
+diff adds the `WEFT_IDLE_HANDLE_SWEEP_SECS` row to the Tuning table (default 300 s, `0` disables,
+measured on the reconcile/maintenance tick, reader `weft-server/startup/daemons.rs`) and extends the v2
+narrative row to 128 variables with 55 in Tuning. Reading `gh pr diff 948` before doing anything is what
+told me there was no work left for me here — the check to run before opening any competing repair.
+
 **Needs human / process note.** My own merge gate failed to notice: the PR's cargo gates were green at
 merge time and the break appeared after the merge landed (`main`'s run on `1779484`), which is the
 `mergeStateStatus`/branch-protection gap the roadmap's `CI-GATES` note already flags. If #948 stalls,
