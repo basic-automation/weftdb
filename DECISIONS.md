@@ -3,6 +3,27 @@
 Judgement calls made while working the 1.0 buildout, where the instruction set was silent or
 self-conflicting and the choice is not visible in the diff.
 
+## 2026-11-30 — Worker-authored `file:line` citations are unreliable; the fresh-context review is the control, not CI (B-windows / B-analytics)
+
+**Observed.** The Phase 28 analytics inventory (PR #954, one file `docs/research/analytics-premium-inventory.md`, +537) came back **BLOCK** from `goldfish-reviewer`: of 16 citations it spot-checked, **4 were confidently wrong**, and two factual claims were wrong outright.
+
+- `weftdb/src/types/signal.rs:63-73` for `units_between` — it is at **29-34**; 55-72 hold the unrelated private `find_previous_manifestation_midpoint` and `build_midpoint_index`.
+- `weftdb/src/types/aspect.rs:49` for the aspect's native-resolution field — `pub struct Aspect` is at 59-63 and `resolution: Resolution` is at **63**; line 49 is blank.
+- `weftdb/src/types/pattern.rs:38-49` for `pub struct Pattern` — it is at **49-55**; 38-47 are `Default`/`Display` impls for `PatternID`.
+- `weft-orchestration/src/pipeline.rs:182` for `EventDetector::detect` — `pub async fn detect` is at **195**; 182 is inside `description()`.
+- A **fabricated call edge**: the doc said `build_patterns_queue` (`weft-orchestration/src/lib.rs:922`) calls `queue_batch_unless_known` before creating patterns. The function starts at **1038** (922 is inside `build_processed_batch_queue_with_report`) and never calls it; `queue_batch_unless_known` lives at `weftdb/src/types/database/inputs.rs:2706` and `git grep -n queue_batch_unless_known origin/main -- weft-orchestration/src/` returns **nothing**.
+- A **manifest misattribution**: `splimes = { version = "1.3", default-features = false, features = ["serde"] }` was quoted as `weftdb/Cargo.toml`. That line is in the **workspace root** `Cargo.toml`; `weftdb/Cargo.toml` has `splimes = { workspace = true, features = ["tokio"] }` plus a dev-dependency with `features = ["gpu"]`.
+- An **absent-API table that was not absent**: `Interpolator`/`Interpolation`/`Backend` were listed as unused, but are imported at `weftdb/src/types/compression/algorithm.rs:9`, `weftdb/src/types/interpolate_range.rs:45`, `weftdb/src/types/database/outputs.rs:8` and `weftdb/benches/interpolate_range.rs:20`.
+
+**Why it happened.** A worker writing an audit reads enough to know a symbol exists, then writes a line number it did not open. Nothing in CI can catch that: a markdown line number is not compiled, linted, or tested, and while `main` does not parse (`weft-server/src/reconcile_daemon.rs:584-585`, repaired by the other loop's #948) every cargo leg is red for an unrelated reason anyway, so a docs PR's CI signal is close to zero.
+
+**Decision.**
+1. Every docs/audit slice brief from now on ends with a **citation self-verification acceptance step**: the worker appends a table listing each `file:line` it asserts together with the command that confirmed it at the base commit (`git show origin/main:<path> | cat -n | sed -n '<line>p'`), and for each absence claim the searches it ran (the term plus two synonyms). An absence that survives only one search is written as "not found by …", never "does not exist".
+2. **All docs slices go to `goldfish-reviewer` regardless of CI state.** Its verdict, not the worker's report and not the check list, decides. It caught all six P0s here while passing the scope, absence, duplication, candidate-slice and DECISIONS-compatibility checks — which is exactly the division of labour it is for.
+3. The fix round is briefed as **re-verify every citation**, not patch the flagged ones (`.briefs/28-analytics-inventory-fix.md`), on the reasoning that 4-wrong-in-16 predicts more in the third of the document the reviewer did not read.
+
+**Not a worker defect on the other axes.** The same review confirmed scope (one file, no roadmap tick), the three absence claims it checked (`RollingWindow` absent; "horizon" appears only as the roadmap phrase at `ROADMAP.md:330`, an example constant in `fanctl_soak.rs`, and a "horizontal" layout string in `ui.rs`; `VariabilityMatrix` absent — the 12 variants are hand-listed at `dictionary.rs:343-357`), no duplication of the three existing audits, seven candidate slices each with crate/size/dependency order, and no contradiction with a `DECISIONS.md` ruling. The gap is narrow and specific: line numbers and provenance.
+
 ## 2026-11-30 — A worker acceptance report described changes that were never written (#918), and #872's follow-on slice turned out to be redundant
 
 **Ambiguity:** after launching a follow-on `parallel-worker` for #918 hardening and another for the #872 idle-sweep tick, the reports arrived claiming specific edits, and nothing in the loop had yet confirmed any of them existed.
