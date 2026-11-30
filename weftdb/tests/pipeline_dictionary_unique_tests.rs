@@ -31,8 +31,7 @@ async fn setup() -> Result<(TempDir, Database, AspectId)> {
 
 	let db = Database::new(&db_name).await?;
 	let subject = db.observe_subject("test_subject").await?;
-	let aspect = db.track_aspect(&subject.id(), "test_aspect", &splimes::Resolution::Milliseconds, None).await?;
-	let aspect_id = aspect.id();
+	let aspect_id = db.track_aspect(&subject.id(), "test_aspect", &splimes::Resolution::Milliseconds, None).await?.id();
 
 	// Set up pipeline config and state so the pipeline tables exist
 	db.save_pipeline_config(&aspect_id, &PipelineConfig::default()).await?;
