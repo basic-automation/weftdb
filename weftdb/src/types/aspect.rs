@@ -1043,6 +1043,16 @@ impl AspectStructure for Aspect {
 		// Pipeline delete audit table (append-only, id INTEGER PRIMARY KEY is safe here)
 		Self::wireframe_pipeline_delete_audit(conn).await?;
 
+		// Unique constraint on `dictionary_name` (issue #918). Created as a named index rather
+		// than inline `UNIQUE`, because `ALTER TABLE ... ADD CONSTRAINT` does not exist in SQLite:
+		// one named index can cover both a fresh file here and an existing file reached by
+		// `ensure_pipeline_dictionary_constraint`, where inline `UNIQUE` would only add a second,
+		// redundant `sqlite_autoindex_*` to every fresh file. Dedupe-and-index for existing files
+		// runs in `ensure_pipeline_dictionary_constraint`.
+		if let Err(e) = conn.as_ref().execute("CREATE UNIQUE INDEX IF NOT EXISTS pipeline_dictionaries_name_uidx ON pipeline_dictionaries(dictionary_name)", turso::params![]).await {
+			tracing::warn!("Could not create unique index pipeline_dictionaries_name_uidx: {e}");
+		}
+
 		Ok(())
 	}
 
@@ -1641,6 +1651,14 @@ impl Aspect {
 		// Pipeline delete audit table (append-only, id INTEGER PRIMARY KEY is safe here)
 		Self::wireframe_pipeline_delete_audit(conn).await?;
 
+		// The same named unique index as the other schema home, for the same reason (issue #918):
+		// `CREATE UNIQUE INDEX IF NOT EXISTS` covers a fresh wireframe and is a no-op on a file
+		// that already has it. Existing files that never re-wireframe are reached by
+		// `ensure_pipeline_dictionary_constraint`.
+		if let Err(e) = conn.as_ref().execute("CREATE UNIQUE INDEX IF NOT EXISTS pipeline_dictionaries_name_uidx ON pipeline_dictionaries(dictionary_name)", turso::params![]).await {
+			tracing::warn!("Could not create unique index pipeline_dictionaries_name_uidx: {e}");
+		}
+
 		Ok(())
 	}
 
@@ -1683,6 +1701,33 @@ impl Aspect {
 	pub(crate) async fn ensure_pipeline_delete_audit(db: &turso::Database) -> Result<()> {
 		let schema_conn = Database::begin_immediate(db).await?;
 		Self::wireframe_pipeline_delete_audit(&schema_conn).await?;
+		Database::commit_immediate(&schema_conn).await?;
+		Ok(())
+	}
+
+	/// Ensure the unique constraint on `pipeline_dictionaries(dictionary_name)` exists for
+	/// an existing pipeline database, collapsing any duplicates first.
+	///
+	/// Fresh databases get the same index from the wireframe path; existing databases that
+	/// were created before this migration (or whose `was_new` cache flag would suppress a
+	/// re-wireframe) only get it here. Because Turso rejects DDL inside
+	/// `BEGIN CONCURRENT`, this must be called in its own immediate transaction before any
+	/// concurrent write.
+	///
+	/// The dedupe step keeps the earliest row per `dictionary_name` so the index creation
+	/// does not fail on a database that already has duplicates. Both steps use
+	/// `.await.ok()` / `tracing::warn!` — they are best-effort: if the index already
+	/// exists the `CREATE UNIQUE INDEX IF NOT EXISTS` is a no-op, and if it fails the
+	/// application-level guard in `add_pipeline_dictionary` still prevents new duplicates.
+	pub(crate) async fn ensure_pipeline_dictionary_constraint(db: &turso::Database) -> Result<()> {
+		let schema_conn = Database::begin_immediate(db).await?;
+		// Deduplicate first so the unique index creation does not fail on live files
+		if let Err(e) = schema_conn.as_ref().execute("DELETE FROM pipeline_dictionaries WHERE rowid NOT IN (SELECT MIN(rowid) FROM pipeline_dictionaries GROUP BY dictionary_name)", turso::params![]).await {
+			tracing::warn!("Failed to deduplicate pipeline_dictionaries: {e}");
+		}
+		if let Err(e) = schema_conn.as_ref().execute("CREATE UNIQUE INDEX IF NOT EXISTS pipeline_dictionaries_name_uidx ON pipeline_dictionaries(dictionary_name)", turso::params![]).await {
+			tracing::warn!("Failed to create unique index pipeline_dictionaries_name_uidx: {e}");
+		}
 		Database::commit_immediate(&schema_conn).await?;
 		Ok(())
 	}
