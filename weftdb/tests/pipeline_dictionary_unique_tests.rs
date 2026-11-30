@@ -9,8 +9,9 @@
 //!   name, run the migration path, then assert one row and that a third insert fails.
 //!
 //! The turso and `Database` handles in these tests have a significant `Drop`, so each
-//! one ends at its last use: this file forbids `clippy::nursery`, which otherwise fails CI
-//! on `significant_drop_tightening`.
+//! one ends at its last use: this file forbids `clippy::nursery`, so
+//! `significant_drop_tightening` is a hard error here, and a handle that outlives its
+//! last use fails CI.
 
 #![recursion_limit = "1024"]
 #![forbid(clippy::pedantic, clippy::nursery, clippy::all)]
@@ -33,6 +34,8 @@ async fn setup() -> Result<(TempDir, Database, AspectId)> {
 	let subject = db.observe_subject("test_subject").await?;
 	let aspect = db.track_aspect(&subject.id(), "test_aspect", &splimes::Resolution::Milliseconds, None).await?;
 	let aspect_id = aspect.id();
+	// End the aspect handle at its last use: nursery's `significant_drop_tightening`
+	// (forbidden by the module header) wants the `Aspect` gone before the save calls run.
 
 	// Set up pipeline config and state so the pipeline tables exist
 	db.save_pipeline_config(&aspect_id, &PipelineConfig::default()).await?;
@@ -138,8 +141,10 @@ async fn migration_collapses_pre_existing_duplicates() -> Result<()> {
 	drop(conn);
 
 	// Now run the migration by calling add_pipeline_dictionary (which triggers
-	// ensure_pipeline_dictionary_constraint) with a different name
-	let db = Database::new(&db_name).await?;
+	// ensure_pipeline_dictionary_constraint) with a different name. This is a cold
+	// reopen of the database created above, so it must be `existing`: `new` refuses
+	// a folder that already exists.
+	let db = Database::existing(&db_name).await?;
 	db.add_pipeline_dictionary(&aspect_id, "different").await?;
 
 	// After the migration: duplicate collapsed, index exists, third insert of 'dup_dict' fails
