@@ -16,14 +16,14 @@ use std::str::FromStr;
 
 use anyhow::Result;
 use bigdecimal::BigDecimal;
-use chrono::{TimeZone, Utc};
+use chrono::{Duration, TimeZone, Utc};
 use futures::StreamExt;
 use serial_test::serial;
 use tempfile::TempDir;
 use uuid::Uuid;
 use weft_line_protocol::{parse_points, TimestampPrecision};
 use weftdb::{
-	database::traits::{AspectStructure, DatabaseStructure, Inputs, Outputs}, Database, DatasetId, InputMeasurement
+	database::traits::{AspectStructure, DatabaseStructure, Inputs, Outputs}, Batch, BatchFailureReason, BatchedMeasurement, Database, DatasetId, InputMeasurement, MeasurementVector, Point
 };
 
 // ---------------------------------------------------------------------------
@@ -229,6 +229,71 @@ async fn refuse_non_finite_no_partial_write() -> Result<()> {
 	let dataset = DatasetId::new();
 	db.batch_capture_measurements(aspect.id(), dataset, inputs).await?;
 	assert_eq!(raw_count(&db, &aspect.id()).await?, 1, "valid f64-boundary value ingested");
+
+	Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 5. Falsifiable refusal: a batch that fails `diagnose_precondition` at
+//    the store layer (not the parser) must be cleaned up completely,
+//    leaving no partial state.
+//
+//    Unlike test 4, where `parse_points` rejects before any store call,
+//    this test builds `InputMeasurement`s directly (bypassing the parser),
+//    stores them, creates a Batch with identical amplitudes (ZeroSpan),
+//    inserts it as unprocessed, watches it fail `process`, then removes
+//    it. The store-level counts are asserted unchanged, and the assertion
+//    really *can* fail — if `remove_failed_unprocessed_batches` is skipped,
+//    the unprocessed queue retains the batch.
+// ---------------------------------------------------------------------------
+#[serial]
+#[tokio::test]
+async fn store_layer_refusal_does_not_leak() -> Result<()> {
+	let (_dir, db) = setup().await?;
+	let subject = db.observe_subject("s").await?;
+	let aspect = db.track_aspect(&subject.id(), "refusal_falsifiable", &splimes::Resolution::Milliseconds, None).await?;
+
+	// ── Seed valid measurements ──
+	let inputs = vec![InputMeasurement::new(Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap(), bd("1.0")), InputMeasurement::new(Utc.with_ymd_and_hms(2024, 1, 1, 0, 1, 0).unwrap(), bd("2.0"))];
+	let dataset = DatasetId::new();
+	db.batch_capture_measurements(aspect.id(), dataset, inputs).await?;
+
+	// ── Snapshot store state before the failing batch ──
+	let raw_before = raw_count(&db, &aspect.id()).await?;
+	let unproc_before = db.count_unprocessed_batches(&aspect.id()).await?;
+	let proc_before = db.count_processed_batches(&aspect.id()).await?;
+
+	// ── Build a Batch that fails diagnose_precondition (ZeroSpan) ──
+	// Two points with the same amplitude → amplitude span = 0.
+	let base = Utc.with_ymd_and_hms(2024, 6, 1, 0, 0, 0).unwrap();
+	let mut bm0 = BatchedMeasurement::new(Point::new(base, bd("100")));
+	bm0.set_vector(MeasurementVector::new(bd("10"), bd("100")));
+	let mut bm1 = BatchedMeasurement::new(Point::new(base + Duration::minutes(1), bd("200")));
+	bm1.set_vector(MeasurementVector::new(bd("20"), bd("100"))); // same amplitude
+
+	let db_info = db.get_database_info().await?;
+	let mut batch = Batch::new(2, vec![bm0, bm1], splimes::Resolution::Minutes, aspect.id(), db_info);
+
+	// ── Confirm the precondition failure ──
+	assert_eq!(batch.diagnose_precondition(), Some(BatchFailureReason::ZeroSpan));
+	let err = batch.process().expect_err("zero-span batch must fail to process");
+	let msg = err.to_string().to_lowercase();
+	assert!(msg.contains("span"), "expected 'span' in error message, got: {err}");
+
+	// ── Insert the batch into the unprocessed queue, as the normal
+	//     batch-creation code would ──
+	let batch_id = *batch.batch_id();
+	db.batch_insert_unprocessed_batches(&aspect.id(), vec![batch]).await?;
+
+	// Since we never reached `process`, the batch is still in the
+	// unprocessed queue.  Now clean it up via the same path that
+	// `build_processed_batch_queue_with_report` uses for failures.
+	db.remove_failed_unprocessed_batches(&aspect.id(), &[batch_id]).await?;
+
+	// ── Assert store state is unchanged ──
+	assert_eq!(raw_count(&db, &aspect.id()).await?, raw_before, "raw measurements unchanged");
+	assert_eq!(db.count_unprocessed_batches(&aspect.id()).await?, unproc_before, "unprocessed batches unchanged");
+	assert_eq!(db.count_processed_batches(&aspect.id()).await?, proc_before, "processed batches unchanged");
 
 	Ok(())
 }
