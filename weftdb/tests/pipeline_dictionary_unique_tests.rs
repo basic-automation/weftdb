@@ -138,7 +138,7 @@ async fn migration_collapses_pre_existing_duplicates() -> Result<()> {
 
 	// Now run the migration by calling add_pipeline_dictionary (which triggers
 	// ensure_pipeline_dictionary_constraint) with a different name
-	let db = Database::new(&db_name).await?;
+	let db = Database::existing(&db_name).await?;
 	db.add_pipeline_dictionary(&aspect_id, "different").await?;
 
 	// After the migration: duplicate collapsed, index exists, third insert of 'dup_dict' fails
