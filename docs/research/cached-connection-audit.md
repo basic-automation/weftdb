@@ -137,10 +137,10 @@ cache (SegmentStore control-plane) or is opened once and dropped (backup verify)
 
 | Site | File | Line | Database File |
 |------|------|------|---------------|
-| `CatalogStore::open_unmigrated` | `catalog.rs` | 64 | `catalog.db` |
-| `AspectCatalog::open_unmigrated` | `aspect_catalog.rs` | 73 | `aspect_catalog.db` |
-| `AspectMetadataStore::open_unmigrated` | `metadata.rs` | 164 | `metadata.db` |
-| `SegmentIndexStore::open_unmigrated` | `segment_index.rs` | 221 | `segment_index.db` |
+| `CatalogStore::open_unmigrated` | `catalog.rs` | 69 | `catalog.db` |
+| `AspectCatalog::open_unmigrated` | `aspect_catalog.rs` | 77 | `aspect_catalog.db` |
+| `AspectMetadataStore::open_unmigrated` | `metadata.rs` | 169 | `metadata.db` |
+| `SegmentIndexStore::open_unmigrated` | `segment_index.rs` | 226 | `segment_index.db` |
 
 These are called once by `ControlPlaneDbs::open` (`segment_store.rs:2088`) during
 `SegmentStore::open_on` (`open.rs:210`).  The handles are held for the store's lifetime
@@ -171,10 +171,10 @@ will be deleted.  There is no value in caching them.
 | Site | File | Line | Why it cannot take the cache |
 |------|------|------|------------------------------|
 | `rows_mode::open(database, role)` | `rows_mode.rs` | 768 | **Intentionally bare.** The readable leg reads a tree it does not own. The 0.1.x format databases may not have MVCC enabled, and opening them through `enable_mvcc_full` would write to them, violating the read-only promise. The module doc (line 10, `the readable leg reads a tree it does not own`) makes this a hard constraint. |
-| `hold_without_mvcc` | `segment_store.rs` | 6233 | **Intentionally different mode.** Opens with `experimental_multiprocess_wal(true)` — the opposite of MVCC, needed by the test to pin a database out of MVCC. |
+| `hold_without_mvcc` | `segment_store.rs` | 6232 | **Intentionally different mode.** Opens with `experimental_multiprocess_wal(true)` — the opposite of MVCC, needed by the test to pin a database out of MVCC. |
 | Test code writing 0.1.x-format databases | `rows_mode.rs` | 1198, 1234, 1252, 1280, 1715, 1746 | Test helpers building 0.1.x schema. Deliberately do not go through the cache. |
 | Test code opening raw databases | `segment_index.rs` | 1622, 1654, 1677, 1712 | Test helpers that open the database to inspect its state after an operation. |
-| Test code opening raw databases | `segment_store.rs` | 7193, 7448, 7596, 7611, 7626, 7699 | Test helpers that inspect raw `store_meta`, journal mode, or tables. |
+| Test code opening raw databases | `segment_store.rs` | 7193, 7448, 7596, 7611, 7626, 7699 (all at `origin/main`) | Test helpers that inspect raw `store_meta`, journal mode, or tables. |
 | Test code opening raw databases | `control_plane.rs` | 256, 262, 273, 303, 339, 346, 373, 415 | Test helpers proving MVCC switch behaviour, sync behaviour. |
 | Test seed_db / copy_db | `backup.rs` | 1142, 1188, 1275, 1368, 1377 | Test helpers creating databases for backup verification. |
 
@@ -224,7 +224,7 @@ database.
 ### 4. SegmentStore borrow-vs-move rule
 
 The SegmentStore holds its four control-plane `turso::Database` handles by value
-(`segment_store.rs:1804–1814`):
+(`segment_store.rs:1803–1822`):
 ```rust
 index: SegmentIndexStore,     // holds db: turso::Database
 metadata: AspectMetadataStore, // holds db: turso::Database
@@ -241,7 +241,7 @@ store's own.
 
 ### 5. Maintenance exclusivity
 
-The `Reaper` (`segment_store.rs:1916`) holds the `segments/` directory syncer and the
+The `Reaper` (`segment_store.rs:1871`) holds the `segments/` directory syncer and the
 frame-unlinking background work.  It does not depend on the Turso handle cache; it only
 interacts with the filesystem.  No change to the connection cache would affect it.
 
@@ -327,9 +327,12 @@ Every `file:line` citation in this document was opened from `origin/main`
 (`1779484 perf(872): sweep idle database handles from the maintenance tick`)
 with `git show origin/main:<path> | sed -n '<from>,<to>p'`. Counts:
 
-- **Checked**: 30
-- **Already correct as of origin/main**: 0 (all were stale from audit base `b6794c4`)
-- **Corrected in this pass**: most (mod.rs function lines, rows_mode.rs test lines,
-  control_plane.rs:57→77, LAST_USED line, etc.)
-- **Verified unchanged**: segment_store and backup test lines that did not shift
+- **Checked**: 34
+- **Already correct as of origin/main**: 21 (test lines that did not shift)
+- **Corrected in this pass**: 13 (mod.rs function lines, rows_mode.rs test lines,
+  control_plane.rs:57→77, LAST_USED line, catalog.rs:64→69, aspect_catalog.rs:73→77,
+  metadata.rs:164→169, segment_index.rs:221→226, segment_store.rs:1916→1871,
+  segment_store.rs:1804-1814→1803-1822, hold_without_mvcc:6233→6232)
+- **Verified unchanged**: segment_store test lines that did not shift (7193, 7448, 7596,
+  7611, 7626, 7699 all verified at origin/main)
 - **Stale (kept as written)**: none intentionally left stale
