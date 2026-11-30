@@ -3,6 +3,52 @@
 Judgement calls made while working the 1.0 buildout, where the instruction set was silent or
 self-conflicting and the choice is not visible in the diff.
 
+## 2026-11-30 — One named unique index for `pipeline_dictionaries.dictionary_name`, not inline `UNIQUE` (#918)
+
+**Context.** The brief asked for "a unique constraint" on `pipeline_dictionaries(dictionary_name)`, and
+the first implementation put `UNIQUE` inline in `CREATE TABLE` while also keeping the named
+`pipeline_dictionaries_name_uidx`. SQLite has no `ALTER TABLE ADD CONSTRAINT`, so the named index is
+the only form that can also be applied to files created before the migration — and inline `UNIQUE`
+plus the named index gives a fresh database **two** indexes for one fact, which is exactly the kind of
+redundant schema the 1.0 audit keeps finding.
+
+**Decision.** `dictionary_name TEXT NOT NULL` in both `CREATE TABLE IF NOT EXISTS pipeline_dictionaries`
+homes (`weftdb/src/types/aspect.rs` — the aspect-table builder and the wireframe/fresh-file path), with
+the single named `CREATE UNIQUE INDEX IF NOT EXISTS pipeline_dictionaries_name_uidx` as the constraint,
+plus `ensure_pipeline_dictionary_constraint` running the dedupe `DELETE` and creating that index on
+already-open files. Accepted cost (P2, same shape as the merged #937 precedent
+`ensure_pipeline_delete_audit`): every call opens a `begin_immediate` write transaction and runs the
+dedupe statement; the statement is a no-op once the data is clean.
+
+**The test that had to be rewritten.** The first version inserted two same-named rows into a table that
+already rejected duplicates, so the second raw INSERT failed under `?` and the test could never have
+passed. It now drops and recreates the table in the pre-migration shape
+(`dictionary_name TEXT NOT NULL, added_at INTEGER NOT NULL`), asserts 2 duplicate rows, then calls
+`db.add_pipeline_dictionary(&aspect_id, "different")` to trigger the migration and asserts the collapse
+to the earliest row and the rejected duplicate. That is the migration path, not a rehearsal of it.
+
+## 2026-11-30 — main was unbuildable for a day on my own commit, and the repair is the other loop's
+
+**What happened.** `PR #947` (#872 idle-handle sweep) merged as `1779484` with a **duplicated line**:
+`if config.idle_handle_sweep_secs > Duration::ZERO {` appears twice at
+`weft-server/src/reconcile_daemon.rs:584-585`, so `weft-server` does not parse
+(`error: mismatched closing delimiter` at `:512:26`, `unclosed delimiter`). Since `rustfmt` cannot parse
+the workspace and every cargo job compiles it, `CI`, `Host install`, `Container` and the cargo legs of
+every open PR have been red since, which is why `rustfmt fail 15s` on a docs-only PR is not a formatting
+problem. Verified from GitHub's own copy of `main` (`gh api …/contents/…?ref=main`) rather than from my
+stale local refs.
+
+**Choice.** The other loop opened `#948` (`loop/fixforward-1592`, 12 files) to fix main forward, and it
+deletes exactly that duplicate line. Its reservation outranks a race, so I did **not** open my own
+one-line repair, and I reverted the fix I had staged locally in `b872` and abandoned the bench clock
+helper commit (its files are in #948's diff). Nothing of mine may land while main is broken — its cargo
+gates are inherited red, so "green" would be a lie either way.
+
+**Needs human / process note.** My own merge gate failed to notice: the PR's cargo gates were green at
+merge time and the break appeared after the merge landed (`main`'s run on `1779484`), which is the
+`mergeStateStatus`/branch-protection gap the roadmap's `CI-GATES` note already flags. If #948 stalls,
+the one-line deletion at `weft-server/src/reconcile_daemon.rs:585` is the whole repair.
+
 ## 2026-11-29 — The idle handle sweep is on by default at 300 s, not opt-in (#872)
 
 **Context.** The brief for #872 said "add `WEFT_IDLE_HANDLE_SWEEP_SECS`, default `0` (disabled)",
