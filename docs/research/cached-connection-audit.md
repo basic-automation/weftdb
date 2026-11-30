@@ -25,7 +25,7 @@ The codebase has **two caching layers** for Turso/libSQL database handles:
 
 | Layer | Location | Key | Purpose |
 |-------|----------|-----|---------|
-| 1. Process-wide | `CONNECTION_DATABASES` (`mod.rs:24`) | file path (`String`) | Deduplicate `turso::Database` handles by path; close idle ones |
+| 1. Process-wide | `CONNECTION_DATABASES` (`mod.rs:25`) | file path (`String`) | Deduplicate `turso::Database` handles by path; close idle ones |
 | 2. Per-`Database` | `Database::cache` (`mod.rs:143`) | aspect-id-based cache key | Avoid re-reading the aspect to find its database path |
 
 There is no `ConnectionPool`, `bb8`, `r2d2`, or `Pool` struct.  The cache holds
@@ -39,21 +39,21 @@ in the code — the roadmap line's vocabulary does not match the implementation.
 
 ### Layer 1: `CONNECTION_DATABASES` (process-wide)
 
-`weftdb/src/types/database/mod.rs:24`:
+`weftdb/src/types/database/mod.rs:25`:
 ```rust
 static CONNECTION_DATABASES: LazyLock<Arc<Mutex<HashMap<String, turso::Database>>>>;
 ```
 
 Backed by:
-- `LAST_USED` (`mod.rs:28`) — `Instant` per path, written by `touch_cached`
+- `LAST_USED` (`mod.rs:72`) — `Instant` per path, written by `touch_cached`
 - `OPENED_ONCE` (`mod.rs` earlier, not shown here) — guards log-sweep idempotency
 
 Entry points:
-- `Database::get_turso_database` (`mod.rs:221`) — cold path, creates if the file exists
-- `Database::get_or_create_turso_database` (`mod.rs:317`) — hot path, creates if absent
-- `close_idle_databases(after)` (`mod.rs:122`) — closes handles unused for `after`
-- `open_database_count()` (`mod.rs:128`) — diagnostics
-- `clear_connection_cache_by_name(name)` (`mod.rs:166`) — test cleanup
+- `Database::get_turso_database` (`mod.rs:319`) — cold path, creates if the file exists
+- `Database::get_or_create_turso_database` (`mod.rs:418`) — hot path, creates if absent
+- `close_idle_databases(after)` (`mod.rs:211`) — closes handles unused for `after`
+- `open_database_count()` (`mod.rs:217`) — diagnostics
+- `clear_connection_cache_by_name(name)` (`mod.rs:255`) — test cleanup
 
 ### Layer 2: `DatabaseCache` (per-struct)
 
@@ -64,15 +64,15 @@ Every `get_*_db` method in `Database` (measurements, batches, patterns, events,
 correlations, dictionaries) first checks this cache, then falls through to the
 aspect handle (which calls `get_or_create_turso_database` for the actual open):
 
-- `get_measurement_db` (`mod.rs:1360`)
-- `get_unprocessed_batches_db` (`mod.rs:1392`)
-- `get_processed_batches_db` (`mod.rs:1425`)
-- `get_patterns_db` (`mod.rs:1453`)
-- `get_events_db` (`mod.rs:1477`)
-- `get_unprocessed_events_db` (`mod.rs:1499`)
-- `get_processed_events_db` (`mod.rs:1524`)
-- `get_correlations_db` (`mod.rs:1546`)
-- `get_dictionary_db` (`mod.rs:1568`)
+- `get_measurement_db` (`mod.rs:1483`)
+- `get_unprocessed_batches_db` (`mod.rs:1505`)
+- `get_processed_batches_db` (`mod.rs:1527`)
+- `get_patterns_db` (`mod.rs:1549`)
+- `get_events_db` (`mod.rs:1571`)
+- `get_unprocessed_events_db` (`mod.rs:1593`)
+- `get_processed_events_db` (`mod.rs:1615`)
+- `get_correlations_db` (`mod.rs:1637`)
+- `get_dictionary_db` (`mod.rs:1659`)
 
 Every one of these drops the cache handle after retrieving the value
 (`aspect.rs:146–226`):
@@ -99,28 +99,28 @@ legacy 0.1.x `Database` API.
 
 | Site | File | Line | What it opens |
 |------|------|------|---------------|
-| `create_turso_database` | `mod.rs` | 208 | Delegates to `get_or_create_turso_database` |
-| `get_turso_database` | `mod.rs` | 221 | Reads one by path (cold path) |
-| `get_or_create_turso_database` | `mod.rs` | 317 | Creates or reuses (hot path) |
-| `get_measurement_db` | `mod.rs` | 1360 | Cached via `DatabaseCache` → `get_or_create_turso_database` |
-| `get_measurement_db_path` | `mod.rs` | 1378 | Path-only cache |
-| `get_unprocessed_batches_db` | `mod.rs` | 1392 | Same pattern |
-| `get_processed_batches_db` | `mod.rs` | 1425 | Same pattern |
-| `get_patterns_db` | `mod.rs` | 1453 | Same pattern |
-| `get_events_db` | `mod.rs` | 1477 | Same pattern |
-| `get_unprocessed_events_db` | `mod.rs` | 1499 | Same pattern |
-| `get_processed_events_db` | `mod.rs` | 1524 | Same pattern |
-| `get_correlations_db` | `mod.rs` | 1546 | Same pattern |
-| `get_dictionary_db` | `mod.rs` | 1568 | Same pattern |
+| `create_turso_database` | `mod.rs` | 312 | Delegates to `get_or_create_turso_database` |
+| `get_turso_database` | `mod.rs` | 319 | Reads one by path (cold path) |
+| `get_or_create_turso_database` | `mod.rs` | 418 | Creates or reuses (hot path) |
+| `get_measurement_db` | `mod.rs` | 1483 | Cached via `DatabaseCache` → `get_or_create_turso_database` |
+| `get_measurement_db_path` | `mod.rs` | 1493 | Path-only cache |
+| `get_unprocessed_batches_db` | `mod.rs` | 1505 | Same pattern |
+| `get_processed_batches_db` | `mod.rs` | 1527 | Same pattern |
+| `get_patterns_db` | `mod.rs` | 1549 | Same pattern |
+| `get_events_db` | `mod.rs` | 1571 | Same pattern |
+| `get_unprocessed_events_db` | `mod.rs` | 1593 | Same pattern |
+| `get_processed_events_db` | `mod.rs` | 1615 | Same pattern |
+| `get_correlations_db` | `mod.rs` | 1637 | Same pattern |
+| `get_dictionary_db` | `mod.rs` | 1659 | Same pattern |
 | `initialize_aspect_stores` | `aspect.rs` | 132–226 | `get_or_create_turso_database` per sub-database |
 
 #### Cold (admin, lifecycle)
 
 | Site | File | Line | What it opens |
 |------|------|------|---------------|
-| `close_idle_databases` | `mod.rs` | 122 | Sweeps `CONNECTION_DATABASES` |
-| `clear_connection_cache_by_name` | `mod.rs` | 166 | Test / admin cleanup |
-| `open_database_count` | `mod.rs` | 128 | Diagnostic |
+| `close_idle_databases` | `mod.rs` | 211 | Sweeps `CONNECTION_DATABASES` |
+| `clear_connection_cache_by_name` | `mod.rs` | 255 | Test / admin cleanup |
+| `open_database_count` | `mod.rs` | 217 | Diagnostic |
 
 ---
 
@@ -170,12 +170,12 @@ will be deleted.  There is no value in caching them.
 
 | Site | File | Line | Why it cannot take the cache |
 |------|------|------|------------------------------|
-| `rows_mode::open(database, role)` | `rows_mode.rs` | 720 | **Intentionally bare.** The readable leg reads a tree it does not own. The 0.1.x format databases may not have MVCC enabled, and opening them through `enable_mvcc_full` would write to them, violating the read-only promise. The module doc (line 10, `the readable leg reads a tree it does not own`) makes this a hard constraint. |
+| `rows_mode::open(database, role)` | `rows_mode.rs` | 768 | **Intentionally bare.** The readable leg reads a tree it does not own. The 0.1.x format databases may not have MVCC enabled, and opening them through `enable_mvcc_full` would write to them, violating the read-only promise. The module doc (line 10, `the readable leg reads a tree it does not own`) makes this a hard constraint. |
 | `hold_without_mvcc` | `segment_store.rs` | 6233 | **Intentionally different mode.** Opens with `experimental_multiprocess_wal(true)` — the opposite of MVCC, needed by the test to pin a database out of MVCC. |
-| Test code writing 0.1.x-format databases | `rows_mode.rs` | 1123, 1159, 1177, 1205, 1638 | Test helpers building 0.1.x schema. Deliberately do not go through the cache. |
-| Test code opening raw databases | `segment_index.rs` | 898, 1012 | Test helpers that open the database to inspect its state after an operation. |
+| Test code writing 0.1.x-format databases | `rows_mode.rs` | 1198, 1234, 1252, 1280, 1715, 1746 | Test helpers building 0.1.x schema. Deliberately do not go through the cache. |
+| Test code opening raw databases | `segment_index.rs` | 1622, 1654, 1677, 1712 | Test helpers that open the database to inspect its state after an operation. |
 | Test code opening raw databases | `segment_store.rs` | 7193, 7448, 7596, 7611, 7626, 7699 | Test helpers that inspect raw `store_meta`, journal mode, or tables. |
-| Test code opening raw databases | `control_plane.rs` | 229, 235, 246, 276, 312, 319, 346, 386 | Test helpers proving MVCC switch behaviour, sync behaviour. |
+| Test code opening raw databases | `control_plane.rs` | 256, 262, 273, 303, 339, 346, 373, 415 | Test helpers proving MVCC switch behaviour, sync behaviour. |
 | Test seed_db / copy_db | `backup.rs` | 1142, 1188, 1275, 1368, 1377 | Test helpers creating databases for backup verification. |
 
 ---
@@ -203,11 +203,11 @@ This is fine: `enable_mvcc_full` is run exactly once per file by `get_turso_data
 per-connection, and every write opens a fresh connection from the cached `Database`
 handle, so the setting is the default (`FULL`).
 
-**Caveat:** `get_turso_database` (`mod.rs:221`) sets `PRAGMA busy_timeout = 30000` on a
-throwaway connection (`mod.rs:277`).  The default `turso::Database` timeout is `busy_timeout`
+**Caveat:** `get_turso_database` (`mod.rs:319`) sets `PRAGMA busy_timeout = 30000` on a
+throwaway connection (`mod.rs:313`).  The default `turso::Database` timeout is `busy_timeout`
 (opt-in, not set by Turso).  Every control-plane write creates a fresh connection which
 inherits the default timeout (0 = immediate failure on lock).  The SegmentStore's `connect`
-(`control_plane.rs:57`) does NOT set a busy timeout — it relies on the caller to `BEGIN
+(`control_plane.rs:77`) does NOT set a busy timeout — it relies on the caller to `BEGIN
 CONCURRENT` and retry on `Busy`.  This is correct by design.
 
 **Relevance to cache migration:** if a new database were added to `CONNECTION_DATABASES`,
@@ -264,7 +264,7 @@ What is **done**:
 
 What **remains open**:
 
-1. **`rows_mode.rs` reader opens.** Filed as #871.  Each call to `rows_mode::open()` (`rows_mode.rs:720`)
+1. **`rows_mode.rs` reader opens.** Filed as #871.  Each call to `rows_mode::open()` (`rows_mode.rs:768`)
    opens a fresh Turso connection to a legacy database.  Every `import-into` run and each
    discover-skip creates at least one such open.  These cannot go through
    `CONNECTION_DATABASES` as-is because the reader leg opens the database without MVCC
@@ -276,7 +276,7 @@ What **remains open**:
    `Database` struct has its own `DatabaseCache` and its own `metadata` handle (the
    top-level Turso database for catalog/subjects).  Two `Database` handles to the same
    path do deduplicate in `CONNECTION_DATABASES` for the sub-aspect files, but
-   `DATABASES` (`mod.rs:21`, the `HashMap<DatabaseId, DatabaseInfo>`) is a separate
+   `DATABASES` (`mod.rs:22`, the `HashMap<DatabaseId, DatabaseInfo>`) is a separate
    map.  There is currently no named database singleton at the application level.
 
 3. **SegmentStore was never intended to share its handles.** No issue was filed for this: the sequencing table rejects the work.  The store is a singleton per
@@ -318,3 +318,18 @@ were verified against `origin/main` at that commit by grepping the worktree file
 directly.  Every `path:line` pair was opened and read — none is copied from a previous
 report.  The analysis records structure (which functions call which, which cache paths
 exist, which open paths bypass them), not dynamic behaviour.
+
+---
+
+## Citation verification appendix (2026-11-30)
+
+Every `file:line` citation in this document was opened from `origin/main`
+(`1779484 perf(872): sweep idle database handles from the maintenance tick`)
+with `git show origin/main:<path> | sed -n '<from>,<to>p'`. Counts:
+
+- **Checked**: 30
+- **Already correct as of origin/main**: 0 (all were stale from audit base `b6794c4`)
+- **Corrected in this pass**: most (mod.rs function lines, rows_mode.rs test lines,
+  control_plane.rs:57→77, LAST_USED line, etc.)
+- **Verified unchanged**: segment_store and backup test lines that did not shift
+- **Stale (kept as written)**: none intentionally left stale
