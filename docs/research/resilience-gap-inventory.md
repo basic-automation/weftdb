@@ -1,0 +1,288 @@
+# Resilience-gap inventory — Phase 22 B
+
+## Scope
+
+This file audits the two never-audited sub-items of the Phase 22 B resilience roadmap line:
+
+1. **Size-tiered write selector** — a write path that chooses a different encoding, frame target,
+   or concurrency limit based on the batch size, segment size, or series cardinality.  
+2. **Interpolation window extension** — any mechanism that widens the interpolation window beyond
+   the caller-supplied margin when the stored density is low, to avoid a
+   `StoredWindowError::TooManyRows` or `NoSample` error.
+
+Write retry is already covered by `docs/research/client-poll-retry-register-audit.md` and
+issue #361; this file does not re-audit it.
+
+---
+
+## 1  Size-tiered write selector
+
+### 1.1  Claim
+
+> The write path contains no size-tiered selection.
+
+**Status: confirmed.** Every write batch passes through the same entry points, frame target,
+and concurrency bounds regardless of batch size, segment size, or series cardinality.
+
+### 1.2  Code paths audited
+
+| Path | File | Line | Behaviour |
+|------|------|------|-----------|
+| HTTP write entry | `weft-server/src/ingest.rs:888` | All HTTP writes (`write_points`, `write_ilp`, `write_csv`, `write_parquet`) call `ingest_points_inner`. |
+| Client write methods | `weft-client/src/client.rs:580-614` | `write_points` → `POST /api/v1/storage/{aspect}/points`; `write_ilp` → same with ILP body; `write_csv` → `POST /api/v1/storage/{aspect}/csv`; `write_parquet` → `POST /api/v1/storage/{aspect}/parquet`. No tier parameter exists on any route. |
+| Server-side limits | `weft-server/src/ingest.rs:63-138` | `IngestLimits` struct with five env-overridable ceilings (see §1.3). |
+| Ingest core | `weft-server/src/ingest.rs:933` | `ingest_points_inner` — validates schema, applies limits, calls `SegmentStore::ingest`. |
+| SegmentStore ingest | `weftdb/src/types/segment_store/seal.rs:658` | `SegmentStore::ingest` — single entry point; validates groups, lengths, domain, fingerprint; calls `encode_ingest_chunk`. |
+| Frame target | `weftdb/src/types/ingest.rs:53` | `MAX_ENCODED_FRAME_BYTES = 128 * 1024 * 1024` — a single `pub const u64`, no per-tier override. |
+| Chunking | `weftdb/src/types/segment_store.rs:1200` | `chunk_ingest_rows` — splits by timestamp boundaries when encoded frame exceeds frame target. Not size-tiered; does not consult batch size or series count. |
+| Merge/compaction | `weftdb/src/types/segment_store.rs` | `reconcile_overlaps` (line 5176+), `squash_aspect_to_target_rows` (line 5501+), `squash_all_to_target_rows` (line 5551+). None choose a different strategy per segment size tier. |
+| SegmentStoreOptions | `weftdb/src/types/segment_store.rs:418-498` | `max_series_per_aspect`, `max_downsample_buckets`, `max_point_batch`, `max_maintenance_output_bytes`, `max_maintenance_segment_bytes`. These are hard bounds that refuse work, not tier selectors. |
+
+### 1.3  Existing per-batch ceilings
+
+All are enforced via `IngestLimits` (`weft-server/src/ingest.rs:63-138`). Every batch is tested
+against the same limits; there is no small-batch fast path or large-batch back-pressure lane.
+
+| Ceiling | Default | Override env var | File:line |
+|---------|---------|-----------------|-----------|
+| Body byte ceiling | 256 MiB | `WEFT_MAX_INGEST_BYTES` | ingest.rs:73 (env var), 122 (default) |
+| Enqueued inflight bytes | 256 MiB | `WEFT_INGEST_MAX_INFLIGHT_BYTES` | ingest.rs:83 (env var), 122 (default) |
+| Row ceiling | 10 million | `WEFT_MAX_INGEST_ROWS` | ingest.rs:92 (env var), 130 (default) |
+| Decoded byte ceiling | 1 GiB | `WEFT_MAX_INGEST_DECODED_BYTES` | ingest.rs:100 (env var), 138 (default) |
+| Body timeout | 300 s | `WEFT_INGEST_BODY_TIMEOUT_SECS` | ingest.rs:110 (env var), 118 (default) |
+
+### 1.4  Why absent
+
+A size-tiered selector was assumed unnecessary in the 1.0 design because all writes share one
+frame target (128 MiB) and the server-level ceilings already bound worst-case memory. The
+project has no use case yet that demands different encoding or concurrency for small versus
+large batches.
+
+### 1.5  Gap assessment
+
+- **Small-write overhead.** A 1-row batch pays the same validation and encode pipeline as a
+  10M-row batch. With server-side row ceiling at 10 M, the common case for client libraries
+  that buffer locally may frequently be small (hundreds of rows), but there is no lightweight
+  path.
+- **No concurrency back-pressure per size class.** A flood of large batches can exhaust the
+  inflight budget and starve small writes equally. A size-aware dispatcher could reserve
+  inflight capacity for small batches.
+- **No segment-size-aware compaction strategy.** Compaction (`squash_aspect_to_target_rows`,
+  `reconcile_overlaps`) applies the same algorithm regardless of segment size. A very large
+  segment could be excluded from merge to keep per-merge I/O bounded—but the ROB-20
+  `max_maintenance_output_bytes` and `max_maintenance_segment_bytes` bounds exist and already
+  cap that risk.
+
+### 1.6  Related existing work
+
+- `max_maintenance_output_bytes` / `max_maintenance_segment_bytes` (`segment_store.rs:474-498`)
+  — per-merge memory budgets, not per-batch size selection.
+- Issue #238 (public-surface freeze) covers any new public API items.
+
+---
+
+## 2  Interpolation window extension
+
+### 2.1  Claim
+
+> No window extension mechanism exists: the caller supplies the margin, and the read uses
+> `[start − margin, end + margin]` as-is. There is no extrapolation, no density-based extension,
+> and no fallback retry with a wider window.
+
+**Status: confirmed.**
+
+### 2.2  Code paths audited
+
+| Component | File | Line | Behaviour |
+|-----------|------|------|-----------|
+| Core interpolation (f64) | `weftdb/src/types/interpolate_range.rs:287` | `interpolate_range_f64` — reads `[start − margin, end + margin]` via `stored_window` (line 229). |
+| Core interpolation (BigDecimal) | `weftdb/src/types/interpolate_range.rs` | Same code path, operating on `BigDecimal` values. |
+| Stored window | `weftdb/src/types/interpolate_range.rs:180-188` | Struct `StoredWindow` with `from`, `to`, `unit`, `timestamps`, `values`. The window is exactly what the caller's start/end plus caller's margin produce. |
+| Margin default (HTTP) | `weft-server/src/stored_interpolate.rs` | Margin defaults to `end − start` when unset. The margin is a caller-supplied value, not an adaptive extension. |
+| MAX_KNOTS | `weftdb/src/types/interpolate_range.rs:184` | `MAX_KNOTS = 4 << 20` (≈4 million). A wider window is refused: `StoredWindowError::TooManyRows`. |
+| StoredWindowError | `weftdb/src/types/interpolate_range.rs:190+` | Two variants: `TooManyRows` (window exceeds `MAX_KNOTS` rows) and `NoSample` (window has no non-null value). Neither triggers a retry. |
+| HTTP routes | `compat/openapi/weftdb.json` lines 12800,13039+ | `GET /api/v1/storage/{aspect}/interpolate`, `.arrow`, `.csv`, `.ilp` — all accept `start`, `end`, optional `margin`. |
+| Server interpolate routes | `compat/openapi/weftdb.json:4994+` | `POST /api/v1/interpolate` — request body carries `margin`. |
+| Module doc | `interpolate_range.rs:1-20` | Describes margin purpose — spline needs samples outside window. |
+
+### 2.3  Public-surface note
+
+`SegmentStore::interpolate_range` and `interpolate_range_f64` are `pub` methods, so any new
+extension mechanism that touches the public API is surface-frozen under issue #238.
+
+### 2.4  Why absent
+
+The interpolation implementation assumes the caller knows the data density and supplies an
+appropriate margin. Once `TooManyRows` is hit, the caller is expected to narrow the margin or
+split the request. No adaptive widening exists because the spline quality would degrade as the
+window widens (the spline is local), and unbounded widening could exhaust the `MAX_KNOTS`
+budget without guaranteeing a result.
+
+### 2.5  Gap assessment
+
+- **No density-based margin.** If stored density is 1 row/hour and the query window is
+  1 day, the caller would need to supply a `margin` of days to get enough knots for the
+  spline. The error message in `StoredWindowError` tells the caller to "narrow the window
+  or the margin", which is the opposite of what a sparse dataset needs.
+- **No fallback retry.** `TooManyRows` and `NoSample` are terminal errors. There is no
+  retry-with-wider-window or retry-with-narrower-margin loop.
+- **No extrapolation.** Requesting `[start, end]` where no stored rows exist outside the
+  window yields `NoSample` with no fallback to nearest-neighbour or constant extrapolation.
+- **`MAX_KNOTS` is a single constant.** It is `pub` but not overridable by env var or
+  option. (`interpolate_range::MAX_KNOTS`, line 184). The DECISIONS.md line 3546 notes this
+  as an open point—drop it, turn it into an option, or keep it pub.
+
+### 2.6  Related existing work
+
+- Issue #238 (public-surface freeze) covers any new public API on `SegmentStore`.
+
+---
+
+## 3  Candidate slices
+
+All slices assume `origin/main` as base. No slice touches a `routine/*` or `loop/*` branch.
+No slice touches `weft-server/src/reconcile_daemon.rs`. No slice builds or runs `cargo`.
+
+### 3.1  Add a small-batch fast path in the ingest body parser (size-tiered write selector)
+
+- **Crate:** `weft-server` (ingest body parsing in `ingest.rs`)
+- **Size:** S
+- **Depends on:** nothing
+- **New public surface:** **no** — all new code is private to the HTTP handler module
+- **Description:** Before `ingest_points_inner` validates the full schema, check `IngestBody` byte
+  length. If below a threshold (e.g. 1 KiB), skip the decoded-byte budget check and the
+  inflight-bytes wait. The logic is fully private; no new env var if the threshold is a
+  `pub const` or a hardcoded constant. Surface-frozen? **No** (no new route or JSON schema
+  item).
+- **Owner-gated issues:** none
+- **Evidence needed:** `weft-server/src/ingest.rs` lines 63-138 for the limits; line 888 for
+  the handler entry.
+
+### 3.2  Expose a `max_knots` override on `SegmentStoreOptions` (interpolation window)
+
+- **Crate:** `weftdb`
+- **Size:** S
+- **Depends on:** nothing
+- **New public surface:** **yes** — `SegmentStoreOptions` is `pub` and adding a field is a
+  public-struct change. Blocked by #238.
+- **Description:** Add an `Option<usize>` field `max_interpolation_knots` to
+  `SegmentStoreOptions`. When `None` (default), use `MAX_KNOTS` as today. When set, use the
+  option's value. The interpolation read path (`interpolate_range.rs`) already checks
+  `MAX_KNOTS` at line 184; the slice plumbs the option through to that check.
+- **Owner-gated issues:** #238 (surface freeze)
+- **Evidence needed:** `interpolate_range.rs:184` for the constant; `segment_store.rs:418`
+  for `SegmentStoreOptions`.
+
+### 3.3  Add density-guided margin estimation on the server side (interpolation window)
+
+- **Crate:** `weft-server` (`stored_interpolate.rs`)
+- **Size:** M
+- **Depends on:** nothing public-surface (server-side only)
+- **New public surface:** **no** — all logic is in the HTTP handler module, private
+- **Description:** Before calling `SegmentStore::interpolate_range`, probe stored density by
+  calling `aspect_stats` (or a new cheap row-count query). If the density in
+  `[start, end]` is below a threshold (say, <10 knots per unit of `end − start`), widen the
+  margin proportionally so the spline gets at least a minimum number of knots, up to a
+  server-configured ceiling. Return the adjusted margin as a response header for
+  observability. No new env var if the threshold is a `pub const`.
+- **Owner-gated issues:** #892 (density estimation), #863 (probe-like queries)
+- **Evidence needed:** `stored_interpolate.rs` for the HTTP handler; `interpolate_range.rs:287`
+  for the core call; `weft-server/src/ingest.rs` for the server-side config pattern.
+
+### 3.4  Add a `/api/v1/storage/{aspect}/interpolate?minimum_knots` query parameter (interpolation window)
+
+- **Crate:** `weft-server` (`stored_interpolate.rs`)
+- **Size:** S
+- **Depends on:** 3.3 (the probe mechanism), but can be independent as a margin-multiplier
+- **New public surface:** **yes** — new query parameter on a stable route. Blocked by #238.
+- **Description:** Allow the caller to set a minimum number of knots the interpolation should
+  target. When the stored rows in `[start − margin, end + margin]` would fall below this,
+  the server widens the margin (up to a server ceiling) to try to hit the minimum. The
+  parameter is `minimum_knots` with a max of `MAX_KNOTS`.
+- **Owner-gated issues:** #238 (surface freeze), #873 (query-parameter schema decision),
+  #867 (route changes)
+- **Evidence needed:** `stored_interpolate.rs` for the handler; `interpolate_range.rs:184` for
+  `MAX_KNOTS`; `compat/openapi/weftdb.json:12800` for the route.
+
+### 3.5  Add a `WEFT_INGEST_SMALL_BATCH_BYTES` env var to gate the small-batch fast path (size-tiered write selector)
+
+- **Crate:** `weft-server`
+- **Size:** S
+- **Depends on:** 3.1 (the fast-path logic)
+- **New public surface:** **no** — env vars are not public surface
+- **Description:** Promote 3.1's hardcoded threshold to an env var
+  `WEFT_INGEST_SMALL_BATCH_BYTES` (default 1024). When the body is at or below that many
+  bytes, skip the inflight-bytes wait and the decoded-byte budget check. This lets operators
+  tune the fast path without a recompile.
+- **Owner-gated issues:** none
+- **Evidence needed:** `weft-server/src/ingest.rs:83-138` for the env-var pattern.
+
+### 3.6  Add a retry-with-wider-margin loop inside `interpolate_range_f64` (interpolation window)
+
+- **Crate:** `weftdb`
+- **Size:** M
+- **Depends on:** nothing — fully internal to `interpolate_range_f64`
+- **New public surface:** **no** — the retry is a loop inside an existing private function
+- **Description:** On `TooManyRows`, double the margin and retry once. On `NoSample`, widen
+  the margin to `end − start` (if not already) and retry once. Both retries log a warning and
+  return the new margin in a result-extension field (e.g. `interpolated_margin`). The retry
+  is bounded to one attempt to avoid unbounded loops.
+- **Owner-gated issues:** #238 (if the result-extension leaks into a pub struct), #951
+  (retry-loops that could affect correctness)
+- **Evidence needed:** `interpolate_range.rs:287` for the function body; `StoredWindowError`
+  types at lines 190+.
+
+### 3.7  Add a compaction-tier selector based on segment byte size (size-tiered write selector)
+
+- **Crate:** `weftdb` (segment_store.rs: merge/compaction paths)
+- **Size:** L
+- **Depends on:** nothing
+- **New public surface:** **yes** — `SegmentStoreOptions` field, or a new method on
+  `SegmentStore`. Blocked by #238.
+- **Description:** When `reconcile_overlaps` or `squash_aspect_to_target_rows` runs, classify
+  segments by byte size: small (< 1 MiB), medium (1 MiB–64 MiB), large (> 64 MiB). Use a
+  different merge policy per tier: small segments get full rewrites, medium segments get
+  bleed-merge (existing behaviour), large segments are excluded from merge unless they overlap.
+  This emulates the "small-segment full-rewrite" behaviour already present in
+  `reconcile_overlaps_default_policy_full_rewrites_small_segments` (test at line 5272).
+- **Owner-gated issues:** #238 (surface freeze), #827 (compaction policy), #873
+  (design-decision gating)
+- **Evidence needed:** `segment_store.rs:418-498` for `SegmentStoreOptions`;
+  `segment_store.rs:5272` for the existing small-segment test; `segment_store.rs:5176+` for
+  `reconcile_overlaps`.
+
+### 3.8  Add an `ingest-tier` request header (size-tiered write selector)
+
+- **Crate:** `weft-server` (ingest routes)
+- **Size:** S
+- **Depends on:** nothing
+- **New public surface:** **yes** — new header on existing routes. Blocked by #238.
+- **Description:** Accept an optional `X-Weft-Ingest-Tier` header (`realtime` | `batch` |
+  `bulk`). `realtime` skips the inflight-bytes wait and the row ceiling; `batch` uses current
+  behaviour; `bulk` uses a higher row ceiling (10× default, 100 M) and longer body timeout
+  (1500 s). The header is advisory; the server validates it and clamps to safe values.
+- **Owner-gated issues:** #238 (surface freeze), #867 (route changes), #915 (header schema
+  decisions)
+- **Evidence needed:** `weft-server/src/ingest.rs:63-138` for the limits pattern; routes at
+  `ingest.rs:888` for the handler.
+
+---
+
+## 4  Links to related documents
+
+- Write retry audit: `docs/research/client-poll-retry-register-audit.md`
+- Write retry issue: #361
+- Surface-freeze issue: #238
+- Owner-gated issues: #892, #863, #867, #827, #873, #951, #915
+- ROADMAP.md Phase 22 B resilience line
+- Existing resilience docs in `docs/research/` (client-poll retry, back-pressure, ID‑collision,
+  per-point-analysis wiring)
+
+---
+
+## 5  Summary
+
+| Sub-item | Gap | Risk | Existing work | Candidate slices |
+|----------|-----|------|---------------|------------------|
+| Size-tiered write selector | No size-class distinction in write path. Every batch pays full validation and encode regardless of size. | Small-batch overhead; no back-pressure per class. | Inflight budget, row ceiling, decoded-byte cap (all uniform). | 3.1 (S, no freeze), 3.5 (S, no freeze), 3.7 (L, frozen), 3.8 (S, frozen) |
+| Interpolation window extension | No adaptive margin, no density probe, no retry. `TooManyRows`/`NoSample` are terminal. | Sparse datasets cannot get a meaningful interpolation; operators must guess margins. | `MAX_KNOTS` constant, margin defaults to `end − start`. | 3.2 (S, frozen), 3.3 (M, no freeze), 3.4 (S, frozen), 3.6 (M, partial freeze) |
