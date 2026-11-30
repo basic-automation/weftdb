@@ -118,12 +118,21 @@ impl PipelineInputs for Database {
 		legacy_metadata_write(async move {
 			let db = self.get_pipeline_db(aspect_id).await?;
 			let db_path = self.get_pipeline_db_path(aspect_id).await?;
+
+			// Ensure the unique constraint exists before we start the write transaction.
+			// The dedupe-and-index runs first in its own immediate transaction because Turso
+			// rejects DDL inside BEGIN CONCURRENT. For fresh databases the constraint is
+			// inline in CREATE TABLE, so this is a no-op; for existing databases it collapses
+			// any pre-existing duplicates and then creates the unique index.
+			Aspect::ensure_pipeline_dictionary_constraint(&db).await?;
+
 			let conn = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
 			drop(db);
 
 			let now = Utc::now().timestamp_millis();
 
-			// Check if already exists
+			// Check if already exists (application-level guard for a friendly error message;
+			// the unique index is the store-level enforcement)
 			let check_sql = "SELECT 1 FROM pipeline_dictionaries WHERE dictionary_name = ? LIMIT 1";
 			let mut rows = conn.as_ref().query(check_sql, turso::params![dictionary_name]).await.map_err(|e| Error::DatabaseError(format!("Failed to check dictionary: {e}")))?;
 
