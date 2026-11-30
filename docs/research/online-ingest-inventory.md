@@ -49,8 +49,8 @@ The server runs several internal daemons, all of which read only **local storage
 | Reconcile daemon | Startup, `tokio::time::interval` | `WEFT_RECONCILE_INTERVAL_SECS` | 60 s | `weft-server/src/startup/daemons.rs:41-49` |
 | Backup daemon | Startup | `WEFT_BACKUP_INTERVAL_SECS` | 0 (disabled) | `weft-server/src/startup/daemons.rs:112-116` |
 | Idle handle sweep | Inside reconcile daemon tick | `WEFT_IDLE_HANDLE_SWEEP_SECS` | 300 s | `weft-server/src/startup/daemons.rs:89-95` |
-| Key reload watcher | Filesystem watch | None (inotify) | Always on | `weft-server/src/startup/daemons.rs:174-194` |
-| GPU calibration | One-shot at startup | `WEFT_GPU_CALIBRATE_ENV` | Disabled | `weft-server/src/startup/daemons.rs:174-194` |
+| Key reload watcher | Filesystem watch | None (inotify) | Always on | `weft-server/src/startup/daemons.rs:260-273` |
+| GPU calibration | One-shot at startup | `WEFT_GPU_CALIBRATE` (`GPU_CALIBRATE_ENV` is the Rust constant, `weft-server/src/gpu.rs:43`) | Disabled | `weft-server/src/startup/daemons.rs:280-294` |
 
 The reconcile daemon is the closest substrate. It ticks on a `tokio::time::interval`:
 
@@ -484,9 +484,9 @@ Each slice names the crate(s), an approximate size (`S` < 50 lines changed, `M` 
 
 | Issue | URL | Title | State |
 |---|---|---|---|
-| #361 | `gh issue view 361` | B-poll / B-retry / B-register (Phase 23 · absent) | CLOSED COMPLETED |
-| #849 | `gh issue view 849` | [SEAL-HASH1] legacy ledger key CRC-32 | CLOSED COMPLETED |
-| #823 | `gh issue view 823` | [SEAL-IDEM-HTTP] HTTP Idempotency-Key not threaded | CLOSED COMPLETED |
+| #361 | `gh issue view 361` | B-poll / B-retry / B-register (Phase 23 · absent) | CLOSED COMPLETED, `closedAt` 2026-11-22T17:56:04Z |
+| #849 | `gh issue view 849` | [SEAL-HASH1] legacy ledger key CRC-32 | CLOSED COMPLETED, `closedAt` 2026-11-22T09:04:26Z |
+| #823 | `gh issue view 823` | [SEAL-IDEM-HTTP] HTTP Idempotency-Key not threaded | CLOSED COMPLETED, `closedAt` 2026-11-19T12:43:19Z |
 | #803 | `gh issue view 803` | Legacy seal ingest: add caller-identity entry point | OPEN REOPENED |
 | #238 | `gh issue view 238` | Public surface declared and frozen | OPEN |
 | #867 | `gh issue view 867` | [B-ILP-2] ILP interop one-directional | OPEN |
