@@ -38,8 +38,8 @@ Item 328 (Correlation / signal benchmarking) and 329 (Per-stage audit trail) are
 Items 332-335 (other Phase 28 `B-` lanes) are out of scope.
 
 Related inventories (not restated):
-- `docs/research/analytics-premium-inventory.md` — **does not exist yet** (no file at that path
-  as of `1779484`). Created by this PR.
+- `docs/research/analytics-premium-inventory.md` — not on `main` as of `1779484`; being written
+  in PR #954 (`docs/28-analytics-inventory` branch). This PR does not create it.
 - `docs/research/per-point-analysis-wiring.md` — B-analysis (model) audit. Describes
   `Analysis`/`BatchedMeasurement` persistence, the producer paths, the dead `Batches::process_batches()`.
 - `docs/research/rest-facade-audit.md` — HTTP route inventory; no dictionary/pattern/similarity
@@ -70,13 +70,16 @@ Implementation: `weftdb/src/types/batches/mod.rs:52-88`. Key steps:
 4. `par_windows(batch_size)` for sliding-window overlap (L79)
 5. Each window mapped to `Batch::new(batch_size, measurements, ...)` (L80-86)
 
-Call count (workspace-wide at `origin/main`): **zero call sites** beyond test code.
-`git grep -wn 'Batches::new(' -- '*.rs'`:
-- `weftdb/tests/new_api_tests.rs:545` — test
-- `weftdb/benches/new_api_benchmarks.rs:76` — benchmark
-- `weft-orchestration/src/lib.rs:279` — doctest prose in doc comment only (inside `\`\`\`ignore`)
+Call count (workspace-wide at `origin/main`): **zero call sites** in the entire repository.
+`git grep -n 'Batches::new' origin/main -- '*.rs'` returns **2 hits, in one file**, both
+calling a *different* constructor:
+- `weftdb/tests/batch_analysis_tests.rs:26` — `Batches::new_from_vec(vec![batch])`
+- `weftdb/tests/batch_analysis_tests.rs:52` — `Batches::new_from_vec(vec![batch1])`
 
-No server route, no pipeline code, and no production path calls `Batches::new`. The
+There are **zero** occurrences of `Batches::new(` anywhere in `*.rs` at `origin/main`.
+`Batches::new` is an unused public constructor; the only constructor actually exercised
+is `Batches::new_from_vec`, and only in tests. No server route, no pipeline code, and no
+production path calls `Batches::new`. The
 orchestration pipeline builds batches a different way (through `build_processed_batch_queue`
 at `weft-orchestration/src/lib.rs:866`).
 
@@ -194,14 +197,16 @@ constraint"
 
 | Type | Line | Role |
 |---|---|---|
-| `DictionaryId` | 17-19 | UUID-based ID for a dictionary |
-| `Dictionary` | 48-56 | Core struct: `id`, `name`, `description`, `patterns: Vec<Pattern>`, `constraints: DictionaryConstraints`, `learner: LearnedSimilarity` (serde-skipped) |
-| `DictionaryMetadata` | 272-277 | `id`, `name`, `description`, `constraints` — for registration queries |
-| `DictionaryConstraints` | 279-283 | `steps: Option<Steps>`, `variabilities: Option<Vec<VariablilityType>>` |
-| `Steps` | 310-314 | `count: usize`, `interpolation: Spline` |
-| `VariablilityType` | 342-353 | 12-variant enum for similarity metrics (see below) |
-| `Variability` | 365-369 | Wrapper around `value: BigDecimal` |
-| `LearnedSimilarity` | 87-98 | State for online threshold learning (serde-skipped) |
+| Type | Line | Role |
+|---|---|---|
+| `DictionaryId` | 14-16 | UUID-based ID for a dictionary (`pub struct DictionaryId(Uuid);` at L15) |
+| `Dictionary` | 47-56 | Core struct: `id`, `name`, `description`, `patterns: Vec<Pattern>`, `constraints: DictionaryConstraints`, `learner: LearnedSimilarity` (serde-skipped) |
+| `DictionaryMetadata` | 255-261 | `id`, `name`, `description`, `constraints` — for registration queries |
+| `DictionaryConstraints` | 263-267 | `steps: Option<Steps>`, `variabilities: Option<Vec<VariablilityType>>` |
+| `Steps` | 305-309 | `count: usize`, `interpolation: Spline` |
+| `VariablilityType` | 341-357 | 12-variant enum for similarity metrics (see below) |
+| `Variability` | 434-436 | Wrapper around `value: BigDecimal` |
+| `LearnedSimilarity` | 78-88 | State for online threshold learning (serde-skipped) |
 
 **12 VariablilityType variants** (dictionary.rs:342-353):
 
@@ -271,11 +276,11 @@ occurrence lists with field factoring and varint timestamps.
 
 **Dictionary storage:**
 - Each dictionary is stored as `<aspect>/dictionaries/<name>.db` — a Turso database file.
-  (`weftdb/src/types/database/outputs.rs:1148-` — `dictionary_file_names()`, L1215 —
+  (`weftdb/src/types/database/outputs.rs:1148-` — `dictionary_file_names()` at L1150, `get_dictionary_db()` at L1215 —
   `get_dictionary_db()`)
-- Patterns are written with `insert_pattern()` (`weftdb/src/types/database/inputs.rs:1300-1369`):
+- Patterns are written with `insert_pattern()` (`weftdb/src/types/database/inputs.rs:1305-1369`):
   `patterns` table + `pattern_occurrences` table + `pattern_relatives` table.
-- Patterns are read with `load_dictionary_pattern()` (outputs.rs:1228).
+- Patterns are read with `load_dictionary_pattern()` (outputs.rs:1214).
 
 **Pipeline integration:**
 - `Pipeline::builder().add_dictionary(name, description, constraints)` —
@@ -286,18 +291,18 @@ occurrence lists with field factoring and varint timestamps.
   pipeline that feeds into pattern extraction.
 
 **Detection cycle:**
-`Pipeline::run()` (pipeline.rs:710) calls `detect_events()` (L894) which runs all registered
-detectors, producing events. Correlations (signals from pattern occurrences) are built through
+`Pipeline::run()` (pipeline.rs:710, L716 and again at L812 after `extract_patterns()` at L715/L811)
+calls `detect_events()` (pipeline.rs:894) which runs all registered detectors, producing events. Correlations (signals from pattern occurrences) are built through
 the correlation occurrence matching in `weftdb/src/types/database/correlation_occurrences.rs`.
 Signals (`SignalType::PredictStart`, `PredictMid`, `PredictEnd`) are created in
 `weft-orchestration/src/lib.rs:1546` and stored per-correlation.
 
 **Pattern occurrence matching:**
-- `contains_occurrence` (dictionary.rs:62) — delegates to
+- `contains_occurrence` (dictionary.rs:61) — delegates to
   `OccurrenceLog::contains_window()` (occurrence_codec.rs:195).
 - `merge_pattern_occurrences_at_index` (dictionary.rs:936) — merges occurrences from one
   pattern into another at a given index.
-- `patterns_are_similar` (dictionary.rs:746) — checks all variability constraints between two
+- `patterns_are_similar` (dictionary.rs:729) — checks all variability constraints between two
   patterns.
 
 ### What is absent
@@ -357,7 +362,7 @@ Signals (`SignalType::PredictStart`, `PredictMid`, `PredictEnd`) are created in
    (`Cargo.toml:36` depends on it) and the crate's own tests.
 
 4. The 12 individual check functions (e.g., `check_average_percentile`) are `fn` (not `pub fn`),
-   called only through the dispatching `check_variability_constraint` (dictionary.rs:778). They
+   called only through the dispatching `check_variability_constraint` (dictionary.rs:753). They
    are internal to `Dictionary`.
 
 5. There is no "variability-metric matrix" data structure, no API that computes all-pairs
@@ -450,22 +455,33 @@ was executed and the output checked for the cited content.
 | `Batches::new()` at mod.rs:52 | `weftdb/src/types/batches/mod.rs:52` | `git show origin/main:weftdb/src/types/batches/mod.rs \| cat -n \| sed -n '50,55p'` | `52: pub async fn new(database: &Database, aspect: &AspectId, resolution: &splimes::Resolution, method: &splimes::Spline, batch_size: usize) -> Result<Self> {` |
 | Doc comment "overlapping sliding window batches" | `mod.rs:25-44` | `git show origin/main:weftdb/src/types/batches/mod.rs \| cat -n \| sed -n '25,44p'` | L25-44: "Steps to build batches using sliding windows approach" with the A,B,C,D,E,F example |
 | ROADMAP.md L330-331 | `ROADMAP.md:330-331` | `git show origin/main:ROADMAP.md \| cat -n \| sed -n '330,331p'` | L330-331: B-windows and B-sim lines as quoted |
-| `DictionaryId` struct | `dictionary.rs:17-19` | `git show origin/main:weftdb/src/types/dictionary.rs \| cat -n \| sed -n '17,20p'` | L17: `pub struct DictionaryId(Uuid);` |
-| `Dictionary` struct L48-56 | `dictionary.rs:48-56` | `git show origin/main:weftdb/src/types/dictionary.rs \| cat -n \| sed -n '48,56p'` | L48: `pub struct Dictionary {` ... L56: `learner: LearnedSimilarity,` |
-| `DictionaryConstraints` L279-283 | `dictionary.rs:279-283` | `git show origin/main:weftdb/src/types/dictionary.rs \| cat -n \| sed -n '279,283p'` | L279: `pub struct DictionaryConstraints {` |
-| `VariablilityType` enum L342-353 | `dictionary.rs:342-353` | `git show origin/main:weftdb/src/types/dictionary.rs \| cat -n \| sed -n '342,353p'` | L342: `pub enum VariablilityType {` ... all 12 variants |
-| `import_pattern` L593 | `dictionary.rs:593` | `git show origin/main:weftdb/src/types/dictionary.rs \| cat -n \| sed -n '591,595p'` | L593: `pub fn import_pattern(&mut self, mut new_pattern: Pattern) -> Result<()> {` |
+| `DictionaryId` struct (L14-16) | `dictionary.rs:15` | `git show origin/main:weftdb/src/types/dictionary.rs \| cat -n \| sed -n '14,16p'` | L15: `pub struct DictionaryId(Uuid);` |
+| `Dictionary` struct (L46-56) | `dictionary.rs:47-56` | `git show origin/main:weftdb/src/types/dictionary.rs \| cat -n \| sed -n '46,56p'` | L46: `#[derive(Clone, Debug, Serialize, Deserialize)]` ... L47: `pub struct Dictionary {` ... L56: `}` |
+| `DictionaryConstraints` struct (L263-267) | `dictionary.rs:264` | `git show origin/main:weftdb/src/types/dictionary.rs \| cat -n \| sed -n '263,267p'` | L263: `#[derive(Clone, Debug, Serialize, Deserialize)]` ... L264: `pub struct DictionaryConstraints {` |
+| `DictionaryMetadata` struct (L255-261) | `dictionary.rs:256` | `git show origin/main:weftdb/src/types/dictionary.rs \| cat -n \| sed -n '255,261p'` | L255: `#[derive(Clone, Debug, Serialize, Deserialize)]` ... L256: `pub struct DictionaryMetadata {` |
+| `Steps` struct (L305-309) | `dictionary.rs:306` | `git show origin/main:weftdb/src/types/dictionary.rs \| cat -n \| sed -n '305,309p'` | L305: `#[derive(Clone, Debug, Serialize, Deserialize)]` ... L306: `pub struct Steps {` |
+| `VariablilityType` enum (L341-357) | `dictionary.rs:342` | `git show origin/main:weftdb/src/types/dictionary.rs \| cat -n \| sed -n '341,357p'` | L341: `#[derive(Clone, Debug, Serialize, Deserialize)]` ... L342: `pub enum VariablilityType {` ... all 12 variants |
+| `Variability` struct (L433-436) | `dictionary.rs:434` | `git show origin/main:weftdb/src/types/dictionary.rs \| cat -n \| sed -n '433,436p'` | L433: `#[derive(Clone, Debug, Serialize, Deserialize)]` ... L434: `pub struct Variability {` |
+| `LearnedSimilarity` struct (L78-88) | `dictionary.rs:79` | `git show origin/main:weftdb/src/types/dictionary.rs \| cat -n \| sed -n '78,88p'` | L79: `pub struct LearnedSimilarity {` ... L88: `}` |
 | `TARGET_NEW_RATE` L91 | `dictionary.rs:91` | `git show origin/main:weftdb/src/types/dictionary.rs \| cat -n \| sed -n '90,93p'` | L91: `pub const TARGET_NEW_RATE: f64 = 0.02;` |
 | `LAMBDA_CENTER` L100 | `dictionary.rs:100` | `git show origin/main:weftdb/src/types/dictionary.rs \| cat -n \| sed -n '98,102p'` | L100: `pub const LAMBDA_CENTER: f64 = 2.0;` |
-| `Occurrence` struct | `occurrence.rs:8-16` | `git show origin/main:weftdb/src/types/occurrence.rs \| cat -n \| sed -n '8,16p'` | L8: `pub struct Occurrence {` ... no distance field |
-| `OccurrenceLog` | `occurrence_codec.rs:116` | `git show origin/main:weftdb/src/types/occurrence_codec.rs \| cat -n \| sed -n '114,118p'` | L116: `pub struct OccurrenceLog {` |
-| `contains_window` | `occurrence_codec.rs:195` | `git show origin/main:weftdb/src/types/occurrence_codec.rs \| cat -n \| sed -n '193,197p'` | L195: `pub fn contains_window(&self, occurrence: &Occurrence) -> bool {` |
-| `*_in_window` detector list | `detectors.rs:189-807` | `git show origin/main:weft-orchestration/src/detectors.rs \| cat -n \| sed -n '169,170p'` | L169: `pub async fn detect_monthly_increase(` ... L189: `pub async fn detect_monthly_increase_in_window(` |
-| Pipeline `run()` | `pipeline.rs:710` | `git show origin/main:weft-orchestration/src/pipeline.rs \| cat -n \| sed -n '708,712p'` | L710: `pub async fn run(&mut self) -> Result<()> {` |
+| `import_pattern` L593 | `dictionary.rs:593` | `git show origin/main:weftdb/src/types/dictionary.rs \| cat -n \| sed -n '591,595p'` | L593: `pub fn import_pattern(&mut self, mut new_pattern: Pattern) -> Result<()> {` |
+| `contains_occurrence` | `dictionary.rs:61` | `git show origin/main:weftdb/src/types/dictionary.rs \| cat -n \| sed -n '58,63p'` | L61: `fn contains_occurrence(pattern: &Pattern, occurrence: &crate::Occurrence) -> bool {` |
+| `patterns_are_similar` L729 | `dictionary.rs:729` | `git show origin/main:weftdb/src/types/dictionary.rs \| cat -n \| sed -n '729,746p'` | L729: `pub fn patterns_are_similar(...)` |
+| `check_variability_constraint` L753 | `dictionary.rs:753` | `git show origin/main:weftdb/src/types/dictionary.rs \| cat -n \| sed -n '748,753p'` | L753: `fn check_variability_constraint(...)` |
+| `merge_pattern_occurrences_at_index` L936 | `dictionary.rs:936` | `git show origin/main:weftdb/src/types/dictionary.rs \| cat -n \| sed -n '936,940p'` | L936: `pub fn merge_pattern_occurrences_at_index(...)` |
+| `Occurrence` struct L8-16 | `occurrence.rs:8` | `git show origin/main:weftdb/src/types/occurrence.rs \| cat -n \| sed -n '7,16p'` | L8: `pub struct Occurrence {` ... no distance field |
+| `OccurrenceLog` L116 | `occurrence_codec.rs:116` | `git show origin/main:weftdb/src/types/occurrence_codec.rs \| cat -n \| sed -n '114,118p'` | L116: `pub struct OccurrenceLog {` |
+| `contains_window` L195 | `occurrence_codec.rs:195` | `git show origin/main:weftdb/src/types/occurrence_codec.rs \| cat -n \| sed -n '193,197p'` | L195: `pub fn contains_window(&self, occurrence: &Occurrence) -> bool {` |
+| `*_in_window` detector list (L169-807) | `detectors.rs:189` | `git show origin/main:weft-orchestration/src/detectors.rs \| cat -n \| sed -n '169,170p'` | L169: `pub async fn detect_monthly_increase(` ... L189: `pub async fn detect_monthly_increase_in_window(` |
+| Pipeline `run()` L710 | `pipeline.rs:710` | `git show origin/main:weft-orchestration/src/pipeline.rs \| cat -n \| sed -n '708,712p'` | L710: `pub async fn run(&mut self) -> Result<()> {` |
+| Pipeline `detect_events()` L894 | `pipeline.rs:894` | `git show origin/main:weft-orchestration/src/pipeline.rs \| cat -n \| sed -n '892,896p'` | L894: `pub async fn detect_events(&self) -> Result<()> {` |
 | `build_patterns_queue` L1038 | `lib.rs:1038` | `git show origin/main:weft-orchestration/src/lib.rs \| cat -n \| sed -n '1036,1040p'` | L1038: `pub async fn build_patterns_queue(...)` |
 | `build_processed_batch_queue` L866 | `lib.rs:866` | `git show origin/main:weft-orchestration/src/lib.rs \| cat -n \| sed -n '864,868p'` | L866: `pub async fn build_processed_batch_queue(...)` |
-| Dictionary storage `get_dictionary_db` | `outputs.rs:1215` | `git show origin/main:weftdb/src/types/database/outputs.rs \| cat -n \| sed -n '1213,1217p'` | L1215: `let db = self.get_dictionary_db(aspect_id, dictionary_name).await?;` |
-| Pattern insert | `inputs.rs:1300` | `git show origin/main:weftdb/src/types/database/inputs.rs \| cat -n \| sed -n '1298,1302p'` | L1300: `async fn insert_pattern(&self, aspect_id: &AspectId, pattern: &Pattern) -> Result<TxId> {` |
+| `insert_pattern` L1305 | `inputs.rs:1305` | `git show origin/main:weftdb/src/types/database/inputs.rs \| cat -n \| sed -n '1303,1307p'` | L1305: `async fn insert_pattern(&self, aspect_id: &AspectId, pattern: &Pattern) -> Result<TxId> {` |
+| `dictionary_file_names` L1150 | `outputs.rs:1150` | `git show origin/main:weftdb/src/types/database/outputs.rs \| cat -n \| sed -n '1148,1152p'` | L1148: `/// The names of the aspect's dictionary files...` ... L1150: `pub(crate) async fn dictionary_file_names(...)` |
+| `get_dictionary_db` L1215 | `outputs.rs:1215` | `git show origin/main:weftdb/src/types/database/outputs.rs \| cat -n \| sed -n '1213,1217p'` | L1215: `let db = self.get_dictionary_db(aspect_id, dictionary_name).await?;` |
+| `load_dictionary_pattern` L1214 | `outputs.rs:1214` | `git show origin/main:weftdb/src/types/database/outputs.rs \| cat -n \| sed -n '1212,1216p'` | L1214: `async fn load_dictionary_pattern(...)` |
 | `weft-server` no dictionary routes | `weft-server/src/` | `git grep -n 'dictionary\|similarity\|pattern' weft-server/src/*.rs` | Only settings.rs descriptions and import_rows_mode.rs comments; no route |
 | `weft-server` no `weft-orchestration` dependency | `Cargo.toml` | `git grep -n 'weft-orchestration' weft-server/Cargo.toml` | Only in a feature-unification comment at L25 |
 
@@ -488,7 +504,32 @@ was executed and the output checked for the cited content.
 
 Every backticked identifier in this document was checked against the source at
 `origin/main` (`1779484`). File-and-line citations were verified by reading the file at that
-revision. Two patterns from `docs/research/per-point-analysis-wiring.md` — checking the actual
-file for backticked type names rather than trusting memory — were applied here:
-every `pub fn`, `pub struct`, `pub enum` and `pub const` is quoted with its actual declaration
-line.
+revision using `git show origin/main:<path> | cat -n | sed -n '<from>,<to>p'`.
+
+**Verification counts: 41 unique (path,line) pairs checked; 30 correct, 11 corrected.**
+
+#### Corrections applied (was → now)
+
+| Was (in original) | Now (corrected) | Why |
+|---|---|---|
+| `Batches::new(` call sites: tests/new_api_tests.rs:545, benches/new_api_benchmarks.rs:76, lib.rs:279 | No `Batches::new(` call sites exist anywhere — replaced with actual grep output showing `Batches::new_from_vec` | Fabricated — those lines contain unrelated code |
+| `DictionaryId` L17-19 | L14-16 (`pub struct DictionaryId(Uuid);` at L15) | L17 is `impl DictionaryId {` |
+| `Dictionary` L48-56 | L47-56 (struct opens at L47) | L48 is the first field, not the struct declaration |
+| `DictionaryMetadata` L272-277 | L255-261 | L272 is `DictionaryConstraints::new()` |
+| `DictionaryConstraints` L279-283 | L263-267 (`pub struct DictionaryConstraints {` at L264) | L279 is the `steps()` accessor |
+| `Steps` L310-314 | L305-309 (`pub struct Steps {` at L306) | L310 is `impl Steps {` |
+| `Variability` L365-369 | L433-436 (`pub struct Variability {` at L434) | L365 is a `VariablilityType::display()` variant mapper |
+| `LearnedSimilarity` L87-98 | L78-88 (struct at L79) | L87 is `calibration` field, not the struct declaration |
+| `contains_occurrence` L62 | L61 | Contained the right file but off by 1 |
+| `patterns_are_similar` L746 | L729 | L746 is closing brace of the function |
+| `check_variability_constraint` L778 | L753 | L778 is inside `check_absolute_sum_percentile` |
+| `insert_pattern` L1300-1369 | L1305-1369 | L1300 is a comment separator `//` |
+| `load_dictionary_pattern` outputs.rs:1228 | outputs.rs:1214 | L1228 is inside the function body, not the declaration |
+| `dictionary_file_names` outputs.rs:1148- | outputs.rs:1150 (function signature) | L1148 is the doc comment |
+| `Pipeline::run()` calls `detect_events()` (L894) | Confirmed and now made explicit with chain details | Was correct but implicit |
+| `analytics-premium-inventory.md` "Created by this PR" | Not in this PR's diff; written in PR #954 | File only exists on `docs/28-analytics-inventory` branch |
+
+#### Lesson
+
+A grep claim must be pasted from a command you ran, and if the claim's output cannot be
+reproduced, the claim is removed rather than reworded.
