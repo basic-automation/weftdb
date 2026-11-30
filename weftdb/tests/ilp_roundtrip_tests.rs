@@ -251,17 +251,17 @@ async fn refuse_non_finite_no_partial_write() -> Result<()> {
 async fn store_layer_refusal_does_not_leak() -> Result<()> {
 	let (_dir, db) = setup().await?;
 	let subject = db.observe_subject("s").await?;
-	let aspect = db.track_aspect(&subject.id(), "refusal_falsifiable", &splimes::Resolution::Milliseconds, None).await?;
+	let aspect_id = db.track_aspect(&subject.id(), "refusal_falsifiable", &splimes::Resolution::Milliseconds, None).await?.id();
 
 	// ── Seed valid measurements ──
 	let inputs = vec![InputMeasurement::new(Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap(), bd("1.0")), InputMeasurement::new(Utc.with_ymd_and_hms(2024, 1, 1, 0, 1, 0).unwrap(), bd("2.0"))];
 	let dataset = DatasetId::new();
-	db.batch_capture_measurements(aspect.id(), dataset, inputs).await?;
+	db.batch_capture_measurements(aspect_id, dataset, inputs).await?;
 
 	// ── Snapshot store state before the failing batch ──
-	let raw_before = raw_count(&db, &aspect.id()).await?;
-	let unproc_before = db.count_unprocessed_batches(&aspect.id()).await?;
-	let proc_before = db.count_processed_batches(&aspect.id()).await?;
+	let raw_before = raw_count(&db, &aspect_id).await?;
+	let unproc_before = db.count_unprocessed_batches(&aspect_id).await?;
+	let proc_before = db.count_processed_batches(&aspect_id).await?;
 
 	// ── Build a Batch that fails diagnose_precondition (ZeroSpan) ──
 	// Two points with the same amplitude → amplitude span = 0.
@@ -272,7 +272,7 @@ async fn store_layer_refusal_does_not_leak() -> Result<()> {
 	bm1.set_vector(MeasurementVector::new(bd("20"), bd("100"))); // same amplitude
 
 	let db_info = db.get_database_info().await?;
-	let mut batch = Batch::new(2, vec![bm0, bm1], splimes::Resolution::Minutes, aspect.id(), db_info);
+	let mut batch = Batch::new(2, vec![bm0, bm1], splimes::Resolution::Minutes, aspect_id, db_info);
 
 	// ── Confirm the precondition failure ──
 	assert_eq!(batch.diagnose_precondition(), Some(BatchFailureReason::ZeroSpan));
@@ -283,17 +283,17 @@ async fn store_layer_refusal_does_not_leak() -> Result<()> {
 	// ── Insert the batch into the unprocessed queue, as the normal
 	//     batch-creation code would ──
 	let batch_id = *batch.batch_id();
-	db.batch_insert_unprocessed_batches(&aspect.id(), vec![batch]).await?;
+	db.batch_insert_unprocessed_batches(&aspect_id, vec![batch]).await?;
 
 	// Since we never reached `process`, the batch is still in the
 	// unprocessed queue.  Now clean it up via the same path that
 	// `build_processed_batch_queue_with_report` uses for failures.
-	db.remove_failed_unprocessed_batches(&aspect.id(), &[batch_id]).await?;
+	db.remove_failed_unprocessed_batches(&aspect_id, &[batch_id]).await?;
 
 	// ── Assert store state is unchanged ──
-	assert_eq!(raw_count(&db, &aspect.id()).await?, raw_before, "raw measurements unchanged");
-	assert_eq!(db.count_unprocessed_batches(&aspect.id()).await?, unproc_before, "unprocessed batches unchanged");
-	assert_eq!(db.count_processed_batches(&aspect.id()).await?, proc_before, "processed batches unchanged");
+	assert_eq!(raw_count(&db, &aspect_id).await?, raw_before, "raw measurements unchanged");
+	assert_eq!(db.count_unprocessed_batches(&aspect_id).await?, unproc_before, "unprocessed batches unchanged");
+	assert_eq!(db.count_processed_batches(&aspect_id).await?, proc_before, "processed batches unchanged");
 
 	Ok(())
 }
