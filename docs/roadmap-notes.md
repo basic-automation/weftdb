@@ -1316,3 +1316,16 @@ freeze runs to 1.0. The box therefore stays unticked.
 #872, that branch and `perf/872-idle-sweep-tick` are two implementations of the same wiring. Neither is
 merged and no conflict exists yet; the choice of which lands is a human call, recorded under "Needs human"
 in `DECISIONS.md`.
+
+## 2026-11-30 — #916 option C: what a control-plane backup is (Phase 28)
+
+Docs-only slice: documented that `pipeline.db` is per-aspect at `<store>/<db>/<subject>/<aspect>/pipeline.db`
+(resolver at `weftdb/src/types/database/config.rs:18`, `:136–139`) and that a control-plane backup (the four
+`CONTROL_PLANE_FILES` at `weftdb/src/types/backup.rs:383`, validated as an exact set at `:590–591`) never
+covers it. The operator procedure for a complete backup (control-plane snapshot + per-aspect directory
+snapshot or explicit `pipeline.db` copy) was added to `docs/operations.md`. The decision section was appended
+to `docs/research/backup-coverage-pipeline-db.md` with the per-aspect citations, the structural reason option
+A was rejected, and a pointer to #951 for the code half once #238 lifts.
+
+**Code half deferred to #951** — per-aspect `ManifestFile` entries, new manifest format version, and a restore
+path that recreates aspect subdirectories. Blocked on the #238 surface freeze.
