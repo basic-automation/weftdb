@@ -3,6 +3,117 @@
 Judgement calls made while working the 1.0 buildout, where the instruction set was silent or
 self-conflicting and the choice is not visible in the diff.
 
+## 2026-11-30 — Pipeline run history is append-only run records, not change-log events (#944, #915, #916)
+
+**Context.** Phase 28's B-snapshot lane had three open questions at once: what shape pipeline run
+history takes (#944), which seam carries the per-stage write (#915), and how `pipeline.db` gets backed
+up (#916). This is a cross-crate design call, so it went to the `oracle` (consult `25de60af`) before it
+was recorded here, per the rule about escalating significant judgement calls. All three rulings are
+accepted.
+
+**Decision (verbatim, also posted on #944, which closed as decided).**
+
+> "Pipeline run history lives as append-only run records, not change-log events; the aggregate
+> `pipeline_state` row is derived state, and destructive mutation is already audited by
+> `pipeline_delete_audit`."
+
+`segment_changes` therefore stays data-only: it is created at `weftdb/src/types/migrations.rs:370`, written
+at `weftdb/src/types/index_txn.rs:668`, pruned by `delete_changes` (`:678`) and its only consumer is batch
+building (`build_incremental_from_change_log`,
+`weft-orchestration/src/batch_utils/load_unprocessed_batch_queue.rs:261`), so pipeline transitions would
+live under a consumer that prunes them and keys on segment epochs. A parallel change-log-shaped table is
+rejected too: new public surface during the #238 freeze, duplicating what run records say directly.
+
+**The ambiguity I resolved, and a contradiction I found in my own issue.** #915's body proposed a first
+slice "with no new public surface" (write a per-stage row from inside the existing `Database` pipeline
+transactions). That cannot be built: stage boundaries exist only in `weft-orchestration`, and
+`save_pipeline_state(&PipelineState)` (`weftdb/src/types/database/pipeline.rs:46`) carries only
+`{last_run, run_count, version}` — stage `(status, duration, error)` reaches no public boundary at all. The
+only seam is a new **defaulted method on the public `PipelineInputs` trait**, which is the shape merged
+decision **#919 (`4184bca`)** already chose, and a defaulted trait method is itself public surface. So #915
+is #238-gated and must not be described as surface-free. #937's precedent does not supply a workaround:
+it wrote its audit from *inside* `delete_pipeline`, where the aggregate was already in scope, and moved
+nothing across a boundary. **Nothing executable lands for #915 today**: landing the `pipeline_run_records`
+DDL on its own would seed an unreferenced table, which is a false tick against the roadmap rule that a
+tick asserts the world state.
+
+**A structural error in how I had framed #916.** Pipeline state is **per-aspect** —
+`Database::aspect_pipeline_db_path` (trait `weftdb/src/types/database/traits/config.rs:33`, impl
+`weftdb/src/types/database/config.rs:136-139`; `PIPELINE_DB_FILENAME` at
+`weftdb/src/types/database/config.rs:18`) — while `CONTROL_PLANE_FILES`
+(`weftdb/src/types/backup.rs:383`) is four databases at the **store root**, and `ManifestFile.name` is a
+single `String` (`weftdb/src/types/backup.rs:485`). "Add `pipeline.db` as a fifth control-plane name" is
+structurally incoherent, not merely freeze-blocked. Chosen instead: **option C now** — document that a
+control-plane backup is *not* a pipeline-state backup, plus the operator procedure (copy each
+`{aspect_dir}/pipeline.db` with its aspect directory), shipped as PR #952; **option B later** — a separate
+per-aspect pipeline backup path with its own manifest, filed as the surface ticket **#951** and blocked on
+#238; **option A rejected**, and if it is ever revived it must not mutate `CONTROL_PLANE_FILES` in place:
+add `CONTROL_PLANE_FILES_V1/_V2` and branch `BackupManifest::read` on `manifest.format`, keeping
+`MANIFEST_FORMAT` at `weftdb-control-plane-backup/1` until a `/2` is actually needed.
+
+**Board consequence.** #944 closed, #915 and #916 kept open (their titles assert capabilities the code
+does not have yet), B-snapshot stays `[ ]` in `ROADMAP.md`.
+
+## 2026-11-30 — Holding all four of my open PRs until the other loop's repair lands, and keeping worker slots empty
+
+**Context.** The merge rule for worker output is "reviewer `OK` and CI green". `main` is `1779484`, which
+does not parse (the duplicated `if` at `weft-server/src/reconcile_daemon.rs:584-585`, recorded in the entry
+below), so every cargo leg on every PR — including docs-only ones — is red for that reason and no gate is
+readable. PR #948 (`loop/fixforward-1592`) is the other loop's repair of exactly that line.
+
+**Decision.** Do not merge, rebase or pile on: #949 (#918's unique index, reviewed and hand-fixed), #950
+(this docs branch), #952 (#916 option C docs) and #953 (#868's falsifiable store-level refusal) all wait
+for #948, then rebase and merge on green gates. Merging onto an unparseable `main` would push a commit
+whose gates nobody can read, and would look like a green merge that is not evidence of anything. Same
+reasoning for the worker slots: implementation slices in this window accumulate PRs whose CI verdict is
+unobtainable, and a branch cut off a red `main` inherits the failure before it writes a line. Docs/test-only
+work already in flight was finished rather than abandoned.
+
+**Needs human.** If #948 stalls, the entire repair is deleting `weft-server/src/reconcile_daemon.rs:585`
+(one duplicated line). It is the other loop's branch, and the shared-repository rule forbids me from
+fixing, rebasing, merging or closing it, so this needs a human hand.
+
+## 2026-11-30 — While `main` cannot compile, the feature-matrix job is the only gate that shows my own Rust errors
+
+**What the failure looked like.** `error[E0599]: no method named `list_pipeline_dictionaries` found for
+struct `weftdb::Database` in the current scope` at
+`weftdb/tests/pipeline_dictionary_unique_tests.rs:51:21`, with the cascade `no method named `len` found
+for type `!`` (`:52`), `cannot index into a value of type `!`` (`:53`), `no method named `contains` found
+for type `!``, and the notes `-D method-call-on-diverging-infer-var implied by -D warnings` plus "this was
+previously accepted by the compiler but is being phased out". Those four errors appeared **only** in
+`feature matrix :: Check default features alone (no workspace feature unification)` — the one job that
+compiles a crate in isolation, which is what makes it the diagnostic while every workspace job is blinded
+by `main`.
+
+**Cause and the reasoning that was a dead end.** `list_pipeline_dictionaries` is declared on the
+`PipelineOutputs` trait (`weftdb/src/types/database/traits/pipeline.rs:55`) while
+`add_pipeline_dictionary`/`remove_pipeline_dictionary` are on `PipelineInputs` (`:24`, `:27`), and the test
+imported only `PipelineInputs`. Feature-gating was a red herring (`impl PipelineInputs for Database` at
+`weftdb/src/types/database/pipeline.rs:15` has no cfg gate, `weftdb/Cargo.toml` has no `default` feature),
+and a text grep cannot tell an unused trait import from one used only for its methods. The decisive
+question is which trait **declares** each called method. Fix is one import line, pushed as #949 head
+`1aa1ad3`.
+
+## 2026-11-30 — #868's unfalsifiable assertion: scheduled at review time, then built as #953
+
+**Context.** The ILP round-trip suite merged with
+`assert_eq!(raw_count(&db, &aspect.id()).await?, 0, "no rows ingested after a NaN refusal")` in
+`refuse_non_finite_no_partial_write`, but the refusal happens inside `parse_points` in
+`weft-line-protocol`, before anything is handed to a store — so that store-level assertion cannot fail no
+matter what the store does.
+
+**Decision.** I did not call the PR `BLOCK` (the suite's other tests are real) and did not patch it inline:
+a review-time inline fix would have swapped a passing-but-vacuous assertion for an unverified one written
+from memory of APIs I could not compile here. Instead it became a follow-up brief
+(`.briefs/868-falsifiable.md`) and PR #953, whose test `store_layer_refusal_does_not_leak` drives a refusal
+that *does* reach the store — a zero-span batch diagnosed by
+`Batch::diagnose_precondition() == Some(BatchFailureReason::ZeroSpan)`, forced with
+`batch.process().expect_err("zero-span batch must fail to process")`, inserted by
+`batch_insert_unprocessed_batches` and cleaned up by `remove_failed_unprocessed_batches` — then asserts the
+raw, unprocessed and processed counts are unchanged, and fails if the cleanup step is removed. The
+reviewer confirmed every API it calls exists at `origin/main` with the arity used. #868 stays referenced,
+not closed, until #953 merges.
+
 ## 2026-11-30 — One named unique index for `pipeline_dictionaries.dictionary_name`, not inline `UNIQUE` (#918)
 
 **Context.** The brief asked for "a unique constraint" on `pipeline_dictionaries(dictionary_name)`, and
