@@ -136,7 +136,7 @@ window widens (the spline is local), and unbounded widening could exhaust the `M
 budget without guaranteeing a result.
 
 One asymmetry the audit surfaced: the widening knob (`margin`) is unbounded while the read cap
-(`MAX_KNOTS`) is a private constant, so the only protection against a request that asks the
+(`MAX_KNOTS`) is a `pub` constant that no caller can override, so the only protection against a request that asks the
 server to read a very wide window is that constant. That is a gap independent of whether any
 adaptive extension ever lands — see slice 3.9.
 
@@ -198,7 +198,7 @@ No slice touches `weft-server/src/reconcile_daemon.rs`. No slice builds or runs 
 > Revised after review: the row limit is already a **parameter** of `stored_window_capped`
 > (`weftdb/src/types/interpolate_range.rs:234`, used at :243/:246), so the freeze-free half of this
 > slice is threading a per-store value to that one call site. What stays frozen is widening
-> `MAX_KNOTS` (:184, private) into anything a caller can name.
+> `MAX_KNOTS` (:184, `pub` but not configurable) into anything a caller can name.
 
 - **Crate:** `weftdb`
 - **Size:** S
@@ -268,7 +268,7 @@ No slice touches `weft-server/src/reconcile_daemon.rs`. No slice builds or runs 
 ### 3.9  Bound the interpolation read window independent of `MAX_KNOTS` (interpolation window)
 
 - **Goal:** reject an interpolation request whose requested window is beyond what the store will
-  read, instead of relying on the private `MAX_KNOTS` constant to refuse it after the read is
+  read, instead of relying on the `pub` but non-configurable `MAX_KNOTS` constant to refuse it after the read is
   planned.
 - **Crate:** `weftdb` (`segment_store.rs`, `interpolate_range.rs`); the server handler
   (`weft-server/src/stored_interpolate.rs:87, 174`) needs no change.
@@ -427,6 +427,13 @@ claimed an env var or cap did not exist when it does.
 | 1.3 table | Points-route `IngestTarget` construction said `:895` | Actual line is `:888` (the `IngestTarget` is passed inline in `ingest_points_inner(IngestTarget { ... })`) |
 | 1.6 | Counted "four" env-driven store knobs and claimed `max_maintenance_op_seconds` has "no environment override" | Five store knobs are env-driven including `WEFT_MAINTENANCE_MAX_OP_SECONDS`, read at `segment_store.rs:629`'s `from_env` call |
 | 2.2, 2.5, new §3.10 | Missing the storage-route `interpolate.ilp` gap | Added to §2.2 table note, §2.5 gap bullet, and §3.10 as a frozen candidate slice |
+
+### Corrections applied after the round-2 review
+
+| § | What was wrong | Correction |
+|---|----------------|------------|
+| 2.2 | Table row still said `max_maintenance_op_seconds` had "no env override found" after §1.6 was corrected | It has `WEFT_MAINTENANCE_MAX_OP_SECONDS`: parsed by `maintenance_op_seconds_from` at `weftdb/src/types/segment_store.rs:573-579` and read in `from_env` at `:629`. The narrower claim that `max_downsample_buckets` (:454) and `max_point_batch` (:461) have no environment override stands — `from_env` leaves both at their `DEFAULT_*` constants |
+| 2.4, 3.2, 3.9 | Called `MAX_KNOTS` a **private** constant, contradicting §2.5 | `pub const MAX_KNOTS: usize = 4 << 20;` at `weftdb/src/types/interpolate_range.rs:184` is public; `DECISIONS.md` (entry "EVI-10A: `MAX_KNOTS` stays a `pub` const") records the decision to keep it a const rather than an option, so the accurate description is *public but not configurable*, not private |
 
 ### Corrections that change a slice's scope
 
