@@ -1,6 +1,6 @@
 # Connector trait and registry inventory
 
-**Research for roadmap item **B-conn: connector abstraction in `weftdb` (`ROADMAP.md:193`, Phase 22 — Connectors and ingest interop), prerequisite issue #358 (unassigned).**
+**Research for roadmap item **B-conn: connector abstraction in `weftdb` (`ROADMAP.md:207`, Phase 22 — Connectors and ingest interop), prerequisite issue #358 (unassigned).**
 
 **Author:** slice B-22-CONN-INVENTORY  
 **Date:** 2026-11-30  
@@ -62,7 +62,7 @@ Every search below runs `git grep -in` on the tree at `origin/main` (`1779484`).
 
 | Search pattern | Hit count | Verdict |
 |---|---|---|
-| `reqwest` | 12 | All in `weft-client/src/client.rs`: the one HTTP client library used. `weft-client` is the **inbound** client SDK (talks *to* weft-server). **No outbound vendor client uses reqwest.** |
+| `reqwest` | 4 | 3 in `weft-client/src/client.rs`, 1 in `weft-client/src/lib.rs`: the one HTTP client library used. `weft-client` is the **inbound** client SDK (talks *to* weft-server). **No outbound vendor client uses reqwest.** |
 | `hyper` | ~40+ | `weft-server/src/serve.rs`: hyper is the HTTP server implementation, not an outbound client. |
 | Outbound HTTP call to another timeseries DB | 0 | **No such call exists.** The only HTTP calls are weft-client → weft-server. |
 
@@ -300,7 +300,7 @@ Every citation in this document was verified at `origin/main` (`177948436df7dcfe
 | `Cargo.toml:20-35`: workspace.package config | `git show origin/main:Cargo.toml \| cat -n \| sed -n '20,35p'` | Lines 20-35: workspace.package `license`, `authors`, `repository` | **Yes** — confirms workspace member count and version policy. |
 | `ingest.rs:865, 1069, 1245, 1350`: four handler lines | `git show origin/main:weft-server/src/ingest.rs \| cat -n \| sed -n '865,866p'` | `pub async fn ingest_points` | **Yes** — handler present at claimed line. |
 | `weft-client/src/client.rs:595-596`: `write_ilp` | `git show origin/main:weft-client/src/client.rs \| cat -n \| sed -n '595,596p'` | `pub async fn write_ilp(...)` | **Yes** — method signature matches. |
-| `frame_registry.rs:36-39, 95-104`: frame version constants and StorageMode | `git show origin/main:weft-physical-type/src/frame_registry.rs \| cat -n \| sed -n '36,39p'` | `pub const FRAME_SINGLE_BLOCK: u16 = 5;` etc. | **Yes** — `FRAME_SINGLE_BLOCK = 5` at line 36. |
+| `weft-physical-type/src/frame_registry.rs:36-39`: frame version constants. StorageMode is cited from `weftdb/src/types/legacy_seal.rs:95-104` in §7.1, not from this file. | `git show origin/main:weft-physical-type/src/frame_registry.rs \| cat -n \| sed -n '36,39p'` | `pub const FRAME_SINGLE_BLOCK: u16 = 5;` etc. | **Yes** — `FRAME_SINGLE_BLOCK = 5` at line 36. |
 | `segment_store/open.rs:600-602`: `registry()` method | `git show origin/main:weftdb/src/types/segment_store/open.rs \| cat -n \| sed -n '600,602p'` | `pub const fn registry(&self) -> &CatalogStore { &self.registry }` | **Yes** — confirmed at line 601. |
 
 ---
