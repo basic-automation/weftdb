@@ -25,10 +25,7 @@
 //! open that finds `<db>.compacted` finishes the swap before anything else.
 
 use std::{
-	collections::{HashMap, HashSet},
-	path::{Path, PathBuf},
-	sync::{Arc, LazyLock, Mutex, PoisonError},
-	time::Instant,
+	collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::{Arc, LazyLock, Mutex, PoisonError}, time::Instant
 };
 
 use anyhow::{Context, Result};
@@ -36,11 +33,11 @@ use anyhow::{Context, Result};
 /// A correlations file at least this large (with its `-log` and `-wal`) and without an index
 /// is rewritten before it is opened. Smaller files are indexed in place by the usual DDL:
 /// Turso's in-memory index build of a file this size stays in the hundreds of megabytes.
-pub(crate) const COMPACT_MIN_BYTES: u64 = 64 * 1024 * 1024;
+pub const COMPACT_MIN_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The indexes every correlations file carries. `aspect.rs` creates them when it wireframes a
 /// file, and a rewritten file gets them before its first row.
-pub(crate) const CORRELATION_INDEXES: [(&str, &str); 3] = [("idx_correlations_id", "CREATE INDEX IF NOT EXISTS idx_correlations_id ON correlations(id)"), ("idx_correlation_error_rates_correlation", "CREATE INDEX IF NOT EXISTS idx_correlation_error_rates_correlation ON correlation_error_rates(correlation_id)"), ("idx_correlation_occurrences_correlation", "CREATE INDEX IF NOT EXISTS idx_correlation_occurrences_correlation ON correlation_occurrences(correlation_id, occurrence_index)")];
+pub const CORRELATION_INDEXES: [(&str, &str); 3] = [("idx_correlations_id", "CREATE INDEX IF NOT EXISTS idx_correlations_id ON correlations(id)"), ("idx_correlation_error_rates_correlation", "CREATE INDEX IF NOT EXISTS idx_correlation_error_rates_correlation ON correlation_error_rates(correlation_id)"), ("idx_correlation_occurrences_correlation", "CREATE INDEX IF NOT EXISTS idx_correlation_occurrences_correlation ON correlation_occurrences(correlation_id, occurrence_index)")];
 
 /// Rows written per transaction of the new file.
 const COMMIT_EVERY: usize = 50_000;
@@ -64,7 +61,7 @@ pub struct CompactReport {
 /// second waits for the first's result.
 static LOCKS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-pub(crate) fn lock_for(path: &str) -> Arc<tokio::sync::Mutex<()>> {
+pub fn lock_for(path: &str) -> Arc<tokio::sync::Mutex<()>> {
 	LOCKS.lock().unwrap_or_else(PoisonError::into_inner).entry(path.to_string()).or_default().clone()
 }
 
@@ -96,7 +93,7 @@ fn sync_dir(path: &Path) {
 }
 
 /// Rewrite `db_path` if it is a bloated, unindexed correlations file (see the module docs), and
-/// finish a swap an earlier process left half done. The caller holds [`lock_for`]`(db_path)`
+/// finish a swap an earlier process left half done. The caller holds the lock [`lock_for`] returns for `db_path`
 /// and has checked that the file is not open in this process: an open file is never touched.
 ///
 /// A rewrite that fails leaves the old file as it was and records why in
@@ -107,7 +104,7 @@ fn sync_dir(path: &Path) {
 /// # Errors
 /// When the rewrite fails now or failed before (see above), or a finished rewrite cannot be
 /// swapped in.
-pub(crate) async fn compact_if_bloated(db_path: &str) -> Result<Option<CompactReport>> {
+pub async fn compact_if_bloated(db_path: &str) -> Result<Option<CompactReport>> {
 	let path = Path::new(db_path);
 	finish_swap(path)?;
 	if !path.exists() {
@@ -119,7 +116,7 @@ pub(crate) async fn compact_if_bloated(db_path: &str) -> Result<Option<CompactRe
 	}
 	let failed = with_suffix(path, ".compact-failed");
 	if let Ok(record) = std::fs::read_to_string(&failed) {
-		let main_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+		let main_bytes = std::fs::metadata(path).map_or(0, |m| m.len());
 		if record.lines().next() == Some(main_bytes.to_string().as_str()) {
 			anyhow::bail!("rewriting {db_path} failed before and the file has not changed since; delete {} to try again. The recorded error: {}", failed.display(), record.lines().skip(1).collect::<Vec<_>>().join(" "));
 		}
@@ -137,7 +134,7 @@ pub(crate) async fn compact_if_bloated(db_path: &str) -> Result<Option<CompactRe
 		Err(e) => {
 			// The half-written file is removed now, not left for the next open.
 			let _ = finish_swap(path);
-			let main_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+			let main_bytes = std::fs::metadata(path).map_or(0, |m| m.len());
 			let _ = std::fs::write(&failed, format!("{main_bytes}\n{e:#}\n"));
 			Err(e.context(format!("rewriting the bloated correlations database {db_path}")))
 		}
@@ -301,7 +298,13 @@ async fn rewrite(path: &Path) -> Result<CompactReport> {
 		}
 	}
 	for (name, sql) in CORRELATION_INDEXES {
-		let table_present = if name.contains("occurrences") { shapes.contains_key("correlation_occurrences") } else if name.contains("error_rates") { shapes.contains_key("correlation_error_rates") } else { true };
+		let table_present = if name.contains("occurrences") {
+			shapes.contains_key("correlation_occurrences")
+		} else if name.contains("error_rates") {
+			shapes.contains_key("correlation_error_rates")
+		} else {
+			true
+		};
 		if table_present {
 			new.execute(sql, ()).await.with_context(|| format!("creating {name} in {new_path}"))?;
 		}

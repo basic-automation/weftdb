@@ -279,11 +279,11 @@ pub async fn clear_connection_cache_by_name(name: &str) {
 }
 
 mod batching_marker;
-pub(crate) mod correlations_compact;
 pub mod config;
 pub(crate) mod conn_pool;
 pub mod connection;
 pub mod correlation_occurrences;
+pub(crate) mod correlations_compact;
 mod creation;
 pub mod helpers;
 pub mod inputs;
