@@ -2906,6 +2906,10 @@ impl Database {
 	/// # Errors
 	/// Returns Ok(()) if no error occurs. Errors are logged but not propagated to avoid
 	/// breaking the insert flow for this non-critical tracking operation.
+	///
+	/// # Panics
+	///
+	/// Panics if the system clock reads before the Unix epoch.
 	pub async fn mark_dirty_region_if_needed(&self, aspect_id: &AspectId, timestamp: chrono::DateTime<chrono::Utc>) -> Result<()> {
 		legacy_metadata_write(async move {
 			let db = self.get_measurement_db(aspect_id).await?;
@@ -2966,6 +2970,10 @@ impl Database {
 	///
 	/// # Errors
 	/// Returns Ok(()) if no error occurs.
+	///
+	/// # Panics
+	///
+	/// Panics if the system clock reads before the Unix epoch.
 	pub async fn mark_dirty_regions_for_batch(&self, aspect_id: &AspectId, min_timestamp: chrono::DateTime<chrono::Utc>, max_timestamp: chrono::DateTime<chrono::Utc>) -> Result<()> {
 		legacy_metadata_write(async move {
 			let db = self.get_measurement_db(aspect_id).await?;
@@ -3327,6 +3335,10 @@ impl Database {
 	///
 	/// # Errors
 	/// Returns an error if a metadata read or delete fails.
+	///
+	/// # Panics
+	///
+	/// Panics if the system clock reads before the Unix epoch.
 	pub async fn prune_metadata(&self) -> Result<u64> {
 		let mut removed = 0;
 		if !measurement_audit_enabled() {
@@ -3546,6 +3558,10 @@ impl Database {
 	/// # Errors
 	///
 	/// Returns an error if the database query or write fails.
+	///
+	/// # Panics
+	///
+	/// Panics if the system clock reads before the Unix epoch.
 	pub async fn remove_failed_unprocessed_batches(&self, aspect_id: &AspectId, batch_ids: &[BatchId]) -> Result<()> {
 		if batch_ids.is_empty() {
 			return Ok(());

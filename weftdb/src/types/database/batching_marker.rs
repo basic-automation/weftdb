@@ -19,8 +19,9 @@
 //!
 //! [`Inputs::clear_unprocessed_batches`]: crate::database::traits::Inputs::clear_unprocessed_batches
 
-use anyhow::Result;
 use std::time::SystemTime;
+
+use anyhow::Result;
 
 use super::{traits::Connection as _, Database};
 use crate::{database::traits::DatabaseStructure as _, AspectId};
