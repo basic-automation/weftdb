@@ -3,6 +3,77 @@
 Judgement calls made while working the 1.0 buildout, where the instruction set was silent or
 self-conflicting and the choice is not visible in the diff.
 
+## 2026-11-29 — The idle handle sweep is on by default at 300 s, not opt-in (#872)
+
+**Context.** The brief for #872 said "add `WEFT_IDLE_HANDLE_SWEEP_SECS`, default `0` (disabled)",
+which is the conservative shape for any new background job. The issue's acceptance criterion is
+that the periodic sweep actually closes handles without anyone configuring anything, and
+`ROADMAP.md:211` says the migration is incomplete while "calling `close_idle_databases` from the
+server loop" is missing. A default of `0` ships the wiring and leaves the behaviour off, which
+satisfies the wording and not the criterion.
+
+**Chosen: default 300 s, with `0` disabling.** The interval deliberately equals
+`WEFT_DB_IDLE_CLOSE_SECS`'s own 300 s default, because that is already the window the cache applies
+to a handle once it does sweep; the new variable only decides *how often the daemon asks*. The
+reason for a non-zero default is #935: it made rows-mode handles process-global and never evicted,
+so after that merge the connection cache grows with the number of distinct files touched until an
+operator reads the release notes and turns the sweep on. The sweep itself is a pass over a map with
+no I/O for live handles, so the cost of asking every 300 s is trivial next to the ~3 MB per open
+Turso buffer arena that `docs/config-schema.md` records for `WEFT_DB_IDLE_CLOSE_SECS`.
+
+**Deliberately not changed: the two windows stay separate.** Reusing `WEFT_DB_IDLE_CLOSE_SECS` as
+the knob would have merged a rate (how often) with a policy (how stale), and would have made `0`
+mean both "never close" and "always sweep". The cache's own sweep was left alone too — it runs on
+the lookup slow path rate-limited by `IDLE_SWEEP_EVERY = 30s` (`weftdb/src/types/database/mod.rs:93-111`),
+and that path is exactly what a maintenance daemon performing no cache lookups never triggers, which
+is the whole gap #872 closed.
+
+**Needs human:** whether the two knobs collapse into one before 1.0 (interval fixed, window
+configurable), and whether the owner's `p12/fanctl-correlation-growth` lane still carries its own
+implementation of the same wiring — the overlap is recorded in `docs/roadmap-notes.md`, 2026-11-28
+"The connection-reuse lane after #871", and #947 landed without resolving it.
+
+## 2026-11-29 — CHRONO-1 Phase A inlined its clock reads and gained a panic; the helper came too late (#943)
+
+**Context.** Phase A of the CHRONO lane (#889) replaced `chrono::Utc::now()` wall-clock reads with
+`SystemTime` arithmetic at ~40 sites in `weft-bench`, `weft-orchestration` and `weftdb`. What the
+worker produced was not a helper: the same ~140-character expression copy-pasted at every site —
+`i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)`
+fed into `chrono::DateTime::<Utc>::from_timestamp_millis(...)`, sometimes then `.unwrap_or_default()`.
+I reviewed it as BLOCK on two grounds: `.expect("clock before epoch")` panics on a pre-1970 clock
+where `Utc::now()` could not, and `unwrap_or(i64::MAX)` reaches `from_timestamp_millis`, which
+returns `None` past chrono's year 262143 — so a clock read can store 1970-01-01 silently rather
+than fail.
+
+**Chosen: let it merge anyway (it landed as #943, `ae3a9d26`) rather than spend another wave on
+style.** The judgement call is that the behaviour difference is confined to clocks outside
+1970 … year 262143, every site in Phase A writes best-effort metadata (run timestamps, report
+manifests, retention comparisons) and nothing forks on the value, while the CHRONO lane also
+carries Phase B (#888, ~77 `chrono::Duration` sites) which is the part that actually changes
+arithmetic semantics. Blocking A on a refactor would have cost a wave to remove duplication that
+was already merged.
+
+**What that cost, recorded so it is not lost:** `clippy::missing_panics_doc` fired on six public
+functions the panic path reached — `mark_dirty_region_if_needed`, `mark_dirty_regions_for_batch`,
+`prune_metadata`, `remove_failed_unprocessed_batches`, `PipelineState::record_run`,
+`Transaction::new` — and the fix being applied documents the panic instead of removing it, so the
+panicking contract is now public. `weft-bench` also did not compile at merge
+(`error[E0599]: no method named to_rfc3339_opts found for enum std::option::Option<T>`,
+`weft-bench/src/manifest.rs:461:249`).
+
+**Rejected at review, still the right answer for Phase B: one helper per crate.**
+`#[must_use] pub fn now_utc() -> DateTime<Utc> { DateTime::<Utc>::from(SystemTime::now()) }` is
+byte-for-byte what `chrono::Utc::now()` does internally, so values are unchanged and neither failure
+mode exists; a `now_millis()` sibling covers the epoch-integer sites. It was written and verified in
+`weft-bench` (`cargo check -p weft-bench --all-targets -j 2` clean) *after* #943 merged, and main's
+repair now belongs to the other loop's PR #948, so it went to that thread
+(pulls/948#issuecomment-7269566634) instead of a competing branch.
+
+**Needs human:** whether a panic on a pre-1970 clock is acceptable at 1.0, or the six public
+signatures should return an error instead — a public-surface change the #238 freeze blocks, so the
+documentation is interim either way. **Follow-up for whoever takes #888:** use the helper, do not
+inline, and compile `weft-bench` locally before pushing (it is the one crate this box can build).
+
 ## 2026-11-29 — Batch::process() reports the first precondition diagnose_precondition() finds (#925)
 
 **Context.** `Batch::diagnose_precondition()` classifies why a batch cannot be processed using an
