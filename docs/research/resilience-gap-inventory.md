@@ -43,6 +43,12 @@ and concurrency bounds regardless of batch size, segment size, or series cardina
 All five ceilings are fields of `IngestConfig` (`weft-server/src/ingest.rs:144-150`), built from the env-var names and default constants at `weft-server/src/ingest.rs:63-138`. Every batch is tested
 against the same limits; there is no small-batch fast path or large-batch back-pressure lane.
 
+What a selector would need is partly there already: the whole `IngestConfig` is handed to every
+route inside `IngestTarget` (`limits` field, set at `weft-server/src/ingest.rs:895`, :1087, :1263,
+:1365), so tier thresholds need no new plumbing. What is missing is a tier threshold, a strategy
+enum, and a size measurement at the point where a strategy would be chosen — the decode and seal
+calls sit **outside** `IngestTarget` construction, in each route's own inner handler.
+
 | Ceiling | Default | Override env var | File:line |
 |---------|---------|-----------------|-----------|
 | Body byte ceiling | 256 MiB | `WEFT_MAX_INGEST_BYTES` | `weft-server/src/ingest.rs:73` (env var), :122 (`DEFAULT_MAX_INGEST_BYTES`) |
@@ -75,8 +81,13 @@ large batches.
 
 ### 1.6  Related existing work
 
-- `max_maintenance_output_bytes` (`weftdb/src/types/segment_store.rs:490`) / `max_maintenance_segment_bytes` (`weftdb/src/types/segment_store.rs:500`), each with a rationale comment block above it (:486-489, :492-499)
-  — per-merge memory budgets, not per-batch size selection.
+- `max_maintenance_output_bytes` (`weftdb/src/types/segment_store.rs:490`) / `max_maintenance_segment_bytes` (`weftdb/src/types/segment_store.rs:500`), each with a rationale comment block above it (:482-489, :491-499)
+  — per-merge memory budgets, not per-batch size selection. Only four store knobs are
+  environment-driven at all: the series cap, the two maintenance byte budgets, and row expiry
+  (`WEFT_MAX_SERIES_PER_ASPECT`, `WEFT_MAINTENANCE_MAX_OUTPUT_BYTES`,
+  `WEFT_MAINTENANCE_MAX_SEGMENT_BYTES`, `WEFT_ROW_TTL`) — see the name constants at
+  `weftdb/src/types/segment_store.rs:510, 518, 526, 534`. `max_maintenance_op_seconds` (:507) and
+  `max_downsample_buckets`/`max_point_batch` (:454, :461) have **no** environment override.
 - Issue #238 (public-surface freeze) covers any new public API items.
 
 ---
@@ -105,6 +116,9 @@ large batches.
 | HTTP routes | `compat/openapi/weftdb.json:12800, 13039, 13279, 13518` | `GET /api/v1/storage/{aspect}/interpolate` (:12800), `.arrow` (:13039), `.csv` (:13279), `.parquet` (:13518) — all accept `start`, `end`, optional `margin`. There is **no** `interpolate.ilp` route: the `/api/v1/interpolate/ilp…` compute-endpoint entries (:5574, :5814, :6055, :6295) emit an ILP body for a caller-supplied series, not a stored-window read. |
 | Server interpolate routes | `compat/openapi/weftdb.json:4994+` | `POST /api/v1/interpolate` — request body carries `margin`. |
 | Module doc | `weftdb/src/types/interpolate_range.rs:11-17` | States the margin rule ("a caller that wants a wider capture band … passes its own margin") and why (the spline "sees the samples just outside the requested range, rather than extrapolating into it from the edges"). The input cap is documented at :19-22. |
+| Server-side window cap | `weftdb/src/types/segment_store.rs:418-508` | `SegmentStoreOptions` carries no cap on an interpolation read window. Its only read-size bounds are `max_downsample_buckets` (:454) and `max_point_batch` (:461), and neither has an environment override. The interpolation `margin` field (`weft-server/src/stored_interpolate.rs:87`) is validated for nothing, so `MAX_KNOTS` is the sole brake on how much a `GET …/interpolate` request makes the server read. |
+| HTTP read caps elsewhere | `weft-server/src/read_limits.rs:56-78, 84-105` | Every other read path **does** have named caps: `DEFAULT_PAGE_ROWS` 10 000, `MAX_PAGE_ROWS` 100 000 (`WEFT_MAX_PAGE_ROWS`), `MAX_READ_ROWS` 5 000 000 (`WEFT_MAX_READ_ROWS`), `MAX_DOWNSAMPLE_BUCKETS` 1 000 000 (`WEFT_MAX_DOWNSAMPLE_BUCKETS`), `MAX_AT_MULTI_INSTANTS` 10 000 (`WEFT_MAX_AT_MULTI_INSTANTS`), `DEFAULT_READ_TIMEOUT` 30 s (`WEFT_READ_TIMEOUT_SECS`), carried on `ReadLimits` with a 422 `result_too_large` / 504 `query_timeout` contract (:35-39) and an `ESTIMATED_BYTES_PER_ROW = 64` memory reservation basis (:54). Interpolation is the one read path outside that scheme. |
+| Maintenance-side size knobs | `weftdb/src/types/segment_store.rs:490, 500, 507` | `max_maintenance_output_bytes` (env `WEFT_MAINTENANCE_MAX_OUTPUT_BYTES`, doc block :482-489), `max_maintenance_segment_bytes` (env `WEFT_MAINTENANCE_MAX_SEGMENT_BYTES`, doc block :491-499), `max_maintenance_op_seconds` (:501-507, no env override found). `None` is the library default for all three, i.e. unbudgeted unless the operator opts in. |
 
 ### 2.3  Public-surface note
 
@@ -118,6 +132,11 @@ appropriate margin. Once `TooManyRows` is hit, the caller is expected to narrow 
 split the request. No adaptive widening exists because the spline quality would degrade as the
 window widens (the spline is local), and unbounded widening could exhaust the `MAX_KNOTS`
 budget without guaranteeing a result.
+
+One asymmetry the audit surfaced: the widening knob (`margin`) is unbounded while the read cap
+(`MAX_KNOTS`) is a private constant, so the only protection against a request that asks the
+server to read a very wide window is that constant. That is a gap independent of whether any
+adaptive extension ever lands — see slice 3.9.
 
 ### 2.5  Gap assessment
 
@@ -146,6 +165,12 @@ No slice touches `weft-server/src/reconcile_daemon.rs`. No slice builds or runs 
 
 ### 3.1  Add a small-batch fast path in the ingest body parser (size-tiered write selector)
 
+> Revised after review: the four ingest routes do **not** share one inner handler —
+> `ingest_points_inner` :933, `ingest_csv_inner` :1100, `ingest_ilp_inner` :1274,
+> `ingest_parquet_inner` :1376 — so a fast path added inside one covers a quarter of the write
+> path. The `IngestConfig` already reaches all four, so the missing piece is the threshold and the
+> measurement, not the config plumbing.
+
 - **Crate:** `weft-server` (ingest body parsing in `ingest.rs`)
 - **Size:** S
 - **Depends on:** nothing
@@ -162,6 +187,11 @@ No slice touches `weft-server/src/reconcile_daemon.rs`. No slice builds or runs 
   `ingest_points_inner` covers one route of four.
 
 ### 3.2  Expose a `max_knots` override on `SegmentStoreOptions` (interpolation window)
+
+> Revised after review: the row limit is already a **parameter** of `stored_window_capped`
+> (`weftdb/src/types/interpolate_range.rs:234`, used at :243/:246), so the freeze-free half of this
+> slice is threading a per-store value to that one call site. What stays frozen is widening
+> `MAX_KNOTS` (:184, private) into anything a caller can name.
 
 - **Crate:** `weftdb`
 - **Size:** S
@@ -224,6 +254,34 @@ No slice touches `weft-server/src/reconcile_daemon.rs`. No slice builds or runs 
 - **Evidence needed:** `weft-server/src/ingest.rs:83-138` for the env-var pattern.
 
 ### 3.6  Add a retry-with-wider-margin loop inside `interpolate_range_f64` (interpolation window)
+
+> Revised after review: an adaptive or caller-supplied margin is currently unbounded, so a bound on
+> the read window (slice 3.9) should land before or with any widening loop.
+
+### 3.9  Bound the interpolation read window independent of `MAX_KNOTS` (interpolation window)
+
+- **Goal:** reject an interpolation request whose requested window is beyond what the store will
+  read, instead of relying on the private `MAX_KNOTS` constant to refuse it after the read is
+  planned.
+- **Crate:** `weftdb` (`segment_store.rs`, `interpolate_range.rs`); the server handler
+  (`weft-server/src/stored_interpolate.rs:87, 174`) needs no change.
+- **Size:** `S` — a validated range check on the existing path.
+- **Depends on:** none; it should precede slice 3.3 (server-chosen margins) and slice 3.6 (wider-margin retry), both of which widen the window.
+- **Surface flag:** a new field on `SegmentStoreOptions` is public and frozen under #238. A version
+  that reuses the existing maintenance byte budgets as the bound, with no new field, is
+  surface-free. Whether an unbounded read window needs bounding at all is an owner call about
+  acceptable worst-case memory per request, not a loop decision.
+- **Pattern to copy:** the HTTP layer already solves this shape for every other read —
+  `ReadLimits` (`weft-server/src/read_limits.rs:84-105`) with named caps, environment overrides
+  (:70-78), a 422 `result_too_large` refusal that names the limit and the number that crossed it
+  (:35-39, :256), and `ESTIMATED_BYTES_PER_ROW = 64` as the memory-reservation basis (:54).
+  Interpolation is the only read path with no place in that scheme, so the cheapest form of this
+  slice is to give it one rather than to invent a second mechanism. Adding a named cap to
+  `ReadLimits` is a configuration-schema entry, so it is frozen under #238; bounding the read
+  inside the library with the existing `max_rows` parameter is not.
+- **Evidence needed:** `weftdb/src/types/interpolate_range.rs:234-246` for where the cap is applied
+  today; `weftdb/src/types/segment_store.rs:454, 461, 490, 500, 507` for the caps that do exist;
+  `weft-server/src/stored_interpolate.rs:87` for the unvalidated margin field.
 
 - **Crate:** `weftdb`
 - **Size:** M
