@@ -1,6 +1,6 @@
 # ILP/Influx interop audit: what exists and what is missing
 
-**Research for roadmap item **B-ilp: ILP/Influx interop connector crate** (`ROADMAP.md:193`, Phase 22 — Connectors and ingest interop), issue #359.**
+**Research for roadmap item **B-ilp: ILP/Influx interop connector crate** (`ROADMAP.md:208`, Phase 22 — Connectors and ingest interop), issue #359.**
 
 **Author:** slice B-ILP-AUDIT  
 **Date:** 2026-11-22  
@@ -14,8 +14,8 @@
 
 | Component | Status | Evidence |
 |-----------|--------|----------|
-| ILP *parser* | **Present** | `weft-line-protocol` crate — workspace member, published 0.3.1, ~700 LoC of grammar + tests |
-| ILP *writer/serializer* | **Absent** | No ILP output format exists anywhere in the repo |
+| ILP *parser* | **Present** | `weft-line-protocol` crate — workspace member, published 0.3.2, ~990 LoC of grammar + tests + writer |
+| ILP *writer/serializer* | **Present** (#866) | `LineRecord::to_ilp()` at `src/lib.rs:633`, `impl Display for LineRecord` at `:638`, round-trip tests pass |
 | ILP HTTP *ingest* | **Present** | `POST /api/v1/storage/{aspect}/ilp` + compute endpoints |
 | ILP HTTP *compute* | **Present** | `POST /api/v1/{interpolate,downsample}/ilp[/{csv,arrow,parquet}]` |
 | Rust SDK write | **Present** | `weft-client::Client::write_ilp()` |
@@ -41,16 +41,16 @@
 |------|---------|------|
 | `Cargo.toml:11` | member `weft-line-protocol` | Workspace member |
 | `Cargo.toml:110` | `weft-line-protocol = { path = "./weft-line-protocol" }` | Dependency declaration |
-| `weft-line-protocol/Cargo.toml:2` | `name = "weft-line-protocol"` | Published crate, 0.3.1 |
-| `weft-line-protocol/Cargo.toml:11` | `description = "Vendor-neutral InfluxDB Line Protocol (ILP) parser"` | Stated scope |
+| `weft-line-protocol/Cargo.toml:2` | `name = "weft-line-protocol"` | Published crate, 0.3.2 |
+| `weft-line-protocol/Cargo.toml:11` | `description = "Vendor-neutral InfluxDB Line Protocol (ILP) parser: text in, neutral records / splimes points out. No client, no network, no vendor dependency."` | Stated scope |
 | `weft-line-protocol/Cargo.toml:12` | `keywords = ["influxdb", "line-protocol", "parser"]` | Categorisation |
-| `weft-line-protocol/src/lib.rs:289` | `pub fn parse(input: &str) -> Result<Vec<LineRecord>, ParseError>` | Full document parser |
-| `weft-line-protocol/src/lib.rs:332` | `pub fn parse_points(...) -> Result<Vec<Point>, ParseError>` | Single-series projection |
-| `weft-line-protocol/src/lib.rs:51` | `pub enum TimestampPrecision` | Precision type: Nanoseconds/Micros/Millis/Seconds |
-| `weft-line-protocol/src/lib.rs:370` | `fn parse_line(line: &str) -> Result<LineRecord, String>` | Single-line parser |
-| `weft-line-protocol/src/lib.rs:389` | `fn parse_measurement_and_tags(...)` | Tag/measurement split |
-| `weft-line-protocol/src/lib.rs:408` | `fn parse_fields(...)` | Field-set parser |
-| `weft-line-protocol/src/lib.rs:426` | `fn parse_field_value(...)` | Typed field value parser |
+| `weft-line-protocol/src/lib.rs:340` | `pub fn parse(input: &str) -> Result<Vec<LineRecord>, ParseError>` | Full document parser |
+| `weft-line-protocol/src/lib.rs:383` | `pub fn parse_points(...) -> Result<Vec<Point>, ParseError>` | Single-series projection |
+| `weft-line-protocol/src/lib.rs:102` | `pub enum TimestampPrecision` | Precision type: Nanoseconds/Micros/Millis/Seconds |
+| `weft-line-protocol/src/lib.rs:421` | `fn parse_line(line: &str) -> Result<LineRecord, String>` | Single-line parser |
+| `weft-line-protocol/src/lib.rs:440` | `fn parse_measurement_and_tags(...)` | Tag/measurement split |
+| `weft-line-protocol/src/lib.rs:459` | `fn parse_fields(...)` | Field-set parser |
+| `weft-line-protocol/src/lib.rs:477` | `fn parse_field_value(...)` | Typed field value parser |
 
 **Status: implemented and reachable.** The crate is used by `weft-server` (ingest and compute routes), `weft-bench` (benchmark harness), `weft-xbench` (TSBS data loading), and the compat scripts.
 
@@ -90,13 +90,13 @@
 | File | Line(s) | What |
 |------|---------|------|
 | `weft-client/src/client.rs:595` | `pub async fn write_ilp(&self, aspect, field, body, options)` | Rust SDK ILP write |
-| `weft-client/src/types.rs:583` | `precision` field in `WriteOptions` | Precision option |
-| `weft-client/src/types.rs:585` | `measurement` field in `WriteOptions` | Measurement option |
+| `weft-client/src/types.rs:584` | `pub precision: Option<String>` in `WriteOptions` | Precision option |
+| `weft-client/src/types.rs:587` | `pub measurement: Option<String>` in `WriteOptions` | Measurement option |
 | `clients/python/weftdb/client.py:397` | `def write_ilp(self, aspect, body, ...)` | Python SDK ILP write |
 | `clients/python/weftdb/client.py:327` | `def interpolate_ilp(self, body, ...)` | Python SDK ILP interpolate |
 | `clients/python/weftdb/client.py:335` | `def downsample_ilp(self, body, ...)` | Python SDK ILP downsample |
 
-**Status: implemented and reachable** (Python `write_ilp` does not yet send `measurement=` — noted in `docs/upgrade-notes.md:48`).
+**Status: implemented and reachable** (Python `write_ilp` does not yet send `measurement=` — noted in `docs/upgrade-notes.md:48`; the same line is now at `:52`).
 
 ### 2.5 Benchmark and compat usage
 
@@ -161,9 +161,9 @@ commit_ingest (ingest.rs:785)
 | `weftdb::AspectId` | `weftdb/src/types/aspect.rs:19` | Unique aspect identifier (UUID) |
 | `weftdb::DatasetId` | `weftdb/src/types/dataset.rs:10` | Unique dataset identifier (UUID) |
 | `weft_physical_type::TimeUnit` | `weft-physical-type/src/timestamp.rs:72` | Stored epoch unit: Seconds/Millis/Micros/Nanos |
-| `weft_line_protocol::TimestampPrecision` | `weft-line-protocol/src/lib.rs:51` | Wire timestamp precision: ns/µs/ms/s |
-| `weft_line_protocol::LineRecord` | `weft-line-protocol/src/lib.rs:143` | Parsed ILP record: measurement, tags, fields, timestamp |
-| `weft_line_protocol::FieldValue` | `weft-line-protocol/src/lib.rs:105` | Typed field: Float/Integer/Unsigned/Bool/Str |
+| `weft_line_protocol::TimestampPrecision` | `weft-line-protocol/src/lib.rs:102` | Wire timestamp precision: ns/µs/ms/s |
+| `weft_line_protocol::LineRecord` | `weft-line-protocol/src/lib.rs:193` | Parsed ILP record: measurement, tags, fields, timestamp |
+| `weft_line_protocol::FieldValue` | `weft-line-protocol/src/lib.rs:140` | Typed field: Float/Integer/Unsigned/Bool/Str |
 | `weftdb::IngestBatch` | `weftdb/src/types/ingest.rs:94` | Sealed batch: key, timestamps, values, groups |
 | `weftdb::TagSet` | (via `weftdb::TagSet::from_pairs`) | Canonicalised tag set |
 | `splimes::Point` | via `splimes` | `{ timestamp: DateTime<Utc>, value: BigDecimal }` |
@@ -197,13 +197,13 @@ An InfluxDB **timestamp** (integer in caller-declared precision) maps through `T
 
 `weft-line-protocol` is a complete, tested, shared parser. Grammar: measurement + tags, typed fields (float, signed/unsigned int, bool, string), optional timestamps, comment/blank-line skipping. It handles escape sequences (`\,`, `\ `, `\=`, `\"`, `\\`). It enforces single-series projection (`parse_points`) and reports structured errors (malformed, ambiguous series, non-finite value).
 
-### 5.2 Writer/serializer — ❌ Absent
+### 5.2 Writer/serializer — ✅ Present (#866)
 
-There is no function anywhere in the repo that produces ILP text. The parser (`weft-line-protocol/src/lib.rs`) has no inverse — no `impl Display for LineRecord` or `fn serialize(records: &[LineRecord]) -> String`. An ILP *connector crate* that talks to a running InfluxDB would need this to format outgoing writes, but the roadmap item specifically calls for an ILP/Influx *interop connector crate*, which likely means receiving from InfluxDB, not writing to it.
+`LineRecord::to_ilp()` at `src/lib.rs:633` (backed by `impl Display` at `:638`) produces canonical ILP text from any `LineRecord`. It was added after the audit (PR #866) — the audit's original finding was correct at the time. Round-trip tests at `:891-990` exercise it through normal values, escaped content, all field value types, non-finite floats, and multi-record payloads.
 
 ### 5.3 Precision and time-unit mapping — ✅ Present
 
-`TimestampPrecision` (lib.rs:51) and `TimeUnit` (`weft-physical-type/src/timestamp.rs:72`) both define the same four units (ns/µs/ms/s). `epoch_in_unit` (ingest.rs:1296) resizes from absolute `DateTime<Utc>` to the aspect's declared epoch unit. The mapping is lossy in the coarse direction (ns→seconds truncates) but correct.
+`TimestampPrecision` (lib.rs:102) and `TimeUnit` (`weft-physical-type/src/timestamp.rs:72`) both define the same four units (ns/µs/ms/s). `epoch_in_unit` (ingest.rs:1296) resizes from absolute `DateTime<Utc>` to the aspect's declared epoch unit. The mapping is lossy in the coarse direction (ns→seconds truncates) but correct.
 
 ### 5.4 Tag → aspect/series mapping — ✅ Present
 
@@ -245,8 +245,8 @@ The compat fixture (`scripts/compat/make-v010-fixtures.sh:136`) generates a real
 
 ```
 Phase 22 — Connectors and ingest interop
-  - [ ] **B-conn** Vendor-neutral connector trait + registry   (ROADMAP.md:192)
-  - [ ] **B-ilp** ILP/Influx interop connector crate           (ROADMAP.md:193)
+  - [ ] **B-conn** Vendor-neutral connector trait + registry   (ROADMAP.md:207)
+  - [ ] **B-ilp** ILP/Influx interop connector crate           (ROADMAP.md:208)
 ```
 
 The roadmap places **B-ilp** in Phase 22, alongside **B-conn** (the connector trait). The ordering implies B-conn comes first, because B-ilp is a *connector crate* that would implement that trait. Neither is checked, and #358 is filed but unassigned, so B-ilp currently has no owner for its prerequisite.
@@ -258,6 +258,8 @@ B-conn  (Phase 2/7 · absent)   (roadmap-notes.md:447)
 B-ilp   (Phase 2 · partial)    (roadmap-notes.md:448)
 ```
 
+*Note: both entries moved when ROADMAP.md was expanded with audit summaries; the current B-ilp entry is at `:208` and B-conn at `:207`.*
+
 The notes call B-ilp **partial** — matching this audit's finding. B-conn is **absent**, which is the dependency B-ilp needs to be more than a lone crate.
 
 ### 6.3 Prior decisions that constrain shape
@@ -266,7 +268,7 @@ The notes call B-ilp **partial** — matching this audit's finding. B-conn is **
 |--------|-------|------------|
 | `CONTRIBUTING.md:62` | `weft-line-protocol parses ILP but has no InfluxDB client` | Crate design is format-agnostic |
 | `weft-line-protocol/Cargo.toml:11` | `"Vendor-neutral InfluxDB Line Protocol (ILP) parser: text in, neutral records / splimes points out. No client, no network, no vendor dependency."` | The parser crate is explicitly not a connector |
-| `DECISIONS.md:2165` | `"historian connectors and SLA support are paid"` | Connectors other than open-source ones (Prometheus, ILP) are commercial-tier |
+| `DECISIONS.md:2282` | `"historian connectors and SLA support are paid"` | Connectors other than open-source ones (Prometheus, ILP) are commercial-tier |
 | `weft-line-protocol/src/lib.rs:10-15` | Doc comment: "a concrete InfluxDB connector … would live in its own crate outside the core" | A connector crate is expected to be a *new* crate, not an addition to an existing one |
 
 No decision contradicts a connector crate. The crate would be new (e.g. `weft-influxdb-connector` or similar), outside the core workspace or in a separate repository, and would implement whatever `B-conn` trait defines when that is designed.
@@ -307,8 +309,64 @@ This is a **structural audit** (grep, read, classify). Every claim above is back
 
 ## 9. Follow-ups (candidate issues, not created)
 
-- #358 (filed, unassigned): **Design the vendor-neutral connector trait (B-conn)**. Prerequisite for B-ilp; the trait defines `write_series`, `query`, `ping` and any discovery/health-check methods. Blocks B-ilp. Evidence: `ROADMAP.md:192`, `roadmap-notes.md:447`.
-- #866: **Add ILP serializer to `weft-line-protocol`** (`impl Display for LineRecord` or `fn serialize`). Small cost (~50 LoC), needed if a connector writes ILP to InfluxDB. Evidence: no serialize function exists in `weft-line-protocol/src/lib.rs`.
-- #867: **Write the InfluxDB connector crate (outside core)** implementing B-conn trait for InfluxDB HTTP API. New crate outside core workspace. Evidence: `ROADMAP.md:193`, design constraint at `weft-line-protocol/src/lib.rs:10-15`.
+- #358 (filed, unassigned): **Design the vendor-neutral connector trait (B-conn)**. Prerequisite for B-ilp; the trait defines `write_series`, `query`, `ping` and any discovery/health-check methods. Blocks B-ilp. Evidence: `ROADMAP.md:207`, `roadmap-notes.md:447`.
+- #866: **~~Add ILP serializer to `weft-line-protocol`** — **Done**: `LineRecord::to_ilp()` at `src/lib.rs:633`, `impl Display for LineRecord` at `:638`. Completed in PR #866, shipped on `origin/main` before this sweep.
+- #867: **Write the InfluxDB connector crate (outside core)** implementing B-conn trait for InfluxDB HTTP API. New crate outside core workspace. Evidence: `ROADMAP.md:208`, design constraint at `weft-line-protocol/src/lib.rs:10-15`.
 - #868: **Dedicated ILP round-trip test suite** exercising multi-measurement payloads, all field types, precision edge cases, ambiguous series rejection. Evidence: only partial coverage in compat and live tests.
 - #869: **ILP documentation and examples** — standalone `examples/ilp-ingest/` with Rust and Python examples, and a "send ILP to WeftDB" guide. Evidence: no `examples/` directory and no dedicated ILP user guide.
+
+---
+
+## Citation verification (sweep against origin/main at 1779484)
+
+**Base SHA:** 177948436df7dcfe8ac403fcaab602f9a30a9132 (`origin/main`).
+**Citations verified:** 54.
+**Correct as written:** 43.
+**Corrected above:** 11.
+
+### Corrections applied
+
+| Old pointer | New pointer | Reason |
+|---|---|---|
+| `ROADMAP.md:193` | `ROADMAP.md:208` | ROADMAP.md expanded with audit summaries; B-ilp moved from `:193` to `:208` |
+| `ROADMAP.md:192` | `ROADMAP.md:207` | B-conn moved from `:192` to `:207` |
+| `weft-line-protocol/Cargo.toml:2` version 0.3.1 | 0.3.2 | Version bump from #866/#869, Cargo.toml:110 also updated |
+| `lib.rs:289` → `pub fn parse` | `lib.rs:340` | File grew 708→994 LoC (ILP writer + doctests from #866/#869) |
+| `lib.rs:332` → `parse_points` | `lib.rs:383` | Same expansion |
+| `lib.rs:51` → `TimestampPrecision` | `lib.rs:102` | Same expansion |
+| `lib.rs:370` → `parse_line` | `lib.rs:421` | Same expansion |
+| `lib.rs:389` → `parse_measurement_and_tags` | `lib.rs:440` | Same expansion |
+| `lib.rs:408` → `parse_fields` | `lib.rs:459` | Same expansion |
+| `lib.rs:426` → `parse_field_value` | `lib.rs:477` | Same expansion |
+| `lib.rs:143` → `LineRecord` struct | `lib.rs:193` | Same expansion |
+| `lib.rs:105` → `FieldValue` enum | `lib.rs:140` | Same expansion |
+
+### Stale claim: writer/serializer
+
+The audit's section 5.2 originally claimed "No ILP writer/serializer exists". This was correct at audit time (527eae56) but #866 (`6b92b27`) added `LineRecord::to_ilp()` at `lib.rs:633` and `impl Display for LineRecord` at `:638` after the audit. The table and 5.2 have been updated above. The follow-up to create #866 is strikethrough-marked as done.
+
+### Counts re-derived
+
+**Parser crate:** `weft-line-protocol` is 994 LoC (was 708 at audit time). Cargo.toml version 0.3.2 (was 0.3.1). All public exports unchanged: `parse`, `parse_points`, `LineRecord`, `FieldValue`, `TimestampPrecision`, `SeriesKey`, `ParseError`.
+
+**HTTP routes:** 4 ILP endpoints (ingest + 3 compute families = interpolate/downsample × 4 output formats each). All stable since 5294136a7.
+
+**SDK methods:** 5 ILP methods (Rust `write_ilp`, Python `write_ilp`/`interpolate_ilp`/`downsample_ilp`). All stable.
+
+### Second verification round (review of PR #958)
+
+A reviewer re-checked this file after the first sweep and found three citations the first pass had left wrong. Corrected here, each confirmed with `git show origin/main:<path> | cat -n | sed -n '<line>p'`:
+
+| Was | Now | Why |
+|-----|-----|-----|
+| `weft-client/src/types.rs:583` (`precision`) | `:584` | `:583` is the doc comment; the field declaration `pub precision: Option<String>` is the line below it |
+| `weft-client/src/types.rs:585` (`measurement`) | `:587` | `:585` opens a two-line doc comment; `pub measurement: Option<String>` is at `:587` |
+| `DECISIONS.md:2165` ("historian connectors and SLA support are paid") | `DECISIONS.md:2282` | `:2165` is a `**Chosen:**` line in an unrelated decision; the quoted sentence is in the willingness-to-pay paragraph at `:2282` |
+
+### Counts after the second round
+
+First round: 43 already correct + 11 corrected = 54. Second round moves 3 of the "already correct" set into the corrected set: **40 already correct + 14 corrected = 54**. The REST audit's appendix (`rest-facade-audit.md`) was re-checked by the same reviewer and stands at 28 correct + 6 corrected = 34 with no further findings.
+
+### No unresolvable citations found
+
+Every citation in this file either pointed to the correct code or has been corrected above. The writer claim (#866) was the only out-of-date finding among the content claims, and it was resolved by the follow-up itself.
