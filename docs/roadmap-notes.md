@@ -1398,3 +1398,16 @@ No roadmap line is unticked over this: nothing in `ROADMAP.md` claims soak evide
 **Scope reconciliation between #957 and #958, recorded here because the two PRs share one brief.** The original citation sweep covered four audits. #957 now carries two of them (`per-point-analysis-wiring.md`, `cached-connection-audit.md` — its title was narrowed to say so) and #958 the other two. A reviewer briefed on the four-file scope therefore correctly reported #957 as incomplete; that finding is a scope artifact, not a worker failure, and the sweep as a whole is complete across the two PRs. Nothing was force-pushed over the other loop's or my own commits: `docs/citation-sweep` retains `50ef985`, `d7ac636` and `c69a304`.
 
 **Why `ROADMAP.md:210` (B-resilience) is still bare.** The inventory for that lane exists as PR #956 (`docs/research/resilience-gap-inventory.md`, 389 lines, hand-corrected in `299d129` and `632e459` after a `BLOCK` verdict on its first version), but the re-review of those two corrections has not run. Annotating the roadmap line with "audited … (#956)" while the document still carries an unrebutted `BLOCK` would assert a state the review has not confirmed, so the annotation waits for a verdict. The same rule kept the line unticked: the two sub-items the lane names — a size-tiered write selector and an interpolation window extension — have no implementation, and PR #956's own finding is that the HTTP read-cap scheme in `weft-server/src/read_limits.rs` covers every other storage read route but not `GET …/interpolate`.
+
+## 2026-11-30 — #916 option C: what a control-plane backup is (Phase 28)
+
+Docs-only slice: documented that `pipeline.db` is per-aspect at `<store>/<db>/<subject>/<aspect>/pipeline.db`
+(resolver at `weftdb/src/types/database/config.rs:18`, `:136–139`) and that a control-plane backup (the four
+`CONTROL_PLANE_FILES` at `weftdb/src/types/backup.rs:383`, validated as an exact set at `:590–591`) never
+covers it. The operator procedure for a complete backup (control-plane snapshot + per-aspect directory
+snapshot or explicit `pipeline.db` copy) was added to `docs/operations.md`. The decision section was appended
+to `docs/research/backup-coverage-pipeline-db.md` with the per-aspect citations, the structural reason option
+A was rejected, and a pointer to #951 for the code half once #238 lifts.
+
+**Code half deferred to #951** — per-aspect `ManifestFile` entries, new manifest format version, and a restore
+path that recreates aspect subdirectories. Blocked on the #238 surface freeze.

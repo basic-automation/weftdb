@@ -163,3 +163,43 @@ If the decision is to include per-aspect `pipeline.db` files in a backup (or in 
 3. **Extend the manifest format** to list per-aspect files (with their aspect identity) so a restore knows what to put back where. The current `ManifestFile` (`backup.rs:485`) has a `name` field that is one of `CONTROL_PLANE_FILES`. A per-aspect entry would need `(database, subject, aspect, filename)`. **#238 surface flag:** `MANIFEST.json` is the backup's sole metadata file; its schema is public.
 
 4. **Restore per-aspect files** by recreating each aspect subdirectory and copying the pipeline db into it. The current restore path (`restore_control_plane_with`, `backup.rs:861`) only recreates the four control-plane files at the store root. **#238 surface flag:** the restore's destination directory structure (control-plane files at root, frames under `segments/`, per-aspect DBs under `<db>/<subject>/<aspect>/`) is how the store expects its files on disk.
+
+---
+
+## Decision (2026-11-30)
+
+**Ruling (option C):** document what a control-plane backup covers; do not change the backup code now. The code half is deferred to #951 and blocked on the #238 surface freeze.
+
+### Per-aspect fact
+
+`pipeline.db` is **per-aspect**, not a store-root file:
+
+- The filename constant is `PIPELINE_DB_FILENAME = "pipeline.db"` at `weftdb/src/types/database/config.rs:18`.
+- Resolver `Database::aspect_pipeline_db_path` (trait at `weftdb/src/types/database/traits/config.rs:33`, implementation at `config.rs:136–139`) pushes `PIPELINE_DB_FILENAME` onto the aspect directory path: `<store_root>/<database>/<subject>/<aspect>/pipeline.db`.
+- At the Aspect struct the field is `pipeline_path: String` (`weftdb/src/types/aspect.rs:98`), set in `Aspect::new` via resolver call (`aspect.rs:275`). The trait accessor `pipeline_path(&self) -> String` is at `aspect.rs:971`, returning `self.pipeline_path.clone()`.
+- Call sites in `weftdb/src/types/database/pipeline.rs` reference the path through `Database::get_pipeline_db_path(aspect_id)` (defined at `pipeline.rs:385`).
+- A store with N aspects therefore has N `pipeline.db` files, one per aspect directory.
+
+### Why option A (adding pipeline.db as a fifth CONTROL_PLANE_FILES name) was rejected on structure
+
+The constant `CONTROL_PLANE_FILES` at `weftdb/src/types/backup.rs:383` is a fixed four-name set: `["segment_index.db", "metadata.db", "aspect_catalog.db", "catalog.db"]`. It serves three simultaneous roles:
+
+1. **Write set** — the backup walk iterates this constant to decide what to snapshot.
+2. **Walk set** — `is_complete_backup` (backup.rs:641) checks for every name in this constant to decide whether a pre-manifest backup is complete.
+3. **Validation set** — `BackupManifest::read` (backup.rs:590–591) rejects any manifest whose file name set is not exactly `CONTROL_PLANE_FILES`:
+
+   ```rust
+   if listed.len() != manifest.files.len() || listed != CONTROL_PLANE_FILES.into_iter().collect::<BTreeSet<&str>>() {
+       bail!("{} lists {listed:?}, not exactly the control-plane files {CONTROL_PLANE_FILES:?}", ...);
+   }
+   ```
+
+Adding a fifth name to `CONTROL_PLANE_FILES` would break the restore path for every existing backup (their manifests list only four names and would be rejected). Relaxing the validator to accept a subset would accept a snapshot missing one of the four — a silent data loss on restore. A proper solution (per-aspect manifest entries with aspect identity, a new manifest format version, and a restore path that recreates aspect subdirectories) requires a #238 surface review for the manifest schema change. That work is tracked in #951.
+
+### What a control-plane backup *is for*
+
+A control-plane backup preserves the **joinable store-root set** — the four databases that describe the store's structure, segment index, metadata rollup, and catalog. Restoring only the control plane yields a store skeleton whose aspects exist (the catalog knows them) but whose pipeline state and per-aspect databases (dictionaries, correlations, events, patterns, processed/unprocessed batches) are absent. Pipeline state restoration is a separate step today.
+
+### Operator procedure
+
+See `docs/operations.md` (the "Backup and restore" section) and `docs/reference.md` (the "Backup & restore" subsection) for the updated operator guidance: back up each aspect directory alongside the control-plane snapshot, or copy `{aspect_dir}/pipeline.db` explicitly.

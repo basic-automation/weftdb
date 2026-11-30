@@ -30,6 +30,28 @@ A backup appears on disk only once it is complete and verified: it is built in a
 label, and the parent fsynced. A crash before the rename leaves only the
 `.partial-*` directory, which is never counted or restorable.
 
+### Pipeline state is separate
+
+A control-plane backup covers only the four store-root databases
+(`segment_index.db`, `metadata.db`, `aspect_catalog.db`, `catalog.db`). Pipeline
+state lives **per aspect**: each aspect directory carries its own
+`pipeline.db` at
+`<store_root>/<database>/<subject>/<aspect>/pipeline.db`
+(`weftdb/src/types/database/config.rs:136–139`). With N aspects there are N
+separate pipeline databases, and none of them are discovered or copied by the
+control-plane snapshot walk.
+
+Operator procedure for a complete backup:
+
+1. Take the control-plane snapshot (HTTP or daemon — see below).
+2. Snapshot each aspect directory alongside it, or copy
+   `{aspect_dir}/pipeline.db` explicitly. A full-store tar/rsync of the store
+   root naturally captures both layers.
+
+Restoring pipeline state requires placing each `pipeline.db` back into its
+aspect subdirectory under the restored store root — the control-plane restore
+alone recreates only the store skeleton.
+
 ### Online backup (HTTP)
 
 ```bash
