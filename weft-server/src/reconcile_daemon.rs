@@ -1103,6 +1103,12 @@ mod tests {
 	/// cache, so the handle is made unambiguously idle by asking for a 1 ms window after
 	/// a short sleep. The counts are process-global (the cache is one per process), which
 	/// is why this test and its two siblings are `#[serial]`.
+	///
+	/// The re-open reports `was_new` here even though the file exists: no DDL ever
+	/// committed for this raw file in this process, and `was_new` tracks that, not file
+	/// existence (see `a_reopen_retries_ddl_until_it_is_marked_wireframed` in weftdb).
+	/// What this test asserts instead is that the sweep closed the handle without
+	/// deleting the file, and that the next use comes back through the cache.
 	#[serial]
 	#[tokio::test]
 	async fn idle_handle_is_closed_after_the_window_and_reopened_on_next_use() -> anyhow::Result<()> {
@@ -1118,9 +1124,10 @@ mod tests {
 		assert!(closed > 0, "expected at least one idle handle closed, got {closed}");
 		let swept = open_database_count().await;
 		assert!(swept < before, "the cache did not shrink: before={before} after={swept}");
+		// The sweep closes the handle; it must not delete the file.
+		assert!(std::path::Path::new(&path).exists(), "the sweep deleted the database file");
 		// The next use must come back through the same cache entry point.
-		let (again, was_new) = Database::get_or_create_turso_database(&path).await?;
-		assert!(!was_new, "the file exists, so the re-open is not a create");
+		let (again, _) = Database::get_or_create_turso_database(&path).await?;
 		assert!(open_database_count().await > swept, "the re-open did not re-enter the cache");
 		drop(again);
 		clear_connection_cache_by_name("swept.db").await;
