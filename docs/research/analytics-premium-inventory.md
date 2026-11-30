@@ -588,3 +588,28 @@ range was rejected if it fell outside the file.
   `weftdb/src/types/database/inputs.rs:2706`; the real edge is described in §"Fixed-point dedup".
 - The `splimes` version attribution moved from `weftdb/Cargo.toml` to the workspace root
   `Cargo.toml`, which is where the version pin lives.
+
+---
+
+## Citation verification
+
+Every `file:line` in this document was re-checked against `origin/main` (`1779484`): each citation was
+resolved to a path in `git ls-tree -r --name-only origin/main`, printed with
+`git show origin/main:<path> | cat -n | sed -n '<from>,<to>p'`, and rejected if it fell outside the file.
+
+- **56 path-qualified citations checked, 0 unresolved, 0 out of range.**
+- 18 citations were rewritten from a bare basename (`mod.rs:52`, `detectors.rs:877`, `dictionary.rs:264`,
+  `signal.rs:29`, `aspect.rs:1089`, `interpolate_range.rs:45`) to a full crate path, because those
+  basenames are ambiguous in this workspace — `ingest.rs` exists under `weft-bench/src/`,
+  `weft-server/src/` and `weftdb/src/types/`, and `interpolate_range.rs` under both `weftdb/benches/`
+  and `weftdb/src/types/`.
+- Four pointers corrected after review: `units_between` `signal.rs:63-73` → `:29-34`; the `Aspect`
+  `resolution` field `aspect.rs:49` → `:63` (`pub struct Aspect` is :59-63); `pub struct Pattern`
+  `pattern.rs:38-47` → `:49-62`; `EventDetector::detect` `pipeline.rs:182` → `:195`. The detector
+  minima in the density table were off by 3-7 lines and are now `:214, :300, :387, :472, :820`.
+- One claim was removed rather than re-pointed: the call edge
+  `build_patterns_queue → queue_batch_unless_known` did not exist. `build_patterns_queue` is at
+  `weft-orchestration/src/lib.rs:1038`, `queue_batch_unless_known` at
+  `weftdb/src/types/database/inputs.rs:2706`, and the latter has no call site in `weft-orchestration`.
+- The `splimes` version pin moved from `weftdb/Cargo.toml` to the workspace root `Cargo.toml`, where it
+  actually lives.
