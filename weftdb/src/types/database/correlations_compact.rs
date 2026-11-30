@@ -336,8 +336,9 @@ async fn rewrite(path: &Path) -> Result<CompactReport> {
 		}
 		remove_if_present(&sidecar)?;
 	}
-	std::fs::File::open(&compacting)?.sync_all()?;
-	std::fs::rename(&compacting, with_suffix(path, ".compacted"))?;
+	// A handle opened for writing: Windows will not flush one opened read-only.
+	std::fs::OpenOptions::new().write(true).open(&compacting).and_then(|f| f.sync_all()).with_context(|| format!("syncing {}", compacting.display()))?;
+	std::fs::rename(&compacting, with_suffix(path, ".compacted")).with_context(|| format!("renaming {} to .compacted", compacting.display()))?;
 	sync_dir(path);
 	finish_swap(path)?;
 	report.bytes_after = on_disk_bytes(path);
