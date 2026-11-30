@@ -90,8 +90,8 @@
 | File | Line(s) | What |
 |------|---------|------|
 | `weft-client/src/client.rs:595` | `pub async fn write_ilp(&self, aspect, field, body, options)` | Rust SDK ILP write |
-| `weft-client/src/types.rs:583` | `precision` field in `WriteOptions` | Precision option |
-| `weft-client/src/types.rs:585` | `measurement` field in `WriteOptions` | Measurement option |
+| `weft-client/src/types.rs:584` | `pub precision: Option<String>` in `WriteOptions` | Precision option |
+| `weft-client/src/types.rs:587` | `pub measurement: Option<String>` in `WriteOptions` | Measurement option |
 | `clients/python/weftdb/client.py:397` | `def write_ilp(self, aspect, body, ...)` | Python SDK ILP write |
 | `clients/python/weftdb/client.py:327` | `def interpolate_ilp(self, body, ...)` | Python SDK ILP interpolate |
 | `clients/python/weftdb/client.py:335` | `def downsample_ilp(self, body, ...)` | Python SDK ILP downsample |
@@ -268,7 +268,7 @@ The notes call B-ilp **partial** — matching this audit's finding. B-conn is **
 |--------|-------|------------|
 | `CONTRIBUTING.md:62` | `weft-line-protocol parses ILP but has no InfluxDB client` | Crate design is format-agnostic |
 | `weft-line-protocol/Cargo.toml:11` | `"Vendor-neutral InfluxDB Line Protocol (ILP) parser: text in, neutral records / splimes points out. No client, no network, no vendor dependency."` | The parser crate is explicitly not a connector |
-| `DECISIONS.md:2165` | `"historian connectors and SLA support are paid"` | Connectors other than open-source ones (Prometheus, ILP) are commercial-tier |
+| `DECISIONS.md:2282` | `"historian connectors and SLA support are paid"` | Connectors other than open-source ones (Prometheus, ILP) are commercial-tier |
 | `weft-line-protocol/src/lib.rs:10-15` | Doc comment: "a concrete InfluxDB connector … would live in its own crate outside the core" | A connector crate is expected to be a *new* crate, not an addition to an existing one |
 
 No decision contradicts a connector crate. The crate would be new (e.g. `weft-influxdb-connector` or similar), outside the core workspace or in a separate repository, and would implement whatever `B-conn` trait defines when that is designed.
@@ -353,6 +353,20 @@ The audit's section 5.2 originally claimed "No ILP writer/serializer exists". Th
 
 **SDK methods:** 5 ILP methods (Rust `write_ilp`, Python `write_ilp`/`interpolate_ilp`/`downsample_ilp`). All stable.
 
+### Second verification round (review of PR #958)
+
+A reviewer re-checked this file after the first sweep and found three citations the first pass had left wrong. Corrected here, each confirmed with `git show origin/main:<path> | cat -n | sed -n '<line>p'`:
+
+| Was | Now | Why |
+|-----|-----|-----|
+| `weft-client/src/types.rs:583` (`precision`) | `:584` | `:583` is the doc comment; the field declaration `pub precision: Option<String>` is the line below it |
+| `weft-client/src/types.rs:585` (`measurement`) | `:587` | `:585` opens a two-line doc comment; `pub measurement: Option<String>` is at `:587` |
+| `DECISIONS.md:2165` ("historian connectors and SLA support are paid") | `DECISIONS.md:2282` | `:2165` is a `**Chosen:**` line in an unrelated decision; the quoted sentence is in the willingness-to-pay paragraph at `:2282` |
+
+### Counts after the second round
+
+First round: 43 already correct + 11 corrected = 54. Second round moves 3 of the "already correct" set into the corrected set: **40 already correct + 14 corrected = 54**. The REST audit's appendix (`rest-facade-audit.md`) was re-checked by the same reviewer and stands at 28 correct + 6 corrected = 34 with no further findings.
+
 ### No unresolvable citations found
 
-Every citation in this file either pointed to the correct code or has been corrected above. The writer claim (#866) was the only out-of-date finding, and it was resolved by the follow-up itself.
+Every citation in this file either pointed to the correct code or has been corrected above. The writer claim (#866) was the only out-of-date finding among the content claims, and it was resolved by the follow-up itself.
