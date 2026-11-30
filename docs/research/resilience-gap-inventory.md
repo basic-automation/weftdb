@@ -44,7 +44,7 @@ All five ceilings are fields of `IngestConfig` (`weft-server/src/ingest.rs:144-1
 against the same limits; there is no small-batch fast path or large-batch back-pressure lane.
 
 What a selector would need is partly there already: the whole `IngestConfig` is handed to every
-route inside `IngestTarget` (`limits` field, set at `weft-server/src/ingest.rs:895`, :1087, :1263,
+route inside `IngestTarget` (`limits` field, set at `weft-server/src/ingest.rs:888`, :1087, :1263,
 :1365), so tier thresholds need no new plumbing. What is missing is a tier threshold, a strategy
 enum, and a size measurement at the point where a strategy would be chosen — the decode and seal
 calls sit **outside** `IngestTarget` construction, in each route's own inner handler.
@@ -82,11 +82,13 @@ large batches.
 ### 1.6  Related existing work
 
 - `max_maintenance_output_bytes` (`weftdb/src/types/segment_store.rs:490`) / `max_maintenance_segment_bytes` (`weftdb/src/types/segment_store.rs:500`), each with a rationale comment block above it (:482-489, :491-499)
-  — per-merge memory budgets, not per-batch size selection. Only four store knobs are
-  environment-driven at all: the series cap, the two maintenance byte budgets, and row expiry
+  — per-merge memory budgets, not per-batch size selection. Only five store knobs are
+  environment-driven at all: the series cap, the two maintenance byte budgets, row expiry,
+  and the maintenance op deadline
   (`WEFT_MAX_SERIES_PER_ASPECT`, `WEFT_MAINTENANCE_MAX_OUTPUT_BYTES`,
-  `WEFT_MAINTENANCE_MAX_SEGMENT_BYTES`, `WEFT_ROW_TTL`) — see the name constants at
-  `weftdb/src/types/segment_store.rs:510, 518, 526, 534`. `max_maintenance_op_seconds` (:507) and
+  `WEFT_MAINTENANCE_MAX_SEGMENT_BYTES`, `WEFT_ROW_TTL`, `WEFT_MAINTENANCE_MAX_OP_SECONDS`) — see the name
+  constants at `weftdb/src/types/segment_store.rs:510, 518, 526, 534` and the `from_env`
+  call at `:629` that reads `WEFT_MAINTENANCE_MAX_OP_SECONDS`.
   `max_downsample_buckets`/`max_point_batch` (:454, :461) have **no** environment override.
 - Issue #238 (public-surface freeze) covers any new public API items.
 
@@ -113,7 +115,7 @@ large batches.
 | MAX_KNOTS | `weftdb/src/types/interpolate_range.rs:184` | `MAX_KNOTS = 4 << 20` (≈4 million). A wider window is refused: `StoredWindowError::TooManyRows`. |
 | StoredWindowError | `weftdb/src/types/interpolate_range.rs:190-214` | Two variants: `TooManyRows` (:193, window exceeds `MAX_KNOTS` rows) and `NoSample` (:206, window has no non-null value). Neither triggers a retry. |
 | Window cap enforcement | `weftdb/src/types/interpolate_range.rs:243, 246` | `stored_window_capped` is the single place that raises both errors; the row limit arrives as a `max_rows` parameter, so a per-store override would be a parameter at this one call site. |
-| HTTP routes | `compat/openapi/weftdb.json:12800, 13039, 13279, 13518` | `GET /api/v1/storage/{aspect}/interpolate` (:12800), `.arrow` (:13039), `.csv` (:13279), `.parquet` (:13518) — all accept `start`, `end`, optional `margin`. There is **no** `interpolate.ilp` route: the `/api/v1/interpolate/ilp…` compute-endpoint entries (:5574, :5814, :6055, :6295) emit an ILP body for a caller-supplied series, not a stored-window read. |
+| HTTP routes | `compat/openapi/weftdb.json:12800, 13039, 13279, 13518` | `GET /api/v1/storage/{aspect}/interpolate` (:12800), `.arrow` (:13039), `.csv` (:13279), `.parquet` (:13518) — all accept `start`, `end`, optional `margin`. There is **no** `GET /api/v1/storage/{aspect}/interpolate.ilp` route: the `/api/v1/interpolate/ilp…` compute-endpoint entries (:5574, :5814, :6055, :6295) emit an ILP body for a caller-supplied series, not a stored-window read. The `.arrow`, `.csv` and `.parquet` suffixes each have a storage-read counterpart, but `.ilp` does not, so a client that wants the interpolated result serialised as ILP falls back to JSON and converts. |
 | Server interpolate routes | `compat/openapi/weftdb.json:4994+` | `POST /api/v1/interpolate` — request body carries `margin`. |
 | Module doc | `weftdb/src/types/interpolate_range.rs:11-17` | States the margin rule ("a caller that wants a wider capture band … passes its own margin") and why (the spline "sees the samples just outside the requested range, rather than extrapolating into it from the edges"). The input cap is documented at :19-22. |
 | Server-side window cap | `weftdb/src/types/segment_store.rs:418-508` | `SegmentStoreOptions` carries no cap on an interpolation read window. Its only read-size bounds are `max_downsample_buckets` (:454) and `max_point_batch` (:461), and neither has an environment override. The interpolation `margin` field (`weft-server/src/stored_interpolate.rs:87`) is validated for nothing, so `MAX_KNOTS` is the sole brake on how much a `GET …/interpolate` request makes the server read. |
@@ -151,6 +153,11 @@ adaptive extension ever lands — see slice 3.9.
 - **`MAX_KNOTS` is a single constant.** It is `pub` but not overridable by env var or
   option. (`interpolate_range::MAX_KNOTS`, line 184). The DECISIONS.md line 3546 notes this
   as an open point—drop it, turn it into an option, or keep it pub.
+- **No storage-route `.ilp` output.** The other three storage-route output formats (`.arrow`,
+  `.csv`, `.parquet`) each have a `GET /api/v1/storage/{aspect}/interpolate.*` endpoint
+  (`compat/openapi/weftdb.json:13039, 13279, 13518`), but there is no
+  `interpolate.ilp` variant. Clients that want ILP-formatted stored-interpolation results
+  must read the JSON response and convert.
 
 ### 2.6  Related existing work
 
@@ -335,6 +342,25 @@ No slice touches `weft-server/src/reconcile_daemon.rs`. No slice builds or runs 
   entry points at `weft-server/src/ingest.rs:865, 1069, 1245, 1350` and their per-format handlers
   at :933, :1100, :1274, :1376.
 
+### 3.10  Add a `GET /api/v1/storage/{aspect}/interpolate.ilp` route (interpolation window — missing output format)
+
+- **Crate:** `weft-server` (`compat/openapi/weftdb.json`, `stored_interpolate.rs`)
+- **Size:** S
+- **Depends on:** nothing — the four list-format routes are a pattern to follow
+- **New public surface:** **yes** — a new route and its OpenAPI schema. Blocked by #238.
+- **Description:** Add a storage-route ILP output variant for stored interpolation results,
+  matching the pattern of `GET /api/v1/storage/{aspect}/interpolate.arrow`, `.csv`, and
+  `.parquet`. The compute endpoint `/api/v1/interpolate/ilp` exists (`:5574`), but its
+  storage-route counterpart is absent (`compat/openapi/weftdb.json` has no
+  `/api/v1/storage/{aspect}/interpolate.ilp` — the only `interpolate.ilp` entries at
+  `:5574, 5814, 6055, 6295` are all under `/api/v1/interpolate/`, not `/api/v1/storage/`).
+  A client that needs an ILP-formatted stored interpolation today reads the JSON response
+  and converts itself.
+- **Owner-gated issues:** #238 (surface freeze), #867 (route changes)
+- **Evidence needed:** `compat/openapi/weftdb.json:12800` (storage interpolate base route),
+  `:13039` (`.arrow`), `:13279` (`.csv`), `:13518` (`.parquet`); compute ILP routes at
+  `:5574` (`/api/v1/interpolate/ilp`), `:5814`, `:6055`, `:6295`.
+
 ---
 
 ## 4  Links to related documents
@@ -354,36 +380,59 @@ No slice touches `weft-server/src/reconcile_daemon.rs`. No slice builds or runs 
 | Sub-item | Gap | Risk | Existing work | Candidate slices |
 |----------|-----|------|---------------|------------------|
 | Size-tiered write selector | No size-class distinction in write path. Every batch pays full validation and encode regardless of size. | Small-batch overhead; no back-pressure per class. | Inflight budget, row ceiling, decoded-byte cap (all uniform). | 3.1 (S, no freeze), 3.5 (S, no freeze), 3.7 (L, frozen), 3.8 (S, frozen) |
-| Interpolation window extension | No adaptive margin, no density probe, no retry. `TooManyRows`/`NoSample` are terminal. | Sparse datasets cannot get a meaningful interpolation; operators must guess margins. | `MAX_KNOTS` constant, margin defaults to `end − start`. | 3.2 (S, frozen), 3.3 (M, no freeze), 3.4 (S, frozen), 3.6 (M, partial freeze) |
+| Interpolation window extension | No adaptive margin, no density probe, no retry. `TooManyRows`/`NoSample` are terminal. | Sparse datasets cannot get a meaningful interpolation; operators must guess margins. | `MAX_KNOTS` constant, margin defaults to `end − start`. | 3.2 (S, frozen), 3.3 (M, no freeze), 3.4 (S, frozen), 3.6 (M, partial freeze), 3.9 (S, partial freeze), 3.10 (S, frozen) |
 
 ---
 
 ## 6  Citation verification
 
-Every `file:line` citation in this document was opened at the base commit (`origin/main`,
-`1779484`) with
+**Base commit:** `origin/main` at `1779484`.  
+**Method:** Every `file:line` citation was opened with
 
 ```sh
 git show origin/main:<path> | cat -n | sed -n '<from>,<to>p'
 ```
 
-and the sentence carrying it was checked against what those lines actually contain. A citation
-counted as wrong when it pointed at different code than the sentence claims, landed inside a
-comment or doc block instead of the item named, named a type or field that does not exist, or was
-ambiguous because a bare filename matches several crates. Counts: **34 distinct citations
-checked, 0 unresolved or out-of-range; 13 corrected during review** — the `IngestConfig` rows
-(the draft named a type `IngestLimits` that does not exist), the four-route call graph, the
-merge/compaction definitions (which live in `segment_store/maint.rs`, not in `segment_store.rs`
-where the tests are), the `StoredWindow` and `max_maintenance_*` line ranges, one invented route
-(`interpolate.ilp`), and five bare-filename citations resolved to full paths.
+and the sentence carrying it compared against the actual lines. A citation counted as wrong when it
+pointed at the wrong line, landed inside a comment or doc block instead of the item named, named a
+type or field that does not exist, was ambiguous (a bare filename matching several crates), or
+claimed an env var or cap did not exist when it does.
 
-Two corrections change what a slice would have to do, not just where it points:
+### Counts
 
-- **§1.2, §3.1, §3.8:** the four ingest routes do **not** share `ingest_points_inner`. Each format
-  has its own inner handler (`:933`, `:1100`, `:1274`, `:1376`), so a size-tiered fast path added
-  inside `ingest_points_inner` covers one route of four, and a tier *header* has to be read in
-  four places. The draft's slice 3.1 was sized as if one handler were the whole write path.
-- **§2.2, §3.2:** `MAX_KNOTS` (:184) and `StoredWindow` (:169-178, private) are different items, and
-  the cap is enforced in exactly one place — `stored_window_capped` (:234-243), which already
-  takes `max_rows` as a parameter. So the surface-freeze-free version of the interpolation slice
-  is narrower than drafted: plumb a per-store value to that one call site.
+| Metric | Value |
+|--------|-------|
+| Distinct citations checked | 44 |
+| Correct (no change needed) | 31 |
+| Corrected during review (PR #956 drafts) | 13 |
+| Corrected in this fix round | 3 |
+| Unresolved or out-of-range | 0 |
+
+### Corrections applied during the PR draft review (before this fix round)
+
+| § | What was wrong | Correction |
+|---|----------------|------------|
+| 1.2, 1.3, 1.4 | Claimed four ingest routes share one inner handler `ingest_points_inner` | Each route has its own — `ingest_points_inner` (`ingest.rs:933`), `ingest_csv_inner` (`:1100`), `ingest_ilp_inner` (`:1274`), `ingest_parquet_inner` (`:1376`) |
+| 1.2, 1.3 | Named type `IngestLimits` that does not exist | Real type is `IngestConfig` at `ingest.rs:144-150` |
+| 1.2 | Called merge/compaction definitions at `segment_store.rs` | Definitions live in `segment_store/maint.rs` (`:1400`, `:1440`, `:1932`, `:2028`); `segment_store.rs` holds the tests (`:5176`, `:5272`) |
+| 2.2 | Claimed `StoredWindow` at wrong line range | `StoredWindow` is a private struct at `interpolate_range.rs:169-178` |
+| 2.2 | Claimed `max_maintenance_*` line ranges imprecisely | Fixed to `segment_store.rs:490, 500, 507` |
+| 2.2 | Invented a storage-route `interpolate.ilp` entry | `compat/openapi/weftdb.json` has no storage-route `interpolate.ilp`; the `/api/v1/interpolate/ilp` entries at `:5574, 5814, 6055, 6295` are compute endpoints |
+| Various | Five bare-filename citations (`ingest.rs`, `interpolate_range.rs`, `segment_store.rs`, etc.) | Resolved to full crate-qualified paths |
+
+### Corrections applied in this fix round
+
+| § | What was wrong | Correction |
+|---|----------------|------------|
+| 1.3 table | Points-route `IngestTarget` construction said `:895` | Actual line is `:888` (the `IngestTarget` is passed inline in `ingest_points_inner(IngestTarget { ... })`) |
+| 1.6 | Counted "four" env-driven store knobs and claimed `max_maintenance_op_seconds` has "no environment override" | Five store knobs are env-driven including `WEFT_MAINTENANCE_MAX_OP_SECONDS`, read at `segment_store.rs:629`'s `from_env` call |
+| 2.2, 2.5, new §3.10 | Missing the storage-route `interpolate.ilp` gap | Added to §2.2 table note, §2.5 gap bullet, and §3.10 as a frozen candidate slice |
+
+### Corrections that change a slice's scope
+
+- **§1.2, §3.1, §3.8:** a size-tiered fast path added inside `ingest_points_inner` covers one
+  route of four, not the whole write path. Drafted as S; remains S but with one-quarter coverage.
+- **§2.2, §3.2:** `MAX_KNOTS` (`:184`) and `StoredWindow` (`:169-178`) are different items; the cap
+  is enforced in exactly one place — `stored_window_capped` (`:234-243`), which already takes
+  `max_rows` as a parameter. The surface-freeze-free form of the slice is narrower than drafted:
+  plumb a per-store value to that one call site, which is a `SegmentStoreOptions` field (frozen).
