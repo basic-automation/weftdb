@@ -1,7 +1,6 @@
-use std::fmt::Display;
+use std::{fmt::Display, time::SystemTime};
 
 use chrono::{DateTime, Utc};
-use std::time::SystemTime;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -44,6 +43,11 @@ pub struct Transaction {
 }
 
 impl Transaction {
+	/// Creates a transaction, stamping it with the current wall-clock time.
+	///
+	/// # Panics
+	///
+	/// Panics if the system clock reads before the Unix epoch.
 	#[must_use]
 	pub fn new(id: Option<TxId>, message: String) -> Self {
 		let now_ms = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX);
