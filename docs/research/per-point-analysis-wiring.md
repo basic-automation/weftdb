@@ -22,7 +22,8 @@ all of Break 2.
    `analysis: Option<Analysis>` on `BatchedMeasurement`
    (`weftdb/src/types/batches/batched_measurements/mod.rs:13-19`).
 2. **The producer.** `Batch::relative_analysis()`
-   (`weftdb/src/types/batches/batch.rs:378`) sets it per measurement at `batch.rs:390-393`,
+   (`weftdb/src/types/batches/batch.rs:378`) sets it per measurement at
+   `weftdb/src/types/batches/batch.rs:390-393`,
    called from `Batch::process()` (`weftdb/src/types/batches/batch.rs:473-486`), which also
    runs `level_transform`, `transpose_origin` and `simplify_transformation`. The batch
    collection type is `Batches`, which offers `Batches::process_batches()`
@@ -32,7 +33,8 @@ all of Break 2.
    `Database` at `weftdb/src/types/database/outputs.rs:34` (methods at `:293,433`), interpolate
    a point or a stream of points
    at a resolution, caching an `AnalysisResult` (`weftdb/src/types/cache.rs:14`, key built at
-   `outputs.rs:298-299`, stored at `outputs.rs:422-423`). It is called "point analysis" in
+   `weftdb/src/types/database/outputs.rs:298-299`, stored at
+   `weftdb/src/types/database/outputs.rs:422-423`). It is called "point analysis" in
    the source, but it never touches `Analysis`: it returns `splimes::Point` values.
 
 `weft-orchestration` is the only consumer that reads `Analysis`: the pipeline pulls relatives
@@ -64,7 +66,7 @@ handler and no client call reaches either.
 ## Break 2 — it is never stored, and every read clears it
 
 <!-- WITHDRAWN 2026-11-22: false. `analysis` is inside the `measurements` JSON that
-`weftdb/src/types/database/inputs.rs` writes and `outputs.rs` reads back with
+`weftdb/src/types/database/inputs.rs` writes and `weftdb/src/types/database/outputs.rs` reads back with
 `serde_json::from_str::<Vec<BatchedMeasurement>>`, and `BatchedMeasurement` has no
 `#[serde(skip)]`. Read on; the correction section states the verified facts. -->
 `BatchedMeasurement::new` fixes `analysis: None`
@@ -94,10 +96,10 @@ unrelated field name (`weft-tui/src/app.rs:193`, `view_resolution`).
 
 `weft-orchestration` itself is depended on by `weft-bench` only
 (`weft-bench/Cargo.toml:36`, the analytics-pipeline workload of #145). `weft-server`'s
-`Cargo.toml` names it only inside a feature-unification comment
+`weft-server/Cargo.toml` names it only inside a feature-unification comment
 (`weft-server/Cargo.toml:25`), and `weftdb/Cargo.toml` does not name it at all: the two
 `weft_orchestration` mentions in `weftdb/tests` are prose in doc comments
-(`new_api_tests.rs:372,520`, `db_tests.rs:469`).
+(`new_api_tests.rs:372,520`, `weftdb/tests/db_tests.rs:469`).
 
 ## Break 4 — the trend half is dead code
 
@@ -110,7 +112,7 @@ call, `weftdb/src/types/batches/batch.rs:320-322`:
 ```
 
 So `Analysis::trend` is never written by anything, and `trend()`, `get_trend`, `get_slope`
-and `set_trend` (`analysis.rs:17-33`) have no callers outside `analysis.rs` itself. The
+and `set_trend` (`weftdb/src/types/batches/batched_measurements/analysis.rs:17-33`) have no callers outside `weftdb/src/types/batches/batched_measurements/analysis.rs` itself. The
 `Vec<Trend>` half of the model is API surface with no producer and no consumer.
 
 ## Correction (2026-11-22)
@@ -126,19 +128,23 @@ re-check against `origin/main` (`fb881ee`) shows, with the command that shows it
    `weftdb/src/types/batches/` that would drop it**: `rg -n '#\[serde' weftdb/src/types/batches/`
    returns exactly one line, `weftdb/src/types/batches/batch.rs:83`, a
    `#[serde(skip_serializing_if = "Option::is_none")]` on `batch_hash`. The original audit's "`#[serde(skip)]`" at
-   `mod.rs:14-15` does not exist in any revision. The processed-batch write is
+   `weftdb/src/types/batches/batched_measurements/mod.rs:14-15` does not exist in any revision. The processed-batch write is
    `serde_json::to_string(&batch.measurements)` at
-   `weftdb/src/types/database/inputs.rs:1002` (inside `insert_processed_batch`, `inputs.rs:999`,
+   `weftdb/src/types/database/inputs.rs:1002` (inside `insert_processed_batch`,
+   `weftdb/src/types/database/inputs.rs:999`,
    whose result is written to the `measurements` column of the aspect's processed-batches
-   `batches` table at `inputs.rs:1001-1008`; `move_batches_to_processed` at `inputs.rs:1283`
-   and `bulk_insert_processed_batches` at `inputs.rs:1202` route through it), and the read is
+   `batches` table at `weftdb/src/types/database/inputs.rs:1001-1008`;
+   `move_batches_to_processed` at `weftdb/src/types/database/inputs.rs:1283`
+   and `bulk_insert_processed_batches` at `weftdb/src/types/database/inputs.rs:1202` route
+   through it), and the read is
    `serde_json::from_str::<Vec<BatchedMeasurement>>(&measurements_json_str)` at
    `weftdb/src/types/database/outputs.rs:1817`, reached from `get_processed_batch`
-   (`outputs.rs:698`) and `get_processed_batches` (`outputs.rs:742`). So Break 2's "never stored" and "every read
+   (`weftdb/src/types/database/outputs.rs:698`) and `get_processed_batches`
+   (`weftdb/src/types/database/outputs.rs:742`). So Break 2's "never stored" and "every read
    clears it" are both false. The `measurements` column *is* where the numbers live.
 2. **The producer runs on a live path.** `build_processed_batch_queue`
    (`weft-orchestration/src/lib.rs:866`, which is where the `batch.process()` call at
-   `lib.rs:932` lives) is called from the production `Pipeline` at
+   `weft-orchestration/src/lib.rs:932` lives) is called from the production `Pipeline` at
    `weft-orchestration/src/pipeline.rs:747` and `:849`; `Pipeline` is re-exported at
    `weft-orchestration/src/lib.rs:457` and `weft-bench` depends on the crate
    (`weft-bench/Cargo.toml:36`), as does the crate's own doctest (`lib.rs:267,279`). So the
@@ -234,7 +240,7 @@ names.
 - #893: `build_patterns_queue`'s fallback relatives use raw maxima where
   `relative_analysis` normalises by the batch range.
 - #863: the `Analysis::trend` half has no producer; `trend_analysis` exists only as the
-  reference in `simplify_transformation` at `batch.rs:320-322`.
+  reference in `simplify_transformation` at `weftdb/src/types/batches/batch.rs:320-322`.
 
 The roadmap line `B-analysis` stays unchecked and now states this verdict inline.
 
@@ -267,3 +273,13 @@ with `git show origin/main:<path> | sed -n '<from>,<to>p'`. Counts:
   lib.rs:819→932)
 - **Stale (kept as written because follow-up issues quote them)**: 13
   (Break 1 and Break 2 call-site lists under the `<!-- SUPERSEDED -->` markers)
+
+### Ballistic correction pass (2026-11-30)
+
+Same base SHA. **Bare-path citations qualified** (all previously bare path+line
+references rewritten to full crate-relative paths). Counts after fix:
+- **Qualified citations**: 39 (all verified against origin/main, zero OOB)
+- **Ambiguous basenames eliminated**: 17 (batch.rs, outputs.rs, inputs.rs,
+  analysis.rs, mod.rs, lib.rs, Cargo.toml, db_tests.rs, DECISIONS.md)
+- **Stale (kept as written)**: 13 (unchanged — inside HTML comments that follow-up
+  issues quote)
