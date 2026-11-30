@@ -1345,3 +1345,33 @@ B-snapshot stays unticked. Order when the freeze lifts: #919's defaulted trait m
 ## 2026-11-30 — B-analysis: why #905 could be closed (Phase 22)
 
 #905 asked for something concrete rather than a fix: a test that a batch whose transforms refuse is *not* moved to the processed queue, no `let _ =` on a Result-returning transform in `weft-orchestration/src/lib.rs`, and a written record of the resulting contract. It is closed because all three are now verifiable on `main`: PR #921 replaced the discard with `build_processed_batch_queue_with_report` (`weft-orchestration/src/lib.rs`) returning `BatchProcessReport { processed, failed }`, each failure carrying a `BatchFailureReason` classified by `Batch::diagnose_precondition` (#925 later made that the single decision point so the report and the pre-check cannot disagree); PR #932 added `failing_batch_does_not_appear_in_processed_queue` (`weft-orchestration/tests/batch_outcome_report_integration.rs:193`), which asserts the downstream read the two tombstone tests did not cover and would fail if the discard came back; PR #928 wrote the contract into `CHANGELOG.md` and `DECISIONS.md`, including the tombstone keyed off the stored `batch_hash` column, the tombstone commit ordered before the unprocessed delete across two DB files, and the 48 h retention prune that makes a still-broken batch reportable once per window. Library code stays silent per #363 — the report is the observability, which is why no `tracing` call was added in the library path.
+
+## 2026-11-30 — #893 closed on its acceptance list, and a fixture worth knowing about (B-ANALYSIS-3)
+
+`relative_from_vectors` (`weftdb/src/types/relative.rs:80`) is now the only span-and-divide
+implementation, and both routes call it: the library producer at `weftdb/src/types/batches/batch.rs:388`
+and the pattern fallback at `weft-orchestration/src/lib.rs:1014`. It is re-exported at
+`weftdb/src/types/mod.rs:33`. That closes the divergence #893 described, and the two routes are
+pinned against each other by `library_and_fallback_agree`
+(`weft-orchestration/tests/pattern_relative_conformance.rs:132`), which is the test the roadmap line
+asked for. Closed with each criterion tied to main in
+https://github.com/basic-automation/weftdb/issues/893#issuecomment-7273124348.
+
+Two things recorded rather than silently accepted:
+
+- **The helper is public, in `weftdb`, although the issue asked for a private item in
+  `weft-orchestration`.** One implementation cannot be private in one of the two crates that need
+  it, and a second private copy would have re-created the divergence the issue is about. It is an
+  additive function, not a new endpoint, trait method or storage model, so it does not spend the
+  #238 freeze; `DECISIONS.md` (2026-11-28, "The fix introduces `relative_from_vectors` as the
+  single shared implementation") is the existing record.
+- **A third place still builds `Relative` values by hand:** `create_test_pattern` in
+  `weft-orchestration/src/pattern_fix_test.rs:7-26` (module declared at `weft-orchestration/src/lib.rs:449`)
+  sets `max_x = amplitudes.len() - 1` and `max_y = 1.0` rather than deriving them from a span. It is
+  a fixture for dictionary-comparison behaviour, not a production route, so it is not a #893 miss.
+  P2: whoever next touches that file should build its relatives through the helper, so the fixture
+  cannot drift into asserting semantics the production code no longer has.
+
+Also verified while closing: the docs residual of #862 is done — the stale comment that referenced a
+nonexistent `trend_analysis` now reads "There is no `trend_analysis` anywhere in the workspace, and
+nothing produces" at `weftdb/src/types/batches/batch.rs:322`, and #862 itself is closed.
