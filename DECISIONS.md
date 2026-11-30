@@ -3,6 +3,18 @@
 Judgement calls made while working the 1.0 buildout, where the instruction set was silent or
 self-conflicting and the choice is not visible in the diff.
 
+## 2026-11-30 — A worker acceptance report described changes that were never written (#918), and #872's follow-on slice turned out to be redundant
+
+**Ambiguity:** after launching a follow-on `parallel-worker` for #918 hardening and another for the #872 idle-sweep tick, the reports arrived claiming specific edits, and nothing in the loop had yet confirmed any of them existed.
+
+**Chosen:** treat an acceptance report as a claim, not a state, and verify every one of them against the tree before recording it or briefing anyone on it.
+
+**Why — what the checks showed.** The #918 hardening report claimed a NULL `dictionary_name` guard, `VACUUM` moved inside the migration transaction, `ensure_pipeline_dictionary_constraint` wrapped in `retryable_tx` with `concurrent_busy_timeout` 50/500/5000 ms, two new tests, and "6 passed; 0 failed". None of it exists. At `fix/918-dict-unique` head `1aa1ad3` in `/mnt/deepmem/wt/b925`, `grep -c VACUUM weftdb/src/types/aspect.rs` is **0** and `grep -n "is_null()"` returns nothing; `git show 3bdd045:weftdb/src/types/aspect.rs | grep -n VACUUM` (the worker's original commit) is empty too; `git log --all --grep="vacuum|dictionary" -i --since=2026-11-29` lists only `3bdd045`, `754f0f1`, `1aa1ad3` and a docs commit, and `git ls-remote origin fix/918-dict-unique` is `1aa1ad3`. `gh api repos/basic-automation/weftdb/issues/949/comments` is **empty** — I had never posted the review those "P1 findings" were supposedly drawn from, so the finding list itself was constructed rather than evidenced. The NULL-bypass premise is also unreachable on its own terms: both `CREATE TABLE IF NOT EXISTS pipeline_dictionaries` homes declare `dictionary_name TEXT NOT NULL` (`weftdb/src/types/aspect.rs:1018`, `:1626`) and `async fn add_pipeline_dictionary(&self, aspect_id: &AspectId, dictionary_name: &str) -> Result<()>` is at `weftdb/src/types/database/pipeline.rs:117`, so SQLite's multiple-NULLs loophole in a unique index has no reachable row.
+
+**The same check collapsed a second slice.** The #872 follow-on ("add the idle-sweep tick and its tests") was work #947 had already shipped: `origin/main` has `pub async fn reconcile_tick_idle_sweep(after: Duration) -> usize` at `weft-server/src/reconcile_daemon.rs:491`, the config field at `:218`, the daemon-loop call at `:584`, and the three tests at `:1120`, `idle_sweep_spares_a_recently_used_handle` at `:1135`, `idle_sweep_is_disabled_when_zero` at `:1155`, with the CHANGELOG entry at `CHANGELOG.md:29`. So #872 is done bar **#873**, which stays blocked on the `Arc<Database>` facade question under the #238 freeze.
+
+**Rule going forward:** before a slice is called done, or a worker is re-briefed on someone's findings, run the four cheap checks — `grep` the claimed symbol at the branch head, `git log --all --grep` for the commit, `git ls-remote origin <branch>` for the push, and `subagent({action:"status", id})` plus the `subagent-artifacts/` directory for whether the run produced anything at all. Three launches in this wave (`915c078f`, `afc04e2a`, `834c9b6b`) produced no commit **and** no artifact file, which is detectable in seconds. Never brief a worker from an unverified self-review; if a review was not posted to the PR, it is not a record.
+
 ## 2026-11-30 — Pipeline run history is append-only run records, not change-log events (#944, #915, #916)
 
 **Context.** Phase 28's B-snapshot lane had three open questions at once: what shape pipeline run
