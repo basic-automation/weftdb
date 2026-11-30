@@ -114,8 +114,8 @@ async fn migration_collapses_pre_existing_duplicates() -> Result<()> {
 	db.save_pipeline_config(&aspect_id, &PipelineConfig::default()).await?;
 	db.save_pipeline_state(&aspect_id, &PipelineState::new()).await?;
 
-	// Open the pipeline DB directly and insert two rows with the same name (simulating
-	// a pre-migration database)
+	// Reproduce the pre-migration shape: dropping the table takes the unique index with it,
+	// and recreating it keyless is what a file opened before this change looks like
 	let pipeline_path = db.get_pipeline_db_path(&aspect_id).await?;
 	let pipeline_db = turso::Builder::new_local(&pipeline_path).build().await.map_err(|e| anyhow::anyhow!("Failed to open pipeline.db: {e}"))?;
 	let conn = pipeline_db.connect().map_err(|e| anyhow::anyhow!("Failed to connect: {e}"))?;
@@ -123,6 +123,8 @@ async fn migration_collapses_pre_existing_duplicates() -> Result<()> {
 	drop(aspect);
 	drop(pipeline_db);
 
+	conn.execute("DROP TABLE pipeline_dictionaries", ()).await?;
+	conn.execute("CREATE TABLE pipeline_dictionaries (dictionary_name TEXT NOT NULL, added_at INTEGER NOT NULL)", ()).await?;
 	conn.execute("INSERT INTO pipeline_dictionaries (dictionary_name, added_at) VALUES ('dup_dict', 100)", ()).await?;
 	conn.execute("INSERT INTO pipeline_dictionaries (dictionary_name, added_at) VALUES ('dup_dict', 200)", ()).await?;
 
@@ -130,7 +132,7 @@ async fn migration_collapses_pre_existing_duplicates() -> Result<()> {
 	let mut rows = conn.query("SELECT COUNT(*) FROM pipeline_dictionaries", ()).await?;
 	let row = rows.next().await?.unwrap();
 	let count: i64 = row.get(0)?;
-	assert_eq!(count, 2, "two duplicate rows before migration");
+	assert_eq!(count, 2, "two duplicate rows before the migration runs");
 
 	// Drop everything to let the aspect be reacquired
 	drop(conn);

@@ -11,9 +11,10 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 ### Added
 
 - **Unique constraint on `pipeline_dictionaries(dictionary_name)` (issue #918, H4).**
-  Fresh pipeline databases get `UNIQUE` inline in `CREATE TABLE`; existing databases are
-  migrated by a dedupe-then-index step that runs in `add_pipeline_dictionary` before the
-  write transaction, following the established pattern (`ensure_pipeline_delete_audit`).
+  Both schema homes now create a named `pipeline_dictionaries_name_uidx` unique index (not
+  inline `UNIQUE`, so one index covers fresh and existing files alike); existing files that
+  never re-wireframe are migrated by a dedupe-then-index step run by `add_pipeline_dictionary`
+  before its write transaction, following the `ensure_pipeline_delete_audit` pattern.
   Duplicate dictionary names are now rejected by the store itself, even when the
   application-level guard in `add_pipeline_dictionary` is bypassed.
   - New tests: `weftdb/tests/pipeline_dictionary_unique_tests.rs` (four cases).

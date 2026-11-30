@@ -1015,7 +1015,7 @@ impl AspectStructure for Aspect {
 			.execute(
 				r"
 			CREATE TABLE IF NOT EXISTS pipeline_dictionaries (
-				dictionary_name TEXT NOT NULL UNIQUE,
+				dictionary_name TEXT NOT NULL,
 				added_at INTEGER NOT NULL
 			)
 			",
@@ -1043,10 +1043,12 @@ impl AspectStructure for Aspect {
 		// Pipeline delete audit table (append-only, id INTEGER PRIMARY KEY is safe here)
 		Self::wireframe_pipeline_delete_audit(conn).await?;
 
-		// Unique constraint on dictionary_name (created as an index because ALTER TABLE ... ADD
-		// CONSTRAINT is not available in SQLite; CREATE TABLE IF NOT EXISTS already has UNIQUE
-		// inline for newly created tables, but existing tables from before this migration need
-		// this index. The companion dedupe-and-index migration runs in ensure_pipeline_dictionary_constraint.
+		// Unique constraint on `dictionary_name` (issue #918). Created as a named index rather
+		// than inline `UNIQUE`, because `ALTER TABLE ... ADD CONSTRAINT` does not exist in SQLite:
+		// one named index can cover both a fresh file here and an existing file reached by
+		// `ensure_pipeline_dictionary_constraint`, where inline `UNIQUE` would only add a second,
+		// redundant `sqlite_autoindex_*` to every fresh file. Dedupe-and-index for existing files
+		// runs in `ensure_pipeline_dictionary_constraint`.
 		if let Err(e) = conn.as_ref().execute("CREATE UNIQUE INDEX IF NOT EXISTS pipeline_dictionaries_name_uidx ON pipeline_dictionaries(dictionary_name)", turso::params![]).await {
 			tracing::warn!("Could not create unique index pipeline_dictionaries_name_uidx: {e}");
 		}
@@ -1621,7 +1623,7 @@ impl Aspect {
 			.execute(
 				r"
 			CREATE TABLE IF NOT EXISTS pipeline_dictionaries (
-				dictionary_name TEXT NOT NULL UNIQUE,
+				dictionary_name TEXT NOT NULL,
 				added_at INTEGER NOT NULL
 			)
 			",
@@ -1649,10 +1651,10 @@ impl Aspect {
 		// Pipeline delete audit table (append-only, id INTEGER PRIMARY KEY is safe here)
 		Self::wireframe_pipeline_delete_audit(conn).await?;
 
-		// Unique constraint on dictionary_name (companion to the CREATE TABLE UNIQUE inline;
-		// the IF NOT EXISTS makes it safe for existing databases that already have the table
-		// without the constraint). The dedupe-and-index migration for existing databases runs
-		// in ensure_pipeline_dictionary_constraint.
+		// The same named unique index as the other schema home, for the same reason (issue #918):
+		// `CREATE UNIQUE INDEX IF NOT EXISTS` covers a fresh wireframe and is a no-op on a file
+		// that already has it. Existing files that never re-wireframe are reached by
+		// `ensure_pipeline_dictionary_constraint`.
 		if let Err(e) = conn.as_ref().execute("CREATE UNIQUE INDEX IF NOT EXISTS pipeline_dictionaries_name_uidx ON pipeline_dictionaries(dictionary_name)", turso::params![]).await {
 			tracing::warn!("Could not create unique index pipeline_dictionaries_name_uidx: {e}");
 		}
@@ -1706,9 +1708,9 @@ impl Aspect {
 	/// Ensure the unique constraint on `pipeline_dictionaries(dictionary_name)` exists for
 	/// an existing pipeline database, collapsing any duplicates first.
 	///
-	/// Fresh databases get the constraint inline in `CREATE TABLE`; existing databases that
+	/// Fresh databases get the same index from the wireframe path; existing databases that
 	/// were created before this migration (or whose `was_new` cache flag would suppress a
-	/// re-wireframe) need the index created separately. Because Turso rejects DDL inside
+	/// re-wireframe) only get it here. Because Turso rejects DDL inside
 	/// `BEGIN CONCURRENT`, this must be called in its own immediate transaction before any
 	/// concurrent write.
 	///
