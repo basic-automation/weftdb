@@ -1734,9 +1734,7 @@ fn filter_queue_at(signals: &mut Signals, events: &[weftdb::Event], correlations
 /// - Signal removal or error correction fails
 /// - Time calculations or conversions fail
 pub async fn filter_expired_signals(database: &Database, aspect_id: &AspectId, current_time: Option<chrono::DateTime<chrono::Utc>>) -> Result<()> {
-	let current_time = current_time.unwrap_or_else(|| chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
-		i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)
-	).unwrap_or_default());
+	let current_time = current_time.unwrap_or_else(|| chrono::DateTime::<chrono::Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default());
 
 	// An aspect with nothing queued costs no database reads. The guard is taken and
 	// released inside the helper, so nothing below runs under it.

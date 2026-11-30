@@ -19,14 +19,12 @@
 //! claim can point at it.
 
 use std::{
-	collections::{BTreeMap, BTreeSet}, fmt, path::{Path, PathBuf}
+	collections::{BTreeMap, BTreeSet}, fmt, path::{Path, PathBuf}, time::SystemTime
 };
 
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-
-use chrono::{DateTime, SecondsFormat, Utc};
-use std::time::SystemTime;
 
 use crate::{redaction, report::BenchReport, schema::BenchResult};
 
@@ -458,7 +456,7 @@ impl RunManifest {
 
 		let sources = Sources { report: redaction::redact_home(&report_path.to_string_lossy()), report_bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX), report_sha256, report_schema: report.schema_version, git_sha: build.git_sha().map(str::to_string), git_dirty: build.git_dirty() };
 
-		Ok(Self { schema_version: MANIFEST_SCHEMA_VERSION, generated_at: chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true), provenance, invocation, sources, grade: reference_grade(report), claim: claim.map(redaction::redact).filter(|c| !c.is_empty()) })
+		Ok(Self { schema_version: MANIFEST_SCHEMA_VERSION, generated_at: chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default().to_rfc3339_opts(chrono::SecondsFormat::Secs, true), provenance, invocation, sources, grade: reference_grade(report), claim: claim.map(redaction::redact).filter(|c| !c.is_empty()) })
 	}
 
 	/// Pretty-printed JSON.

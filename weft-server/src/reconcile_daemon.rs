@@ -582,7 +582,6 @@ pub fn spawn_reconcile_daemon(store: Arc<SegmentStore>, metrics: SharedMetrics, 
 			// weftdb (`WEFT_DB_IDLE_CLOSE_SECS`, on-demand at the cache slow path) runs
 			// either way, and only fires when something touches the cache.
 			if config.idle_handle_sweep_secs > Duration::ZERO {
-			if config.idle_handle_sweep_secs > Duration::ZERO {
 				let closed = reconcile_tick_idle_sweep(config.idle_handle_sweep_secs).await;
 				if closed > 0 {
 					println!("reconcile daemon (idle-sweep): closed {closed} idle database handle(s)");
@@ -597,13 +596,13 @@ mod tests {
 	use std::sync::Arc;
 
 	use bigdecimal::BigDecimal;
+	use serial_test::serial;
 	use tempfile::TempDir;
 	use weft_physical_type::{AspectSchema, PhysicalType, TimeUnit};
 	use weftdb::{clear_connection_cache_by_name, open_database_count, Database, DatabaseStructure, MaintenanceBreaker, RowExpiryPolicy, SegmentStore, SegmentStoreOptions};
 
 	use super::*;
 	use crate::metrics::Metrics;
-	use serial_test::serial;
 
 	fn schema() -> AspectSchema {
 		AspectSchema::new(PhysicalType::F64, "0".parse().unwrap(), TimeUnit::Seconds)
@@ -1096,8 +1095,6 @@ mod tests {
 		drop(hold);
 		drop(store);
 	}
-
-
 
 	/// A handle idle past the window is closed, and the next use re-opens it: the
 	/// acceptance test the issue asks for. Closing must not strand the aspect.
