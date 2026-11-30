@@ -82,14 +82,20 @@ large batches.
 ### 1.6  Related existing work
 
 - `max_maintenance_output_bytes` (`weftdb/src/types/segment_store.rs:490`) / `max_maintenance_segment_bytes` (`weftdb/src/types/segment_store.rs:500`), each with a rationale comment block above it (:482-489, :491-499)
-  — per-merge memory budgets, not per-batch size selection. Only five store knobs are
-  environment-driven at all: the series cap, the two maintenance byte budgets, row expiry,
-  and the maintenance op deadline
+  — per-merge memory budgets, not per-batch size selection. Seven store scalars are
+  environment-driven (`from_env` at `weftdb/src/types/segment_store.rs:628-629`): the series
+  cap, the two maintenance byte budgets, the maintenance op deadline, row expiry, mmap reads,
+  and the disk-space reserve
   (`WEFT_MAX_SERIES_PER_ASPECT`, `WEFT_MAINTENANCE_MAX_OUTPUT_BYTES`,
-  `WEFT_MAINTENANCE_MAX_SEGMENT_BYTES`, `WEFT_ROW_TTL`, `WEFT_MAINTENANCE_MAX_OP_SECONDS`) — see the name
-  constants at `weftdb/src/types/segment_store.rs:510, 518, 526, 534` and the `from_env`
-  call at `:629` that reads `WEFT_MAINTENANCE_MAX_OP_SECONDS`.
-  `max_downsample_buckets`/`max_point_batch` (:454, :461) have **no** environment override.
+  `WEFT_MAINTENANCE_MAX_SEGMENT_BYTES`, `WEFT_MAINTENANCE_MAX_OP_SECONDS`, `WEFT_ROW_TTL`,
+  `WEFT_SEGMENT_MMAP_READS`, `WEFT_DISK_RESERVE_BYTES`) — see the name comments at
+  `weftdb/src/types/segment_store.rs:510, 518, 526, 534, 573` and the field doc comments at
+  `:473` (`WEFT_DISK_RESERVE_BYTES`) and `:614-616`.
+  `max_downsample_buckets`/`max_point_batch` (:454, :461) have **no** environment override,
+  and separate policy structs read env of their own (`CheckpointPolicy::from_env` at `:167-169`
+  reads `WEFT_SEGMENT_CHECKPOINT_STRIDE`/`_MIN_ROWS`/`_MAX_CODEC_OVERHEAD`, `:232` reads
+  `WEFT_SEGMENT_TRANSPOSED_MAX_OVERHEAD`, `WEFT_ON_AMBIGUOUS_COMMIT` at `:401`), none of which
+  selects a write size class.
 - Issue #238 (public-surface freeze) covers any new public API items.
 
 ---
