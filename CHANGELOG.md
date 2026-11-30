@@ -8,6 +8,10 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-11-30
+
+weftdb only; the other crates are unchanged.
+
 ### Fixed
 
 - **Opening a store with a bloated pre-0.4.0 `correlations.db` no longer exhausts memory
