@@ -32,7 +32,7 @@ use std::{
 	path::{Path, PathBuf}, process::ExitCode, time::SystemTime
 };
 
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use splimes::{Resolution, Spline};
 use weft_bench::{
 	engine, load_csv_corpus, load_uci_corpus, manifest::{Problem, RunManifest}, report::{default_filename, default_html_filename}, run_analytics_pipeline, run_compressed_query, run_compression, run_compression_on, run_downsample, run_downsample_on, run_fan_out, run_gap_fill, run_gap_fill_on, run_ingest_growth, run_ingest_on, run_ingest_online, run_point_lookup, run_point_lookup_on, run_profile, run_range_fetch, run_range_fetch_on, run_sparse, scale::ScalePreset, sparse::{SparseParams, SparseProfile}, Aggregation, AnalyticsParams, BaselineLinearAdapter, BenchReport, BenchResult, CalibrationStatus, CompressedQueryParams, CompressionParams, CompressionProfile, CorpusRun, DownsampleParams, DownsampleProfile, EngineMetadata, FanOutParams, ForwardFillAdapter, GapFillParams, GapFillProfile, IngestProfile, InterpolationProfile, LookupMode, OnlineParams, PointLookupParams, PointLookupProfile, RangeFetchParams, RangeFetchProfile, RunMetadata, SignalShape, StoredWeftAdapter, SyntheticParams, TimestampPrecision, ValueShape, WeftAdapter, DEFAULT_INGEST_BATCH_ROWS, DEFAULT_UCI_COLUMN
@@ -207,7 +207,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
 		results.push(forward_fill);
 	}
 
-	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).to_rfc3339()).with_engine(Some(engine));
+	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default().to_rfc3339()).with_engine(Some(engine));
 	let report = BenchReport::with_results(metadata, results);
 	finish(&cli, &report)
 }
@@ -233,7 +233,7 @@ fn run_point_lookup_workload(cli: &Cli) -> anyhow::Result<ExitCode> {
 		run_point_lookup(&profile, cli.reps)
 	}
 	.map_err(|e| anyhow::anyhow!("point-lookup benchmark run failed: {e}"))?;
-	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).to_rfc3339());
+	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default().to_rfc3339());
 	let report = BenchReport::with_results(metadata, vec![result]);
 	finish(cli, &report)
 }
@@ -259,7 +259,7 @@ fn run_range_fetch_workload(cli: &Cli) -> anyhow::Result<ExitCode> {
 		run_range_fetch(&profile, cli.reps)
 	}
 	.map_err(|e| anyhow::anyhow!("range-fetch benchmark run failed: {e}"))?;
-	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).to_rfc3339());
+	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default().to_rfc3339());
 	let report = BenchReport::with_results(metadata, vec![result]);
 	finish(cli, &report)
 }
@@ -277,7 +277,7 @@ fn run_compression_workload(cli: &Cli) -> anyhow::Result<ExitCode> {
 		let profile_name = cli.name.clone().unwrap_or_else(|| format!("compression-csv-{}", path.file_stem().map_or_else(|| "corpus".into(), |s| s.to_string_lossy())));
 		let run = CorpusRun { name: &profile_name, seed: 0, unit: weft_physical_type::TimeUnit::Seconds, generation_ns };
 		let result = run_compression_on(&run, &timestamps, &values, cli.reps).map_err(|e| anyhow::anyhow!("compression benchmark run failed: {e}"))?;
-		let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).to_rfc3339());
+		let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default().to_rfc3339());
 		let report = BenchReport::with_results(metadata, vec![result]);
 		return finish(cli, &report);
 	}
@@ -285,7 +285,7 @@ fn run_compression_workload(cli: &Cli) -> anyhow::Result<ExitCode> {
 	let params = CompressionParams { seed: cli.seed, point_count: cli.comp_rows, regular: !cli.corpus_switches.irregular, value_shape: cli.comp_shape };
 	let profile = CompressionProfile::new(profile_name, params);
 	let result = run_compression(&profile, cli.reps).map_err(|e| anyhow::anyhow!("compression benchmark run failed: {e}"))?;
-	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).to_rfc3339());
+	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default().to_rfc3339());
 	let report = BenchReport::with_results(metadata, vec![result]);
 	finish(cli, &report)
 }
@@ -311,7 +311,7 @@ fn run_downsample_workload(cli: &Cli) -> anyhow::Result<ExitCode> {
 		run_downsample(&profile, cli.reps)
 	}
 	.map_err(|e| anyhow::anyhow!("downsample benchmark run failed: {e}"))?;
-	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).to_rfc3339());
+	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default().to_rfc3339());
 	let report = BenchReport::with_results(metadata, vec![result]);
 	finish(cli, &report)
 }
@@ -335,7 +335,7 @@ fn run_gap_fill_workload(cli: &Cli) -> anyhow::Result<ExitCode> {
 		run_gap_fill(&profile, cli.reps)
 	}
 	.map_err(|e| anyhow::anyhow!("gap-fill benchmark run failed: {e}"))?;
-	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).to_rfc3339());
+	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default().to_rfc3339());
 	let report = BenchReport::with_results(metadata, vec![result]);
 	finish(cli, &report)
 }
@@ -367,7 +367,7 @@ fn run_sparse_workload(cli: &Cli) -> anyhow::Result<ExitCode> {
 	println!("grid   : {} series x {} blocks of {} rows, {}% present", profile.params.series, profile.params.blocks, profile.params.rows_per_block, profile.params.density_percent);
 	let result = run_sparse(&profile, cli.reps).map_err(|e| anyhow::anyhow!("block-missingness benchmark run failed: {e}"))?;
 	println!("holes  : {:.1}% of the grid's values absent; {} block aggregates per scan", result.dataset.missingness_fraction * 100.0, result.dataset.output_points);
-	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).to_rfc3339());
+	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default().to_rfc3339());
 	let report = BenchReport::with_results(metadata, vec![result]);
 	finish(cli, &report)
 }
@@ -389,7 +389,7 @@ fn run_gpu_memory_workload(cli: &Cli) -> anyhow::Result<ExitCode> {
 			}
 		}
 	}
-	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).to_rfc3339()).with_engine(Some(engine));
+	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default().to_rfc3339()).with_engine(Some(engine));
 	let report = BenchReport::with_results(metadata, vec![result]);
 	finish(cli, &report)
 }
@@ -411,7 +411,7 @@ fn run_gpu_economics_workload(cli: &Cli) -> anyhow::Result<ExitCode> {
 	};
 	let baseline = ge::sample_baseline(&profile.params);
 	let exe = std::env::current_exe().map_err(|e| anyhow::anyhow!("cannot find this executable for the child processes: {e}"))?;
-	let child_metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).to_rfc3339());
+	let child_metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default().to_rfc3339());
 	ge::run_child_lanes(&profile, &exe, |r| write(&child_metadata, r))?;
 	let engine = match ge::start_gpu() {
 		Ok(engine) => {
@@ -423,7 +423,7 @@ fn run_gpu_economics_workload(cli: &Cli) -> anyhow::Result<ExitCode> {
 			None
 		}
 	};
-	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).to_rfc3339()).with_engine(engine.clone());
+	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default().to_rfc3339()).with_engine(engine.clone());
 	ge::run_in_process_lanes(&profile, engine.is_some(), &baseline, |r| write(&metadata, r)).map_err(|e| anyhow::anyhow!("gpu-economics run failed: {e}"))?;
 	Ok(code)
 }
@@ -447,7 +447,7 @@ async fn run_ingest_workload(cli: &Cli) -> anyhow::Result<ExitCode> {
 		// One report per checkpoint, written as the stage ends, as every other workload writes one
 		// result per file: `compare` matches runs by profile name, a manifest grades one result's
 		// measures, and a curve stopped short keeps the stages it finished.
-		let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).to_rfc3339());
+		let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default().to_rfc3339());
 		let mut code = ExitCode::SUCCESS;
 		run_ingest_growth(&profile, weft_bench::ingest::LaneCorpus { timestamps: &corpus.timestamps, values: &corpus.values, value_scale: corpus.decimal_scale, missingness_fraction: corpus.missingness_fraction(), generation_ns }, &cli.ingest_growth, |result| {
 			if let Some(g) = &result.growth {
@@ -474,11 +474,11 @@ async fn run_ingest_workload(cli: &Cli) -> anyhow::Result<ExitCode> {
 				println!("first failure: {error}");
 			}
 		}
-		return finish(cli, &BenchReport::with_results(RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).to_rfc3339()), vec![result]));
+		return finish(cli, &BenchReport::with_results(RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default().to_rfc3339()), vec![result]));
 	}
 	if cli.compressed_query > 0 {
 		let params = CompressedQueryParams { rows: cli.compressed_query_rows.unwrap_or(corpus.values.len() as u64), queries: cli.compressed_query, seed: cli.seed, compact_to: cli.compressed_query_compact };
-		let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).to_rfc3339());
+		let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default().to_rfc3339());
 		let ms = |ns: u64| std::time::Duration::from_nanos(ns).as_secs_f64() * 1e3;
 		let mut code = ExitCode::SUCCESS;
 		run_compressed_query(&profile, weft_bench::ingest::LaneCorpus { timestamps: &corpus.timestamps, values: &corpus.values, value_scale: corpus.decimal_scale, missingness_fraction: corpus.missingness_fraction(), generation_ns }, params, |result| {
@@ -502,7 +502,7 @@ async fn run_ingest_workload(cli: &Cli) -> anyhow::Result<ExitCode> {
 	}
 	if cli.query_mix > 0 {
 		let params = weft_bench::QueryMixParams { rows: cli.query_mix_rows.unwrap_or(corpus.values.len() as u64), ops: cli.query_mix, range_rows: cli.query_mix_range, weights: cli.query_mix_weights, seed: cli.seed };
-		let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).to_rfc3339());
+		let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default().to_rfc3339());
 		let mut code = ExitCode::SUCCESS;
 		weft_bench::run_query_mix(&profile, weft_bench::ingest::LaneCorpus { timestamps: &corpus.timestamps, values: &corpus.values, value_scale: corpus.decimal_scale, missingness_fraction: corpus.missingness_fraction(), generation_ns }, params, |result| {
 			let ms = |ns: u64| std::time::Duration::from_nanos(ns).as_secs_f64() * 1e3;
@@ -527,10 +527,10 @@ async fn run_ingest_workload(cli: &Cli) -> anyhow::Result<ExitCode> {
 			println!("stages   : capture {:.1} ms  prepare {:.1} ms  patterns {:.1} ms  events {:.1} ms  correlate {:.1} ms  signals {:.1} ms  incremental {:.1} ms", ms(a.capture_ns), ms(a.prepare_ns), ms(a.patterns_ns), ms(a.events_ns), ms(a.correlate_ns), ms(a.signals_ns), ms(a.incremental_ns));
 			println!("outputs  : {} patterns, {} signals; peaks {}/{} valleys {}/{} (found/expected)", a.patterns, a.signals, a.peaks_found, a.peaks_expected, a.valleys_found, a.valleys_expected);
 		}
-		return finish(cli, &BenchReport::with_results(RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).to_rfc3339()), vec![result]));
+		return finish(cli, &BenchReport::with_results(RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default().to_rfc3339()), vec![result]));
 	}
 	let result = run_ingest_on(&profile, &corpus.timestamps, &corpus.values, corpus.decimal_scale, corpus.missingness_fraction(), generation_ns, cli.reps).await.map_err(|e| anyhow::anyhow!("ingest benchmark run failed: {e}"))?;
-	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).to_rfc3339());
+	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default().to_rfc3339());
 	let report = BenchReport::with_results(metadata, vec![result]);
 	finish(cli, &report)
 }
@@ -541,7 +541,7 @@ async fn run_fan_out_workload(cli: &Cli) -> anyhow::Result<ExitCode> {
 	anyhow::ensure!(!steps.is_empty(), "at least one series-count step is required");
 	let params = FanOutParams { seed: cli.seed, series_steps: steps, rows_per_series: cli.fo_rows_per_series, read_window_ns: cli.fo_read_window_secs * 1_000_000_000 };
 	let results = run_fan_out(&params, cli.reps).await?;
-	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).to_rfc3339());
+	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default().to_rfc3339());
 	let report = BenchReport::with_results(metadata, results);
 	finish(cli, &report)
 }
@@ -558,7 +558,7 @@ async fn run_crash_matrix(cli: &Cli, profile: &IngestProfile, corpus: &weft_benc
 	let uci = cli.uci.clone().ok_or_else(|| anyhow::anyhow!("--crash-matrix needs --uci"))?;
 	let params = weft_bench::failure::FailureParams { uci, column: cli.uci_column.clone(), corpus_rows: cli.ingest_rows, rows: cli.failure_rows, reps: cli.failure_reps, compact_to: cli.failure_compact_to, kill_within: std::time::Duration::from_millis(cli.failure_kill_within_ms), seed: cli.seed, exe: std::env::current_exe()? };
 	let seeds: Vec<u64> = (0..cli.crash_matrix_seeds as u64).map(|offset| cli.seed.wrapping_add(offset)).collect();
-	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).to_rfc3339());
+	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default().to_rfc3339());
 	let cells = weft_bench::crash_matrix::run_matrix(profile, &corpus.timestamps, &corpus.values, corpus.decimal_scale, &params, &seeds).await.map_err(|e| anyhow::anyhow!("crash matrix failed to run: {e:#}"))?;
 	let ms = |ns: u64| std::time::Duration::from_nanos(ns).as_secs_f64() * 1e3;
 	for cell in &cells {
@@ -583,7 +583,7 @@ async fn run_crash_matrix(cli: &Cli, profile: &IngestProfile, corpus: &weft_benc
 async fn run_failures(cli: &Cli, profile: &IngestProfile, corpus: &weft_bench::UciCorpus) -> anyhow::Result<ExitCode> {
 	let uci = cli.uci.clone().ok_or_else(|| anyhow::anyhow!("--failure needs --uci"))?;
 	let params = weft_bench::failure::FailureParams { uci, column: cli.uci_column.clone(), corpus_rows: cli.ingest_rows, rows: cli.failure_rows, reps: cli.failure_reps, compact_to: cli.failure_compact_to, kill_within: std::time::Duration::from_millis(cli.failure_kill_within_ms), seed: cli.seed, exe: std::env::current_exe()? };
-	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).to_rfc3339());
+	let metadata = RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default().to_rfc3339());
 	let mut code = ExitCode::SUCCESS;
 	for &failure in &cli.failure {
 		let result = weft_bench::failure::run_failure(failure, profile, &corpus.timestamps, &corpus.values, corpus.decimal_scale, &params).await.map_err(|e| anyhow::anyhow!("failure test {} failed to run: {e:#}", failure.as_str()))?;
@@ -997,7 +997,7 @@ fn run_soak(name: &str, seed: u64, duration_secs: u64, ticks: u64, _window_ticks
 			return ExitCode::FAILURE;
 		}
 	};
-	let metadata = weft_bench::report::RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).to_rfc3339());
+	let metadata = weft_bench::report::RunMetadata::capture(chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default().to_rfc3339());
 	let mut harness = weft_bench::soak::SoakHarness::new(config, metadata);
 	if let Err(e) = harness.start() {
 		eprintln!("{PROG}: soak-run: failed to start harness: {e:#}");

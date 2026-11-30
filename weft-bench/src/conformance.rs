@@ -851,6 +851,10 @@ pub struct RunOptions {
 /// asked for, runs every target through both entry points `repeats` times and scores them.
 ///
 /// Returns the report and each target's values (first repeat) for drift.
+///
+/// # Panics
+///
+/// Panics if the system clock reads before the Unix epoch.
 #[must_use]
 pub fn run_environment(options: &RunOptions) -> (EnvironmentRun, Vec<Vec<Option<Vec<u64>>>>) {
 	let started_at = chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default();

@@ -1733,6 +1733,10 @@ fn filter_queue_at(signals: &mut Signals, events: &[weftdb::Event], correlations
 /// - Database operations fail (getting events, correlations, updating correlations)
 /// - Signal removal or error correction fails
 /// - Time calculations or conversions fail
+///
+/// # Panics
+///
+/// Panics if the system clock reads before the Unix epoch.
 pub async fn filter_expired_signals(database: &Database, aspect_id: &AspectId, current_time: Option<chrono::DateTime<chrono::Utc>>) -> Result<()> {
 	let current_time = current_time.unwrap_or_else(|| chrono::DateTime::<chrono::Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default());
 

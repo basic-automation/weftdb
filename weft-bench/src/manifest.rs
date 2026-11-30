@@ -22,7 +22,7 @@ use std::{
 	collections::{BTreeMap, BTreeSet}, fmt, path::{Path, PathBuf}, time::SystemTime
 };
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -445,6 +445,10 @@ impl RunManifest {
 	///
 	/// Returns [`ManifestError::Io`] when `report_path` cannot be read — which means the caller
 	/// tried to capture a manifest for a run whose report was never written.
+	///
+	/// # Panics
+	///
+	/// Panics if the system clock reads before the Unix epoch.
 	pub fn capture(report: &BenchReport, report_path: &Path, command_line: &[String], labels: &[(String, String)], claim: Option<&str>) -> Result<Self, ManifestError> {
 		let bytes = std::fs::read(report_path).map_err(|source| ManifestError::Io { path: report_path.to_path_buf(), source })?;
 		let report_sha256 = hex_digest(&bytes);
