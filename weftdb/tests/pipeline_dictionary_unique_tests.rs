@@ -20,7 +20,7 @@ use serial_test::serial;
 use tempfile::TempDir;
 use uuid::Uuid;
 use weftdb::{
-	database::traits::{AspectStructure, DatabaseStructure, PipelineInputs}, AspectId, Database, PipelineConfig, PipelineState
+	database::traits::{AspectStructure, DatabaseStructure, PipelineInputs, PipelineOutputs}, AspectId, Database, PipelineConfig, PipelineState
 };
 
 /// Helper: create a fresh database + aspect with pipeline tables established.
