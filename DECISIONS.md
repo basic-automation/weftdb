@@ -10551,3 +10551,16 @@ still carries its own #872 wiring, choose which of the two lands; this loop will
 - **`ANALYZE` after the load.** TSBS's loader does not run it. The queries here start seconds after the load, before autovacuum would, and an empty-statistics plan is not the engine a TSBS user would be measuring.
 
 **Rejected.** Gating `avg` against the reference's rational with a tolerance (the 2026-11-27 entry rejects any tolerance), and loading into the interpolation arms' `knots` table, which is not what TSBS's generated SQL queries.
+
+## 2026-12-01 — How `weft-xbench` asks ClickHouse TSBS's queries (TAG-12, #341)
+
+**Ambiguous.** TSBS's ClickHouse SQL does not mean on a current server what it meant when it was written, and it writes instants more coarsely than the drawn instances. Both had to be settled before its answers could be gated.
+
+**Chosen.**
+- **TSBS's `ANY INNER JOIN` runs with `any_join_distinct_right_table_keys = 1`.** `double-groupby` and `lastpoint` join `tags` with `ANY INNER JOIN`. ClickHouse's [setting entry](https://clickhouse.com/docs/reference/settings/session-settings/other#any_join_distinct_right_table_keys) documents the default (`0`) as returning one row per key from both tables. The legacy `1` keeps every left row, like `SEMI LEFT JOIN`. Under the default, `double-groupby` on 26.10.3.7 returned 9 rows (one per host) where the question has more than a hundred. The SQL text stays TSBS's, and the setting restores the meaning it was written for. `weft_xbench::tsbs_clickhouse::ANY_JOIN_LEGACY` names it, and the live test pins that the default gives the one-row-per-host answer. `lastpoint` is unaffected either way: its left side already has one row per host.
+- **The window is gated as ClickHouse is asked it.** TSBS writes ClickHouse literals as `2006-01-02 15:04:05`, so both window ends are floored to the second. `TsbsArm::asked` returns that window, and the reference answers it, so the gate checks the engine against the question it was actually given. The live test pins a window that starts half a second after a reading. A mutant that gates on the unfloored window fails.
+- **TSBS's old `MergeTree(created_date, (tags_id, created_at), 8192)` engine clause is kept**, with `allow_deprecated_syntax_for_merge_tree = 1` on the two `CREATE TABLE`s, rather than being translated to `PARTITION BY`/`ORDER BY`.
+
+**Rejected.** Rewriting the joins as plain `INNER JOIN`: that is a different SQL text from TSBS's. Gating the floored answer against the nanosecond window: about one instance in ten would then "fail" for a reason that belongs to TSBS's literal format, not to the engine.
+
+**Already upstream.** The same one-row-per-host collapse is reported as [timescale/tsbs#278](https://github.com/timescale/tsbs/issues/278) (open since 2025-05-21, no reply as of 2026-12-01), so there is nothing new to report. If TSBS fixes its SQL, this arm should follow the fix and drop the setting.
