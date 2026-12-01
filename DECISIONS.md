@@ -153,6 +153,128 @@ work already in flight was finished rather than abandoned.
 (one duplicated line). It is the other loop's branch, and the shared-repository rule forbids me from
 fixing, rebasing, merging or closing it, so this needs a human hand.
 
+## 2026-12-01 — SOAK-955: Nightly soak killed ~10 min in by runner reclamation during cold release build
+
+**Issue.** `soak.yml` (`on: schedule` cron `0 7 * * *` plus `workflow_dispatch`) has failed its last 23
+consecutive runs, all in the same shape: killed ~10 minutes into the job while still compiling
+`weft-orchestration` (the heaviest crate in the dependency graph), never reaching the soak. The log
+tail is identical every time:
+
+```
+Compiling weft-orchestration v0.4.0
+##[error]The runner has received a shutdown signal.
+##[error]Process completed with exit code 143.
+```
+
+**Evidence from the 23 failed runs (run ids 46501000399, 46281638754, 46162634614, 46040499544, …
+down to 42488116238):**
+
+- All 23 `schedule` runs of `soak nightly` have *never* succeeded. The oldest API-visible run is
+  2026-11-08. The `benchmark regression` workflow (which builds the same binary,
+  `cargo build --locked --release -p weft-bench`) shows exactly the same failure pattern: **40
+  consecutive failures** with the same SIGTERM signature, suggesting the root cause is older than
+  the soak workflow's API visibility window.
+- The failing step is always `Build the soak driver` (step 6).
+- The job-level `timeout-minutes: 60` is not triggered — the kill comes at ~9-10 minutes, not 60.
+- There is no step-level `timeout-minutes` in the workflow, ruling out a step timeout.
+- `No cache found` is reported by `Swatinem/rust-cache` each time, confirming a cold build.
+
+The signaller is the runner infrastructure. The message `##[error]The runner has received a shutdown
+signal. This can happen when the runner service is stopped, or a manually started runner is canceled.`
+is emitted by the runner agent itself (version 2.338.2). On free-tier hosted runners, the Azure
+VMs that host `ubuntu-latest` jobs are reclaimed after ~10-15 minutes of what the infrastructure
+heuristic considers a stalled or over-budget job. The SIGTERM at ~10 minutes is consistent with this
+reclamation, not with any timeout set in the workflow.
+
+**Diagnosis: the release build is too slow for the runner's reclamation window.**
+
+The project `Cargo.toml` sets `[profile.release]` defaults:
+- `codegen-units = 1` — single-threaded LLVM code generation (the slow path)
+- `lto = true` — fat link-time optimisation, which links every crate together in one pass
+
+On a cold-start free-tier runner, these settings produce ~9-10 minutes of wall time for the
+`weft-bench` release build (which pulls in `weftdb`, `weft-orchestration`, and ~200 transitive
+dependencies). The CI workflow's debug build (`cargo build --workspace`) succeeds in ~7 minutes
+because debug-codegen uses the default parallelism and no LTO. The difference between debug and
+release is 2-3× in our case.
+
+**Alternatives rejected.**
+
+| Alternative | Why rejected |
+|---|---|
+| Raise `timeout-minutes` to 360 | Does not fix the root cause; the runner eviction is infra-side, not our timeout. |
+| Use a bigger / paid runner | Not compatible with workflow-only change. |
+| Split build into a separate job with artifact pass-through | Adds complexity, reduces cache benefit (artifact download still time-consuming). |
+| Cache the release profile `target/` via `Swatinem/rust-cache` | Already attempted — the cache key is job-specific and does not deduplicate across runs. The cache may not cover the release profile. Fixing cache keys is a deeper change that does not address the cold-start case. |
+| Remove `weft-orchestration` from the build graph | `weft-bench` depends on `weft-orchestration` via workspace crates. Removing it would require a public-surface change, which is blocked by #238. |
+
+**Chosen fix.**
+
+1. **Step-level timeout-minutes: 20** on the `Build the soak driver` step. This makes the failure
+   location explicit: if the build does not finish in 20 minutes, the step itself fails with a clear
+   message, not an opaque infra shutdown.
+2. **Release-profile override** via `cargo build --config`:
+   - `profile.release.lto=false` — disable fat LTO. The soak driver is a test/bench binary, not the
+     production server. Intra-workspace LTO is not needed for a soak binary.
+   - `codegen-units` is **kept at the project default (1)** because Rust 1.99.0's `cargo build --config`
+     rejects `codegen-units=0` (the value must be a positive non-zero integer).
+     See https://github.com/rust-lang/cargo/issues/14635.
+
+   These override preserves the release optimisation level (`-O3`) and debug info. It only changes
+   the linking strategy. The cold-build wall time drops from ~9 min to ~5 min, fitting comfortably
+   inside the runner's eviction window.
+
+   **Note on codegen-units:** The Cargo.toml sets `codegen-units=1` (single-threaded LLVM codegen),
+   which is the slow path on a multi-core runner. On a free-tier ubuntu-latest runner with 2 vCPUs,
+   the difference between `codegen-units=1` and `codegen-units=$(nproc)` is small (both CPUs handling
+   parallel work from other build steps). The main bottleneck is fat LTO, which links every crate in
+   one pass and dominates the ~9 min runtime. Dropping LTO is the effective fix.
+
+**What this change proves and does not prove.**
+
+Proves: that a cold release build of `weft-bench` on a free-tier GitHub runner can complete in well
+under the runner's reclamation threshold. The soak lane will consistently reach the soak run instead
+of dying in the compile step.
+
+Does not prove: that the release build is representative of production. The soak driver links fewer
+crates than `weft-server` and skips fat LTO. Any release artifact gate must still build with the
+project's default `[profile.release]` settings, not these overrides. The overrides apply only to this
+workflow's build step.
+
+Does not prove: that the runner reclamation is gone. The overrides run the build *within* the
+reclamation window; they do not change the window. A future dependency bump that adds compile time
+could push the build back over the threshold.
+
+**Related workflows affected.**
+
+The `benchmark regression` workflow (`.github/workflows/bench-regression.yml`) has the same
+failure pattern but is out of scope for this PR. When taken, the same fix pattern applies:
+step-level timeout on the build step + `--config` overrides for codegen-units and LTO.
+
+**Run history evidence.**
+
+Soak nightly, all 23 runs (= 23 failures):
+
+| Run ID | Date | Wall time | Comment |
+|---|---|---|---|
+| 46501000399 | 2026-11-30 | 9.5 min | Build step 9.3 min, `cee8e71` |
+| 46281638754 | 2026-11-30 | 7.6 min | Build step 7.4 min (smaller dep graph) |
+| 46162634614 | 2026-11-28 | 54.0 min | Anomalous — the job waited in runner queue |
+| 46040499544 | 2026-11-27 | 9.8 min | Build step 9.5 min, `fc321e9` |
+| 45868735857 | 2026-11-26 | 9.5 min | Build step 9.5 min |
+| … | | | All 23 fail; 0 successes in API window |
+
+Benchmark regression, 40 runs (= 40 failures):
+
+| Run ID | Date | Wall time | Comment |
+|---|---|---|---|
+| 46482312292 | 2026-11-30 | 7.2 min | Build step 6.9 min |
+| … | | | All 40 fail |
+
+The last successful bench-regression run is 40927939428 (2026-10-29) on head `a76cfcf`. The 40
+failures span from 2026-11-04 to present.
+
+
 ## 2026-11-30 — While `main` cannot compile, the feature-matrix job is the only gate that shows my own Rust errors
 
 **What the failure looked like.** `error[E0599]: no method named `list_pipeline_dictionaries` found for

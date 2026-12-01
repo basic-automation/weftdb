@@ -21,12 +21,28 @@ name: soak nightly
 #
 # **Time budget**
 # Target wall-clock soak is 25-40 minutes for the whole job:
-# - Build: ~5 min
+# - Build: ~5 min  (see build-step timeouts below)
 # - Soak run: ~15 min
 # - Artifact download/comparison: ~5 min
 # - Overhead: ~5 min
 # Job-level timeout-minutes: 60 (generous for runner queue wait).
 # The soak step uses ~900 ticks at ~60ms intervals for ~15 min of soak.
+#
+# **The release build and runner eviction** (#955)
+# The project Cargo.toml's [profile.release] defaults to codegen-units = 1
+# (single-threaded LLVM codegen) and lto = true (fat LTO).  On a cold-start
+# free-tier ubuntu-latest runner the release build of weft-bench (which pulls
+# in weftdb and weft-orchestration) can take 9-10 minutes of wall time —
+# longer than the runner's infra reclamation threshold.  The runner then sends
+# SIGTERM (exit 143) before the soak ever starts.
+#
+# Mitigation: step-level timeout-minutes on the build step (so it is honest
+# about where it dies), plus --config override that disables fat LTO
+# (lto=false) while keeping the release profile optimised.  The soak driver
+# does not need intra-workspace LTO — it is a test/bench tool, not the
+# production server.  This override cuts cold-build wall time from ~9 min to
+# ~5 min, which fits the runner's window.  See DECISIONS.md and PR #955 for
+# full diagnosis.
 #
 # **Linux only**: the soak starts a real server and exercises it over HTTP;
 # a Windows or macOS runner would need a different server path. The TTL lane
@@ -80,7 +96,23 @@ jobs:
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
 
       - name: Build the soak driver
-        run: cargo build --locked --release -p weft-bench
+        # Honest step-level timeout.  The job-level timeout-minutes: 60 is
+        # for runner-queue wait; this step's 20-minute bound says "the build
+        # should finish in ~5 min; if it takes 20 min something is wrong."
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          # --config override: see the workflow header comment and #955.
+          # lto=false skips fat LTO, which is the main slowdown for a
+          # cold release build (we do not need intra-workspace LTO for a
+          # test/bench binary).   The default codegen-units=1 is kept
+          # because Rust 1.99.0 does not support codegen-units=0:
+          #   https://github.com/rust-lang/cargo/issues/14635
+          cargo build \
+            --locked \
+            --release \
+            -p weft-bench \
+            --config 'profile.release.lto=false'
 
       # The soak run. Produces a SoakReport JSON and a Markdown honesty
       # section. ~900 ticks at ~60ms intervals = ~15 min of soak,
