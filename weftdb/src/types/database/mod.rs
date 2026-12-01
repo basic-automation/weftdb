@@ -128,6 +128,12 @@ fn touch_cached(path: &str) {
 }
 
 /// Whether this cold open is the process's first open of `path` (and record it).
+/// Whether `path` is open in the process-wide cache (a rewrite must never replace a file
+/// that has live handles).
+pub(crate) async fn is_open_cached(path: &str) -> bool {
+	CONNECTION_DATABASES.lock().await.contains_key(path)
+}
+
 fn first_open_of(path: &str) -> bool {
 	OPENED_ONCE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path.to_string())
 }
@@ -277,6 +283,7 @@ pub mod config;
 pub(crate) mod conn_pool;
 pub mod connection;
 pub mod correlation_occurrences;
+pub(crate) mod correlations_compact;
 mod creation;
 pub mod helpers;
 pub mod inputs;

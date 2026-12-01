@@ -12,6 +12,41 @@ release pins that every compatibility gate checks are in
 
 ---
 
+## Bloated correlations files are rewritten once (v0.4.0 → v0.4.1)
+
+A store written by 0.3.x can hold a very large `correlations.db` for an aspect: one copy
+of each (pattern, event) correlation per correlation run, each with its own occurrence
+rows. 0.4.0 tried to index such a file in place and ran out of memory on every open.
+
+### What the code does
+
+- Before an aspect's correlations file is first opened in a process, a file of at least
+  64 MiB (with its `-log` and `-wal`) that has no `idx_correlations_id` index is rewritten
+  into `correlations.db.compacting`, and the process logs a warning before and after.
+- Every open of a correlations file goes through this check, including the one each
+  aspect makes when the store loads, so a bloated file delays the store's open.
+- The rewrite keeps one correlation per (pattern, event): the copy with error rates for
+  the most signal types, or the first on a tie, the same choice the correlation step makes. It
+  copies only that correlation's error-rate and occurrence rows. Memory grows with the
+  distinct pairs, not with the rows.
+- When the new file is complete it is checkpointed, renamed to
+  `correlations.db.compacted`, the old file's sidecars are removed and it is renamed over
+  `correlations.db`. An open that finds `.compacted` finishes the swap; one that finds
+  `.compacting` deletes it and starts again.
+- The open waits for the rewrite. On a copy of the Fan Control store (42.7 GB, 13.0M
+  correlations, 95.3M occurrence rows) it took 1 h 47 min, peaked at 229 MB and left a
+  927 MB file.
+- A rewrite that fails (for example out of disk space) leaves the old file and writes the
+  error to `correlations.db.compact-failed`. Until the file changes, every open of it fails
+  at once with that error. Delete the record to try again.
+- The rewritten file still needs as much free disk as the rows kept, next to the old file,
+  until the swap.
+
+### Rolling back
+
+The rewritten file has the same tables and columns, so 0.3.x reads it. It only lacks the
+duplicate copies 0.3.x would make again.
+
 ## Correlations without copied occurrences (v0.3.x → v0.4.0)
 
 From v0.4.0 a correlation names its pattern and reads the pattern's occurrences from the

@@ -31,8 +31,7 @@ async fn setup() -> Result<(TempDir, Database, AspectId)> {
 
 	let db = Database::new(&db_name).await?;
 	let subject = db.observe_subject("test_subject").await?;
-	let aspect = db.track_aspect(&subject.id(), "test_aspect", &splimes::Resolution::Milliseconds, None).await?;
-	let aspect_id = aspect.id();
+	let aspect_id = db.track_aspect(&subject.id(), "test_aspect", &splimes::Resolution::Milliseconds, None).await?.id();
 
 	// Set up pipeline config and state so the pipeline tables exist
 	db.save_pipeline_config(&aspect_id, &PipelineConfig::default()).await?;
@@ -139,7 +138,7 @@ async fn migration_collapses_pre_existing_duplicates() -> Result<()> {
 
 	// Now run the migration by calling add_pipeline_dictionary (which triggers
 	// ensure_pipeline_dictionary_constraint) with a different name
-	let db = Database::new(&db_name).await?;
+	let db = Database::existing(&db_name).await?;
 	db.add_pipeline_dictionary(&aspect_id, "different").await?;
 
 	// After the migration: duplicate collapsed, index exists, third insert of 'dup_dict' fails

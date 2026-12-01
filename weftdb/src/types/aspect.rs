@@ -254,17 +254,8 @@ impl AspectStructure for Aspect {
 
 		let correlations_path = Database::aspect_correlations_db_path(&db_name, &subject_name, name);
 		trace!("Creating correlations DB at: {}", correlations_path);
-		let (correlations, was_new) = Database::get_or_create_turso_database(&correlations_path).await?;
+		let correlations = Self::open_correlations(&correlations_path).await?;
 		trace!("Connected correlations DB: {}", correlations_path);
-		if was_new {
-			let schema_conn = Database::begin_immediate(&correlations).await?;
-			trace!("Wireframing correlations tables for: {}", correlations_path);
-			Self::wireframe_correlations_tables_direct(&schema_conn).await?;
-			Database::commit_immediate(&schema_conn).await?;
-			drop(schema_conn);
-			trace!("Wireframed correlations tables for: {}", correlations_path);
-			Database::mark_wireframed(&correlations_path);
-		}
 		// Handles live in the process-wide cache only, so idle ones can close (see `close_idle_databases`).
 		let correlations: Option<TursoDatabase> = {
 			drop(correlations);
@@ -852,20 +843,7 @@ impl AspectStructure for Aspect {
 
 	#[instrument]
 	async fn correlations(&mut self) -> Result<TursoDatabase> {
-		// Lazily initialize the correlations database
-		// Use immediate transaction for DDL (not compatible with BEGIN CONCURRENT)
-		let (correlations, was_new) = Database::get_or_create_turso_database(&self.correlations_path).await?;
-
-		// Only wireframe if database was newly created (not from cache)
-		if was_new {
-			let schema_conn = Database::begin_immediate(&correlations).await?;
-			Self::wireframe_correlations_tables_direct(&schema_conn).await?;
-			Database::commit_immediate(&schema_conn).await?;
-			drop(schema_conn);
-			Database::mark_wireframed(&self.correlations_path);
-		}
-
-		Ok(correlations)
+		Self::open_correlations(&self.correlations_path).await
 	}
 
 	fn set_correlations(&mut self, turso_db: TursoDatabase) {
@@ -1576,7 +1554,7 @@ impl Aspect {
 		// Every correlation read looks rows up by correlation id; without these each lookup
 		// scanned the whole table, once per correlation (fanctl soak stall). Not UNIQUE:
 		// nothing has kept a correlation id from being inserted twice.
-		for (name, sql) in [("idx_correlations_id", "CREATE INDEX IF NOT EXISTS idx_correlations_id ON correlations(id)"), ("idx_correlation_error_rates_correlation", "CREATE INDEX IF NOT EXISTS idx_correlation_error_rates_correlation ON correlation_error_rates(correlation_id)"), ("idx_correlation_occurrences_correlation", "CREATE INDEX IF NOT EXISTS idx_correlation_occurrences_correlation ON correlation_occurrences(correlation_id, occurrence_index)")] {
+		for (name, sql) in crate::types::database::correlations_compact::CORRELATION_INDEXES {
 			if let Err(e) = conn.as_ref().execute(sql, turso::params![]).await {
 				tracing::warn!("Failed to create index {name}: {e}");
 			}
@@ -2551,5 +2529,32 @@ impl PartialEq for Aspect {
 	fn eq(&self, other: &Self) -> bool {
 		self.id == other.id && self.name == other.name && self.subject_id == other.subject_id && self.resolution == other.resolution
 		// Skip measurements_turso_db comparison since it doesn't implement PartialEq
+	}
+}
+
+impl Aspect {
+	/// Opens an aspect's correlations database, the one way every caller does. A bloated
+	/// pre-0.4.0 file is rewritten first, since indexing it in place in the wireframe below
+	/// would hold the whole index in memory (see `correlations_compact`). The file's rewrite
+	/// lock is held until the open is cached, so no open in this process can see the file
+	/// part way through a rewrite or a swap.
+	async fn open_correlations(path: &str) -> Result<TursoDatabase> {
+		use crate::types::database::correlations_compact;
+		let lock = correlations_compact::lock_for(path);
+		let _guard = lock.lock().await;
+		if !crate::types::database::is_open_cached(path).await {
+			correlations_compact::compact_if_bloated(path).await?;
+		}
+		let (correlations, was_new) = Database::get_or_create_turso_database(path).await?;
+		// DDL needs an immediate transaction (not compatible with BEGIN CONCURRENT), and runs
+		// only on a cold open of a file not yet wireframed in this process.
+		if was_new {
+			let schema_conn = Database::begin_immediate(&correlations).await?;
+			Self::wireframe_correlations_tables_direct(&schema_conn).await?;
+			Database::commit_immediate(&schema_conn).await?;
+			drop(schema_conn);
+			Database::mark_wireframed(path);
+		}
+		Ok(correlations)
 	}
 }

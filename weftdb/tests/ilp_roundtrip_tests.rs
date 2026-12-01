@@ -1,6 +1,9 @@
 #![recursion_limit = "1024"]
 #![forbid(clippy::pedantic, clippy::nursery, clippy::all)]
 #![allow(clippy::multiple_crate_versions)]
+// `store_layer_refusal_does_not_leak` moves its batch into `batch_insert_unprocessed_batches`,
+// yet this lint still asks for it to be dropped before that move (a false positive).
+#![allow(clippy::significant_drop_tightening)]
 //! ILP round-trip suite (B-ILP-3): text in → parse → ingest into a real
 //! `Database` → read back → assert.
 //!

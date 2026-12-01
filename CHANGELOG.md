@@ -8,6 +8,29 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-11-30
+
+weftdb only; the other crates are unchanged.
+
+### Fixed
+
+- **Opening a store with a bloated pre-0.4.0 `correlations.db` no longer exhausts memory
+  (weftdb 0.4.1).** Before 0.4.0 an aspect's correlation step could insert a fresh copy of
+  a (pattern, event) correlation on every run, each with its own copy of the pattern's
+  occurrences. On the Fan Control store one aspect's file held 13.0M correlations for
+  401k pairs and 95.3M copied occurrence rows (42.7 GB). 0.4.0 indexes those tables when it
+  first opens the file, and Turso builds an index on an MVCC database in memory: the open
+  passed 32 GB (56 GB plus swap in production) without finishing, so nothing committed and
+  every start began again. A correlations file of at least 64 MiB with no index is now
+  rewritten before its first open: one streaming pass per table into a new file that has
+  its indexes from the start, keeping one correlation per (pattern, event) as the
+  correlation step chooses it (most signal types with an error rate) and only that correlation's error-rate and occurrence rows.
+  The new file replaces the old one only once it is complete; a crash part way leaves the
+  old file, and an open that finds a finished rewrite completes the swap. A rewrite that
+  fails is recorded next to the file, so later opens refuse at once instead of repeating it.
+  On a copy of the Fan Control store the one-time pass took 1 h 47 min at a 229 MB peak and
+  left a 927 MB file. See UPGRADING.md.
+
 ## [1.0.0-beta.1] - 2026-11-30
 
 ### Added
