@@ -10564,3 +10564,66 @@ still carries its own #872 wiring, choose which of the two lands; this loop will
 **Rejected.** Rewriting the joins as plain `INNER JOIN`: that is a different SQL text from TSBS's. Gating the floored answer against the nanosecond window: about one instance in ten would then "fail" for a reason that belongs to TSBS's literal format, not to the engine.
 
 **Already upstream.** The same one-row-per-host collapse is reported as [timescale/tsbs#278](https://github.com/timescale/tsbs/issues/278) (open since 2025-05-21, no reply as of 2026-12-01), so there is nothing new to report. If TSBS fixes its SQL, this arm should follow the fix and drop the setting.
+
+## 2026-12-01 — PR #969 power-loss harness command-surface fix (P12-DSL21H-FIXCI)
+
+PR #969 (`p12/dsl21-power-loss-harness`) added `docs/power-loss-validation.md` and
+`scripts/power-loss-dmlogwrites.sh` / `power-loss-qemu-hard-reset.sh`.  An adversarial review
+caught two verified defects (tracked as slice P12-DSL21H-FIXCI):
+
+**Defect 1 — phantom CLI `weftdb fsck`**
+
+Both scripts ended with `./target/release/weftdb fsck --path <mount>/weftdb` and the CI workflow
+step built `-p weftdb`.  There is no `weftdb` binary: `weftdb` is a library crate, the workspace's
+only `[[bin]]` is `weft-server` (`weft-server/Cargo.toml:38`), and there is no
+`weftdb/src/main.rs` or `weftdb/src/bin/`.  The `fsck` operation exists only as
+`SegmentStore::fsck(bool)` plus the HTTP route at `weft-server/src/maintain.rs:524`.
+Workspace binaries: `weft-bench`, `weft-server`, `weft-tui`, `weft-xbench`.
+
+**Defect 2 — workload never wrote to the device under test**
+
+The dm-log-writes script ran `weft-bench --ingest --uci --crash-matrix …` which has **no
+store-location option**.  `run_crash_matrix` (`weft-bench/src/main.rs:557-560`) builds
+`FailureParams { uci, column, corpus_rows, rows, reps, compact_to, kill_within, seed, exe }`
+with no store root, and `weft-bench`'s only path-ish flag `--out-dir` is for report output, so
+no byte of the store landed on the device under test.
+
+**Decision (Option A):** re-target the harness to drive `weft-server` over its own real HTTP
+surface, with the store rooted on the device under test and the verdict read back through
+`/ready` + `POST /api/v1/storage/fsck` + `GET /api/v1/storage/quarantine` +
+`GET /api/v1/storage/{aspect}/stats`.  Both scripts were rewritten to:
+- Build only `-p weft-server` (no `-p weftdb`, no `-p weft-bench`)
+- Use `WEFT_SEGMENT_STORE_ROOT` to put the store on the dm/qemu device
+- Start `weft-server` with `WEFT_AUTH=disabled` on a loopback address
+- Declare the aspect via `POST /api/v1/storage/aspects`
+- Ingest via `POST /api/v1/storage/{aspect}/points` with a `curl` loop, keeping an
+  ack-rows ledger
+- Call `POST /api/v1/storage/{aspect}/compact` periodically
+- Read the verdict from a fresh verdict-only `weft-server`
+
+**Rollback of the discarded oracle draft:** a prior oracle attempt (stronger-model consult that
+failed twice with `NON_MONOTONIC_NATIVE_RESPONSE`) cited routes named
+`POST /api/v1/storage/power_loss/ilp`, `/power_loss/compact`, `/power_loss/stats`.
+Those routes do not exist (`grep -rn power_loss weft-server/src/` returns nothing).
+Grep-confirmed routes used instead (all at `weft-server/src/routes.rs`):
+- `GET /ready`                                              :808
+- `POST /api/v1/storage/aspects`                             :955
+- `POST /api/v1/storage/{aspect}/points`                     :946
+- `POST /api/v1/storage/{aspect}/compact`                    :966
+- `POST /api/v1/storage/fsck`                                :967
+- `GET /api/v1/storage/quarantine`                           :968
+- `GET /api/v1/storage/{aspect}/stats`                       :935
+
+**ROADMAP box:** the Phase 12 power-loss box stays **unchecked** (the rig is still unexecuted;
+the scripts are owner-gated and have not run on this development host or in CI).  No
+`docs/power-loss-validation.md` section claims the validation ran, and neither script claims
+CI ran it.
+
+**Known limitation:** `shellcheck` is not installed on this development host, so the rewritten
+scripts were not shellcheck-verified locally.  CI's `actionlint + shellcheck` job
+(`.github/workflows/ci.yml:566`) will run on the PR push.  `replay-log` and
+`qemu-system-x86_64` are also absent, so neither harness has been executed.
+
+**Needs human:** none — all three files are scripts + docs, no Rust changes were needed.
+If the owner decides a store-path flag on `weft-bench` is still desired (separate from this
+fix), that is issue #238 surface freeze territory and was intentionally not done here.

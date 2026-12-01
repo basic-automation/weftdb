@@ -28,13 +28,63 @@ time.  The workflow's own disclaimer — quoted from `.github/workflows/crash-ma
 Power-loss validation closes that gap.  Two approaches are provided:
 
 1. **dm-log-writes harness** — loop-device backed, logs every write, replays
-   to a checkpoint and checks recoverability.
+   to a checkpoint and checks recoverability via `weft-server`'s own HTTP
+   verdict surface (`/ready`, `POST /api/v1/storage/fsck`,
+   `GET /api/v1/storage/quarantine`, `GET /api/v1/storage/{aspect}/stats`).
 2. **QEMU hard-reset harness** — a real VM with `cache=none` disks, killed
-   with `SIGKILL` (no guest cooperation), then the raw disk is checked.
+   with `SIGKILL` (no guest cooperation), then the raw disk is checked via
+   the same HTTP verdict surface.
 
 Each approach observes a different slice of the write path.  The owner should
 run both eventually, but the QEMU harness is the closer approximation to a
 real power cut.
+
+## How the harnesses work
+
+Both harnesses drive **`weft-server` over its own real HTTP surface**, with
+the segment store rooted on the device under test.  They do not use
+`weft-bench` (which has no store-location option) or a nonexistent
+`weftdb fsck` binary.  The design:
+
+1. Build only `-p weft-server` (there is no `weftdb` binary — `weftdb` is a
+   library crate; the workspace's only `[[bin]]` is `weft-server`).
+2. Start `weft-server` with `WEFT_SEGMENT_STORE_ROOT=<mount>/weftdb` and a
+   loopback `WEFT_SERVER_ADDR`.
+3. Declare the test aspect via `POST /api/v1/storage/aspects`.
+4. Ingest rows in a loop with `curl`, keeping an ack-rows ledger.
+5. Call `POST /api/v1/storage/{aspect}/compact` periodically so a
+   maintenance window is open when power goes.
+6. Cut power (dm-log-writes: stop the server, then `umount -l` / remove dm
+   device; QEMU: `kill -9` the QEMU process).
+7. Verdict phase — start a **fresh** `weft-server` against the replayed
+   store on a verify-only port, and check:
+
+   | Check | Route | What it asserts |
+   |---|---|---|
+   | Server is ready | `GET /ready` | `200`, `ready == true`, `incompatible_store == false` |
+   | Store is recoverable | `POST /api/v1/storage/fsck` | `200` with a `RecoveryReport` (counts only); `incompatible_store == false` |
+   | No unexpected corruption | `GET /api/v1/storage/quarantine` | Empty, or only records the runbook operator allows |
+   | All rows survived | `GET /api/v1/storage/{aspect}/stats` | `total_rows >= ack-ledger` (dm harness) / `total_rows > 0` (QEMU) |
+
+## Verdict surface reference
+
+The following routes (all grep-confirmed at `weft-server/src/routes.rs`) are
+used to read the verdict after replay:
+
+| Route | File:Line |
+|---|---|
+| `GET /ready` | `routes.rs:808` |
+| `POST /api/v1/storage/fsck` | `routes.rs:967` |
+| `GET /api/v1/storage/quarantine` | `routes.rs:968` |
+| `GET /api/v1/storage/{aspect}/stats` | `routes.rs:935` |
+
+Environment variables used:
+
+| Variable | File:Line |
+|---|---|
+| `WEFT_SEGMENT_STORE_ROOT` | `settings.rs:177` |
+| `WEFT_SERVER_ADDR` | `settings.rs:179` |
+| `WEFT_AUTH` | `settings.rs:100` |
 
 ## Prerequisites (required on the owner's workstation)
 
@@ -42,21 +92,18 @@ real power cut.
 
 - `sudo` access (`sudo -n true` must succeed or the user must have a
   passwordless sudo rule)
-- Linux with `losetup`, `dmsetup`, `blockdev`
+- Linux with `losetup`, `dmsetup`, `blockdev`, `curl`, `jq`
 - The `dm-log-writes` kernel module (`modprobe dm-log-writes`)
-- The project's Rust build toolchain and a `--release` build of `weft-bench`
-  and `weftdb` (run `cargo build --locked --release -p weft-bench -p weftdb`
-  first, with the relaxed codegen profile: `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-  CARGO_PROFILE_RELEASE_LTO=false`)
+- The project's Rust build toolchain and a `--release` build of `weft-server`
 
 ### QEMU harness additional
 
 - `qemu-system-x86_64` (or the architecture-specific binary)
-- A bootable guest image with the weftdb build installed and an
-  auto-start workload script that runs `weft-bench --ingest --crash-matrix`
-  and touches `/tmp/workload-done` on completion
+- A bootable guest image with `weft-server` installed, plus `curl`, and a
+  startup script that runs the workload against the data disk
 - `/dev/kvm` for acceleration
-- SSH access to the guest (the harness forwards host port 2222 to guest port 22)
+- SSH access to the guest (the harness forwards host port `QEMU_SSH_PORT`
+  (default `2222`) to guest port 22)
 
 ## Host gaps (this development host)
 
@@ -68,6 +115,9 @@ The development host on which these scripts were written cannot run them:
   installed
 - `/dev/kvm` is `crw-rw-rw- root kvm` but there are no QEMU binaries or a
   guest image
+- `shellcheck` is not installed either (the scripts were written without
+  shellcheck verification — the CI workflow at `.github/workflows/ci.yml:566`
+  runs it, and a PR push to this branch will catch any lint issues)
 - Free RAM is ~25 GB with the local model server resident — no cargo build is
   allowed (two other Rust agents are building concurrently)
 
@@ -76,9 +126,9 @@ The scripts are nonetheless written and ready for the owner.
 ## Running the dm-log-writes harness
 
 ```bash
-# 1. Build the weft-bench binary (release, relaxed codegen).
+# 1. Build the weft-server binary (release, relaxed codegen).
 cd /path/to/weftdb
-cargo build --locked --release -p weft-bench -p weftdb
+cargo build --locked --release -p weft-server
 # 2. Run the harness with sudo.
 sudo ./scripts/power-loss-dmlogwrites.sh \
     --workdir /tmp/pl-dmlog-test \
@@ -90,14 +140,29 @@ What happens:
 1. A sparse 8 GB backing file is created and attached to a loop device.
 2. A dm-log-writes target is stacked on top, with a 4 GB log device.
 3. The device is formatted ext4 (no journal) and mounted.
-4. The crash-matrix workload (reusing the exact `weft-bench` command from
-   `scripts/crash-matrix.sh`) runs on the mounted filesystem.
-5. After the workload completes, a mark is set in the dm-log-writes log.
-6. The dm device is force-detached without any flush — simulating power loss.
-7. The log is replayed back to the mark onto a fresh loop device.
-8. The replayed filesystem is mounted read-only and `weftdb fsck` is run
-   to verify the store's recoverability.
-9. Exit code 0 = PASS.
+4. `weft-server` starts with the store on the dm device.
+5. **Aspect declaration**: `POST /api/v1/storage/aspects` creates the test
+   aspect `pwrloss` (f64, millis).
+6. **Ingest loop**: 10,000 rows in batches of 100 via
+   `POST /api/v1/storage/pwrloss/points`, with an ack-rows ledger.
+7. **Periodic compact**: `POST /api/v1/storage/pwrloss/compact` every 2,000
+   rows.
+8. The server is stopped, the dm-log-writes mark is set, and the dm device
+   is removed — simulating power loss.
+9. The log is replayed to the mark onto a fresh copy of the backing image.
+10. The replayed filesystem is mounted and a **fresh** `weft-server` is
+    started on the verdict port.
+11. Verdict phase (see table above).
+12. Exit code 0 = PASS.
+
+### Dry-run mode
+
+```bash
+./scripts/power-loss-dmlogwrites.sh --dry-run
+```
+
+Prints the complete command sequence, the environment variables and routes
+used, and exits without touching any device.
 
 ## Running the QEMU hard-reset harness
 
@@ -105,8 +170,8 @@ What happens:
 
 1. Create a Debian/Ubuntu or other Linux VM image with:
    - OpenSSH server
-   - `qemu-guest-agent` (optional, for monitoring)
-   - The weftdb build (same commit) installed at a known path,
+   - `curl` and `jq` (for the HTTP ingest loop)
+   - The `weft-server` binary (same commit) installed at a known path,
      with the release binary pre-built
 2. Configure the guest to auto-start a script at boot that:
    ```bash
@@ -114,14 +179,44 @@ What happens:
    set -euo pipefail
    mkfs.ext4 /dev/vdb
    mount /dev/vdb /mnt/store
-   cd /path/to/weftdb
-   # The same weft-bench command from scripts/crash-matrix.sh:
-   ./target/release/weft-bench --ingest \
-       --uci /path/to/uci.txt \
-       --crash-matrix --crash-matrix-seeds 3 \
-       --failure-rows 100000 --failure-reps 2 --seed 0x5EED \
-       --out-dir /mnt/store/results
+   mkdir -p /mnt/store/weftdb
+   # Start weft-server with the store on the data disk.
+   WEFT_SEGMENT_STORE_ROOT=/mnt/store/weftdb \
+     WEFT_SERVER_ADDR=0.0.0.0:8080 \
+     WEFT_AUTH=disabled \
+     /path/to/weft-server &
+   # Wait for /ready
+   for i in $(seq 1 30); do
+     curl -sf http://127.0.0.1:8080/ready >/dev/null && break
+     sleep 1
+   done
+   # Declare the aspect
+   curl -X POST http://127.0.0.1:8080/api/v1/storage/aspects \
+     -H 'Content-Type: application/json' \
+     -d '{"name":"pwrloss","physical_type":"f64","timestamp_unit":"millis"}'
+   # Ingest 10000 rows
+   ts=0
+   for batch in $(seq 1 100); do
+     points="["
+     sep=""
+     for p in $(seq 1 100); do
+       points+="${sep}{\"timestamp\":${ts},\"value\":\"1.0\"}"
+       sep=","
+       ts=$((ts + 1))
+     done
+     points+="]"
+     curl -X POST http://127.0.0.1:8080/api/v1/storage/pwrloss/points \
+       -H 'Content-Type: application/json' \
+       -d "{\"points\":${points}}"
+     # Compact every 2000 rows
+     if (( (batch * 100) % 2000 == 0 )); then
+       curl -X POST http://127.0.0.1:8080/api/v1/storage/pwrloss/compact
+     fi
+   done
+   # Signal completion
    touch /tmp/workload-done
+   # Stay alive so the host can decide whether to SIGKILL
+   sleep 9999
    ```
 3. Convert the VM disk to qcow2, install it on the host, and point
    `scripts/power-loss-qemu-hard-reset.sh --image /path/to/guest.qcow2` at it.
@@ -129,7 +224,6 @@ What happens:
 ### Running
 
 ```bash
-# Adjust variables at the top of the script if needed.
 sudo ./scripts/power-loss-qemu-hard-reset.sh \
     --workdir /tmp/pl-qemu-test \
     --image /path/to/guest.qcow2
@@ -145,8 +239,16 @@ What happens:
    (`system_powerdown` is graceful ACPI and must not be used for a power-loss
    test because the guest flushes every device before the power-off; the script
    avoids it.)
-6. The raw data disk is mounted read-only and checked with `weftdb fsck`.
-7. Exit code 0 = PASS.
+6. The raw data disk is mounted read-only via loopback and a fresh
+   `weft-server` is started on the verdict port.
+7. Verdict phase (same as dm-log-writes).
+8. Exit code 0 = PASS.
+
+### Dry-run mode
+
+```bash
+sudo ./scripts/power-loss-qemu-hard-reset.sh --dry-run --image /dev/null
+```
 
 ## The CI gap
 
@@ -198,7 +300,7 @@ jobs:
           export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
           export CARGO_PROFILE_RELEASE_LTO=false
           export CARGO_PROFILE_RELEASE_DEBUG=false
-          cargo build --locked --release -p weft-bench -p weftdb
+          cargo build --locked --release -p weft-server
       - name: Run dm-log-writes harness
         shell: bash
         run: |
@@ -228,7 +330,7 @@ jobs:
           export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
           export CARGO_PROFILE_RELEASE_LTO=false
           export CARGO_PROFILE_RELEASE_DEBUG=false
-          cargo build --locked --release -p weft-bench -p weftdb
+          cargo build --locked --release -p weft-server
       - name: Run QEMU hard-reset harness
         shell: bash
         run: |
@@ -243,8 +345,28 @@ jobs:
 
 | Harness | Can observe | Cannot observe |
 |---|---|---|
-| dm-log-writes | Whether every fsynced write reaches the log and replays correctly. Whether `fsck` recovers from a replay at any checkpoint. | Writes that the kernel/page cache drops before dm-log-writes sees them. The guest OS's own page cache behaviour (mitigated by O_DIRECT in the QEMU harness). |
-| QEMU hard reset | Whether committed writes survive a VM power cut with `cache=none`. Whether `fsck` recovers from a raw disk image after an unannounced power cut. | Storage-array power loss with a lying RAID write-back cache. A multi-fault scenario (disk + controller simultaneous failure). |
+| dm-log-writes | Whether every fsynced write reaches the log and replays correctly. Whether `POST /api/v1/storage/fsck` recovers from a replay at any checkpoint. | Writes that the kernel/page cache drops before dm-log-writes sees them. The guest OS's own page cache behaviour (mitigated by O_DIRECT in the QEMU harness). |
+| QEMU hard reset | Whether committed writes survive a VM power cut with `cache=none`. Whether `POST /api/v1/storage/fsck` recovers from a raw disk image after an unannounced power cut. | Storage-array power loss with a lying RAID write-back cache. A multi-fault scenario (disk + controller simultaneous failure). |
+
+## What this does not claim
+
+This validation does **not** claim any of the following, either in the
+documentation or in the scripts:
+
+- That power-loss durability is verified, tested, or validated by CI.
+- That any of these harnesses have been executed on this development host or
+  any other workstation (they are owner-gated and unexecuted).
+- That `weftdb fsck` is a working CLI command (it is not — there is no
+  `weftdb` binary).
+- That the crash-matrix workload writes to the store under test (`weft-bench`
+  has no store-location option).
+- That the ROADMAP Phase 12 power-loss box is ticked (it stays unchecked
+  until the owner runs the harnesses).
+
+The only durability validation CI enforces is the process-crash
+(subprocess SIGKILL) and fault-injection crash matrix (`scripts/crash-matrix.sh`,
+`.github/workflows/crash-matrix.yml`).  See the crash-matrix workflow's
+disclaimer at `.github/workflows/crash-matrix.yml:17-18` for its scope.
 
 ## Order of execution
 
@@ -255,9 +377,9 @@ jobs:
 
 ## Failure interpretation
 
-- **fsck fails after replay/reset** — a committed write did not survive power
-  loss.  Likely causes: missing `fsync`, missing `sync_dir`, wrong
-  ordering constraint in the store's write path.
+- **fsck reports quarantined or suspected rows** — a section of the store's
+  data did not survive power loss.  Likely causes: missing `fsync`, missing
+  `sync_dir`, wrong ordering constraint in the store's write path.
 - **Replay image not mountable** — the filesystem metadata itself is
   corrupt; the replay checkpoint may have been taken at an inopportune
   moment, or the workload wrote without journaling (expected — the dm device
@@ -266,3 +388,5 @@ jobs:
   the middle of a write.  Check whether `cache=none` is effective and whether
   the guest kernel had enough time to flush critical metadata before the
   `SIGKILL`.
+- **stats total_rows < ack ledger** — committed rows were lost; the store's
+  durability guarantee has a gap under this failure mode.

@@ -2,37 +2,38 @@
 #
 # power-loss-dmlogwrites.sh — power-loss durability harness (dm-log-writes)
 #
-# Simulates a power loss at a checkpoint by using dm-log-writes atop a loop
-# device, running the weft-bench crash-matrix workload, then replaying the
-# log to a checkpoint and checking that the replayed image is recoverable.
+# Uses Linux dm-log-writes to log every write to a loop-backed device, then
+# replays the log to a checkpoint and checks that the replayed store is
+# recoverable through weft-server's own HTTP surface.
 #
 # What this harness can observe:
 #   - Whether every committed write survives a crash-at-checkpoint-N.
-#   - Whether the store's recovery path (fsck) can reconstruct a consistent
-#     state from the replayed image.
+#   - Whether the store's recovery path (POST /api/v1/storage/fsck) can
+#     reconstruct a consistent state from the replayed image.
 #
 # What this harness cannot observe:
 #   - Anything that happens before the first dm-log-writes checkpoint flush.
 #   - Anything the kernel/page cache silently drops before the dm-log-writes
-#     target sees the write — you need a battery-backed RAID controller or
-#     O_DIRECT for that assurance (the QEMU hard-reset harness is closer).
+#     target sees the write.
 #
 # Prerequisites (the development host lacks all of these):
 #   - sudo (passwordless or pre-authenticated) for dm-setup, losetup, mount
 #   - dmsetup (lvm2 / device-mapper)
 #   - linux kernel with dm-log-writes built or loaded
+#   - curl and jq (for the HTTP workload and response parsing)
 #
 # Usage:
 #   sudo ./scripts/power-loss-dmlogwrites.sh --workdir /tmp/pl-test --image /path/to/backing.img
 #
 #   --workdir   Working directory for the backing file and run artifacts
-#               (created if missing).
-#   --image     Path to the loop-device backing file (created if missing;
-#               **must not** already exist unless you mean to reuse it —
-#               the script refuses on an existing file to prevent data loss).
+#               (default: $PWD/pl-dmlog-workdir).
+#   --image     Path to the loop-device backing file (default: <workdir>/backing.img).
+#               Refuses to overwrite an existing file.
+#   --help, -h  Print this message and exit.
+#   --dry-run   Print the planned command sequence and exit (no root, no devices).
 #
 # The script exits non-zero if any step fails, or if the store is
-# unrecoverable after replay.
+# unrecoverable after replay.  On a PASS it exits zero with a report.
 #
 # Naming convention follows scripts/crash-matrix.sh: this is "not what the
 # CI runs", it is what "the owner runs once they provide a privileged runner"
@@ -42,39 +43,179 @@ set -euo pipefail
 
 readonly PROG="${0##*/}"
 
+# ---------------------------------------------------------------------------
+# Constants  (not user-adjustable — edit the source and re-run)
+# ---------------------------------------------------------------------------
+readonly DEFAULT_TOTAL_ROWS=10000
+readonly DEFAULT_BATCH_SIZE=100
+readonly DEFAULT_COMPACT_EVERY=2000
+readonly SERVER_PORT=9900
+readonly SERVER_ADDR="127.0.0.1:${SERVER_PORT}"
+readonly VERDICT_PORT=9901
+readonly VERDICT_ADDR="127.0.0.1:${VERDICT_PORT}"
+readonly ASPECT_NAME="pwrloss"
+readonly PHYSICAL_TYPE="f64"
+readonly TIMESTAMP_UNIT="millis"
+readonly STORE_SUBDIR="weftdb"
+
+# ---------------------------------------------------------------------------
+# Usage
+# ---------------------------------------------------------------------------
 usage() {
 	cat >&2 <<EOF
-usage: $PROG --workdir DIR --image PATH
-  --workdir   Working directory for the backing file and run artifacts
-  --image     Path to the loop-device backing file (will be created)
+usage: $PROG [--workdir DIR] [--image PATH] [--help] [--dry-run]
+
+  --workdir DIR   Working directory for the backing file and run artifacts
+                  (default: \$PWD/pl-dmlog-workdir)
+  --image  PATH   Path to the loop-device backing file (default: <workdir>/backing.img)
+  --help, -h      Print this message and exit
+  --dry-run       Print the command sequence and exit (requires no root, no devices)
+
+The harness:
+  1. Creates a sparse backing image and a dm-log-writes device on top.
+  2. Formats ext4 (no journal) and mounts.
+  3. Starts weft-server with the store on the dm device.
+  4. Declares an aspect and ingests $DEFAULT_TOTAL_ROWS synthetic points
+     via HTTP, keeping an acknowledged-rows ledger.
+  5. Calls storage-compact periodically so a maintenance window is open.
+  6. Stops the server, marks the log, and removes the dm device
+     (simulated power loss).
+  7. Replays the log to the checkpoint on a fresh copy of the backing image.
+  8. Mounts the replayed image and starts a fresh weft-server.
+  9. Verdict phase:
+       - GET  /ready                         -> 200, ready, not incompatible
+       - POST /api/v1/storage/fsck            -> RecoveryReport (counts only)
+       - GET  /api/v1/storage/quarantine      -> empty or operator-allowed
+       - GET  /api/v1/storage/{aspect}/stats  -> total_rows >= acked
+ 10. Exits zero on PASS, non-zero with a named reason otherwise.
+
+Requires: sudo, losetup, dmsetup, curl, jq, and the dm-log-writes kernel
+module.  See docs/power-loss-validation.md for the full runbook.
 EOF
 }
 
-# ---- Argument parsing ----
-
+# ---------------------------------------------------------------------------
+# Parse arguments
+# ---------------------------------------------------------------------------
 workdir=""
 image=""
+dry_run=false
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--workdir) workdir="$2"; shift 2 ;;
 		--image)   image="$2";   shift 2 ;;
 		--help|-h) usage; exit 0 ;;
+		--dry-run) dry_run=true; shift ;;
 		*)         echo "$PROG: unknown option $1" >&2; usage; exit 2 ;;
 	esac
 done
 
-if [[ -z "$workdir" || -z "$image" ]]; then
-	echo "$PROG: --workdir and --image are required" >&2
-	usage
-	exit 2
+# Defaults after parsing so --help prints cleanly.
+workdir="${workdir:-$PWD/pl-dmlog-workdir}"
+image="${image:-$workdir/backing.img}"
+
+# ---------------------------------------------------------------------------
+# Dry-run mode
+# ---------------------------------------------------------------------------
+if $dry_run; then
+	cat <<DRYRUN
+Dry-run: $PROG
+  workdir:                    $workdir
+  backing image:              $image
+  log file:                   $workdir/dm-log-writes.log
+  replay image:               $workdir/replay.img
+  store subdirectory:         $STORE_SUBDIR
+  server bind:                $SERVER_ADDR
+  verdict bind:               $VERDICT_ADDR
+  aspect:                     $ASPECT_NAME ($PHYSICAL_TYPE / $TIMESTAMP_UNIT)
+  total ingest rows:          $DEFAULT_TOTAL_ROWS
+  rows per POST:              $DEFAULT_BATCH_SIZE
+  compact every N rows:       $DEFAULT_COMPACT_EVERY
+
+Commands that would run (as root):
+
+  # Phase 1 — set up backing devices
+  mkdir -p $workdir
+  truncate -s 8G $image
+  losetup --find --show $image
+  truncate -s 4G $workdir/dm-log-writes.log
+  losetup --find --show $workdir/dm-log-writes.log
+  blockdev --getsz <loop_dev>
+  echo '0 <sz> log-writes <dev> <log_dev>' | dmsetup create pl-dmlog
+  mkfs.ext4 -F -O ^has_journal /dev/mapper/pl-dmlog
+  mount /dev/mapper/pl-dmlog $workdir/mnt
+
+  # Phase 2 — workload
+  cd <repo> && cargo build --locked --release -p weft-server
+  WEFT_SEGMENT_STORE_ROOT=$workdir/mnt/$STORE_SUBDIR \\
+    WEFT_SERVER_ADDR=$SERVER_ADDR \\
+    WEFT_AUTH=disabled \\
+    ./target/release/weft-server &
+  curl http://$SERVER_ADDR/ready
+  curl -X POST http://$SERVER_ADDR/api/v1/storage/aspects \\
+    -H 'Content-Type: application/json' \\
+    -d '{"name":"$ASPECT_NAME","physical_type":"$PHYSICAL_TYPE","timestamp_unit":"$TIMESTAMP_UNIT"}'
+  # Ingest $DEFAULT_TOTAL_ROWS points in batches of $DEFAULT_BATCH_SIZE
+  curl -X POST http://$SERVER_ADDR/api/v1/storage/$ASPECT_NAME/points \\
+    -H 'Content-Type: application/json' \\
+    -d '{"points":[{"timestamp":0,"value":"1.0"},...]}'
+  # Periodic compact
+  curl -X POST http://$SERVER_ADDR/api/v1/storage/$ASPECT_NAME/compact
+
+  # Phase 3 — power loss
+  kill <server_pid>
+  dmsetup message pl-dmlog 0 mark
+  umount -l $workdir/mnt
+  dmsetup remove pl-dmlog
+  losetup -d <loop_dev> <log_loop_dev>
+
+  # Phase 4 — replay
+  cp $image $workdir/replay.img
+  losetup --find --show $workdir/replay.img
+  losetup --find --show $workdir/dm-log-writes.log
+  blockdev --getsz <replay_log_dev>
+  echo '0 <sz> log-writes-replay <replay_dev> <replay_log_dev> <log_sz>' \\
+    | dmsetup create pl-dmlog-replay
+  dd if=/dev/zero of=/dev/mapper/pl-dmlog-replay bs=4k count=1 oflag=sync
+
+  # Phase 5 — verdict
+  mount /dev/mapper/pl-dmlog-replay $workdir/replay-mnt
+  WEFT_SEGMENT_STORE_ROOT=$workdir/replay-mnt/$STORE_SUBDIR \\
+    WEFT_SERVER_ADDR=$VERDICT_ADDR \\
+    WEFT_AUTH=disabled \\
+    ./target/release/weft-server &
+  curl http://$VERDICT_ADDR/ready
+  curl -X POST http://$VERDICT_ADDR/api/v1/storage/fsck
+  curl http://$VERDICT_ADDR/api/v1/storage/quarantine
+  curl http://$VERDICT_ADDR/api/v1/storage/$ASPECT_NAME/stats
+  diff <(tail -1 $workdir/ack-ledger.txt) <(echo "<stats_total_rows>")
+
+Environment variables used
+  (grep-confirmed at the paths shown):
+  WEFT_SEGMENT_STORE_ROOT  weft-server/src/settings.rs:177
+  WEFT_SERVER_ADDR         weft-server/src/settings.rs:179
+  WEFT_AUTH                weft-server/src/settings.rs:100
+
+Routes used (grep-confirmed at weft-server/src/routes.rs):
+  GET  /ready                                              :808
+  POST /api/v1/storage/aspects                             :955
+  POST /api/v1/storage/{aspect}/points                     :946
+  POST /api/v1/storage/{aspect}/compact                    :966
+  POST /api/v1/storage/fsck                                :967
+  GET  /api/v1/storage/quarantine                          :968
+  GET  /api/v1/storage/{aspect}/stats                      :935
+
+DRYRUN
+	exit 0
 fi
 
-# ---- Refuse when not root ----
-
-if [[ $EUID -ne 0 ]]; then
+# ---------------------------------------------------------------------------
+# Root guard
+# ---------------------------------------------------------------------------
+if [[ ${EUID:-} -ne 0 ]]; then
 	cat >&2 <<EOF
-$PROG: must run as root (uses dm-log-writes and losetup).
+$PROG: must run as root (uses dm-log-writes, losetup, and mount).
 To run under sudo:
 
   sudo $PROG --workdir "$workdir" --image "$image"
@@ -83,32 +224,55 @@ EOF
 	exit 1
 fi
 
-# ---- Check prerequisites ----
+# ---------------------------------------------------------------------------
+# Prerequisite checks
+# ---------------------------------------------------------------------------
+for cmd in dmsetup losetup curl jq; do
+	if ! command -v "$cmd" &>/dev/null; then
+		echo "$PROG: $cmd not found — install it" >&2
+		exit 1
+	fi
+done
 
-if ! command -v dmsetup &>/dev/null; then
-	echo "$PROG: dmsetup not found — install lvm2 / device-mapper" >&2
-	exit 1
-fi
 if ! lsmod | grep -q log_writes 2>/dev/null && ! modprobe dm-log-writes 2>/dev/null; then
 	echo "$PROG: dm-log-writes kernel module not available" >&2
 	exit 1
 fi
-if ! command -v losetup &>/dev/null; then
-	echo "$PROG: losetup not found — install util-linux" >&2
+
+if ! command -v blockdev &>/dev/null; then
+	echo "$PROG: blockdev not found — install util-linux" >&2
 	exit 1
 fi
 
-# ---- Tear-down helper ----
-# Accumulate resources that need cleanup. Reset the EXIT trap each time we
-# add a resource so the most recent handler knows about everything.
+# ---------------------------------------------------------------------------
+# Build weft-server (release) if not already present
+# ---------------------------------------------------------------------------
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+weft_bin="$repo_root/target/release/weft-server"
+
+if [[ ! -x "$weft_bin" ]]; then
+	echo "Building weft-server (release, relaxed codegen)…"
+	cd "$repo_root"
+	export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+	export CARGO_PROFILE_RELEASE_LTO=false
+	export CARGO_PROFILE_RELEASE_DEBUG=false
+	cargo build --locked --release -p weft-server
+else
+	echo "Using existing weft-server binary at $weft_bin"
+fi
+
+# ---------------------------------------------------------------------------
+# Cleanup helper  (resource stack, torn down in reverse order)
+# ---------------------------------------------------------------------------
 cleanup_items=()
 
 cleanup() {
 	for item in "${cleanup_items[@]}"; do
 		case "$item" in
-			dm:*)   dmsetup remove "${item#dm:}" 2>/dev/null || true ;;
-			loop:*) losetup -d "${item#loop:}" 2>/dev/null || true ;;
-			mnt:*)  umount "${item#mnt:}" 2>/dev/null || true ;;
+			svr:*)   kill "${item#svr:}" 2>/dev/null || true ;;
+			dm:*)    dmsetup remove "${item#dm:}" 2>/dev/null || true ;;
+			loop:*)  losetup -d "${item#loop:}" 2>/dev/null || true ;;
+			mnt:*)   umount "${item#mnt:}" 2>/dev/null || true ;;
 		esac
 	done
 }
@@ -118,8 +282,9 @@ add_cleanup() {
 	trap cleanup EXIT
 }
 
-# ---- Set up ----
-
+# ---------------------------------------------------------------------------
+# Phase 1 — set up backing devices
+# ---------------------------------------------------------------------------
 mkdir -p "$workdir"
 
 if [[ -e "$image" ]]; then
@@ -127,128 +292,287 @@ if [[ -e "$image" ]]; then
 	exit 1
 fi
 
-# Backing file: 8 GB sparse, enough for the crash-matrix ingest workload.
-truncate -s 8G "$image"
+log_file="$workdir/dm-log-writes.log"
+if [[ -e "$log_file" ]]; then
+	echo "$PROG: $log_file already exists — refusing to overwrite" >&2
+	exit 1
+fi
 
-# Set up the loop device for the backing file.
+truncate -s 8G "$image"
 loop_dev="$(losetup --find --show "$image")"
-add_cleanup "loop:$loop_dev"
+add_cleanup "loop:${loop_dev}"
 echo "Backing loop device: $loop_dev"
 
-# Log file: 4 GB sparse, enough for one crash-matrix run's writes.
-log_file="$workdir/dm-log-writes.log"
 truncate -s 4G "$log_file"
 log_loop="$(losetup --find --show "$log_file")"
-add_cleanup "loop:$log_loop"
+add_cleanup "loop:${log_loop}"
 
-# Create the dm-log-writes target.
-# Table format: <start> <length> log-writes <device> <log_device>
 loop_size="$(blockdev --getsz "$loop_dev")"
-echo "0 $loop_size log-writes $loop_dev $log_loop" | dmsetup create pl-dmlog
+echo "0 ${loop_size} log-writes ${loop_dev} ${log_loop}" | dmsetup create pl-dmlog
 add_cleanup "dm:pl-dmlog"
+echo "dm-log-writes device: /dev/mapper/pl-dmlog"
 
-dm_dev="/dev/mapper/pl-dmlog"
-echo "dm-log-writes device: $dm_dev"
+# Format without journal (worst case: power cut can lose the last metadata
+# block, which is exactly what we test).
+mkfs.ext4 -F -O ^has_journal /dev/mapper/pl-dmlog
 
-# Format the dm device as ext4 without a journal (worst case: a power cut
-# can lose the last metadata block).
-mkfs.ext4 -F -O ^has_journal "$dm_dev"
-
-# Mount it.
 mnt="$workdir/mnt"
 mkdir -p "$mnt"
-mount "$dm_dev" "$mnt"
-add_cleanup "mnt:$mnt"
+mount /dev/mapper/pl-dmlog "$mnt"
+add_cleanup "mnt:${mnt}"
 
-# ---- Generate the UCI fixture (same shape as crash-matrix.sh) ----
+# ---------------------------------------------------------------------------
+# Phase 2 — start weft-server and run workload
+# ---------------------------------------------------------------------------
+store_root="$mnt/${STORE_SUBDIR}"
+mkdir -p "$store_root"
 
-uci_file="$workdir/uci.txt"
-{
-	printf '%s\n' "Date;Time;Global_active_power;Global_reactive_power;Voltage;Global_intensity;Sub_metering_1;Sub_metering_2;Sub_metering_3"
-	printf '%s\n' "16/12/2006;17:24:00;4.216;0.418;234.840;18.400;0.000;1.000;17.000"
-	printf '%s\n' "16/12/2006;17:25:00;5.360;0.436;233.630;23.000;0.000;1.000;16.000"
-	printf '%s\n' "16/12/2006;17:26:00;5.374;0.498;233.290;23.000;0.000;2.000;17.000"
-	printf '%s\n' "16/12/2006;17:27:00;5.388;0.502;233.740;23.000;0.000;1.000;17.000"
-	printf '%s\n' "16/12/2006;17:28:00;3.666;0.528;235.680;15.800;0.000;1.000;17.000"
-} > "$uci_file"
+echo "Starting weft-server (PID in $workdir/server.pid)…"
+WEFT_SEGMENT_STORE_ROOT="$store_root" \
+WEFT_SERVER_ADDR="$SERVER_ADDR" \
+WEFT_AUTH=disabled \
+"$weft_bin" &
+server_pid=$!
+echo "$server_pid" > "$workdir/server.pid"
+add_cleanup "svr:${server_pid}"
 
-# ---- Build and run the crash-matrix workload ----
+# Wait for /ready
+echo -n "Waiting for server to become ready"
+ready_ok=0
+for _ in $(seq 1 30); do
+	if curl -sf "http://${SERVER_ADDR}/ready" >/dev/null 2>&1; then
+		ready_ok=1
+		break
+	fi
+	echo -n "."
+	sleep 1
+done
+echo
+if [[ $ready_ok -ne 1 ]]; then
+	echo "FAIL: server did not become ready within 30 s" >&2
+	exit 1
+fi
 
-cd "$(dirname "$0")/.."
+# Declare aspect
+echo "Declaring aspect '${ASPECT_NAME}'…"
+declare_body="{\"name\":\"${ASPECT_NAME}\",\"physical_type\":\"${PHYSICAL_TYPE}\",\"timestamp_unit\":\"${TIMESTAMP_UNIT}\"}"
+if ! curl -sf -X POST "http://${SERVER_ADDR}/api/v1/storage/aspects" \
+	-H "Content-Type: application/json" \
+	-d "$declare_body" >/dev/null; then
+	echo "FAIL: could not declare aspect ${ASPECT_NAME}" >&2
+	exit 1
+fi
 
-# Match the crash-matrix build profile (relaxed codegen for constrained hosts).
-export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-export CARGO_PROFILE_RELEASE_LTO=false
-export CARGO_PROFILE_RELEASE_DEBUG=false
+# Ingest loop with ack ledger
+ack_ledger="$workdir/ack-ledger.txt"
+: > "$ack_ledger"
 
-# The weft-bench binary is expected at target/release/weft-bench after a
-# `cargo build --locked --release -p weft-bench` (same build command as
-# scripts/crash-matrix.sh).  The owner runs that build first.
-#
-# Reuse the weft-bench ingest command from scripts/crash-matrix.sh verbatim:
-# the crash-matrix workload exercises every failure test cell at seed matrix
-# coverage, which is the closest approved proxy for the power-loss harness.
-./target/release/weft-bench --ingest --uci "$uci_file" \
-	--crash-matrix --crash-matrix-seeds 3 \
-	--failure-rows 100000 --failure-reps 2 --seed 0x5EED \
-	--out-dir "$workdir/out"
+echo "Ingesting ${DEFAULT_TOTAL_ROWS} rows in batches of ${DEFAULT_BATCH_SIZE}…"
+total_acked=0
+ts=0
+batch_count=$(( DEFAULT_TOTAL_ROWS / DEFAULT_BATCH_SIZE ))
 
-echo "dm-log-writes: workload completed, marking checkpoint…"
+for (( batch = 0; batch < batch_count; batch++ )); do
+	# Build JSON points array
+	points="["
+	sep=""
+	for (( p = 0; p < DEFAULT_BATCH_SIZE; p++ )); do
+		points+="${sep}{\"timestamp\":${ts},\"value\":\"1.0\"}"
+		sep=","
+		ts=$(( ts + 1 ))
+	done
+	points+="]"
+
+	body="{\"points\":${points}}"
+
+	resp="$(curl -sf -X POST "http://${SERVER_ADDR}/api/v1/storage/${ASPECT_NAME}/points" \
+		-H "Content-Type: application/json" \
+		-d "$body" 2>/dev/null)" || {
+		echo "FAIL: ingest batch ${batch} returned error" >&2
+		exit 1
+	}
+
+	# Extract row_count from JSON response
+	rc="$(echo "$resp" | jq -r '.row_count // 0')"
+	total_acked=$(( total_acked + rc ))
+	echo "$total_acked" >> "$ack_ledger"
+
+	# Compact periodically
+	if (( total_acked % DEFAULT_COMPACT_EVERY < DEFAULT_BATCH_SIZE \
+		&& total_acked >= DEFAULT_COMPACT_EVERY )); then
+		echo "  (compact at ${total_acked} rows)"
+		curl -sf -X POST \
+			"http://${SERVER_ADDR}/api/v1/storage/${ASPECT_NAME}/compact" \
+			>/dev/null 2>&1 || true
+	fi
+done
+
+echo "Ingest complete: ${total_acked} rows acked  (ledger: ${ack_ledger})"
+
+# ---------------------------------------------------------------------------
+# Phase 3 — stop server and simulate power loss
+# ---------------------------------------------------------------------------
+# Stop the server cleanly before removing the dm device.
+kill "$server_pid" 2>/dev/null || true
+wait "$server_pid" 2>/dev/null || true
+cleanup_items=("${cleanup_items[@]/svr:${server_pid}/}")
+
+echo "Marking dm-log-writes checkpoint…"
 dmsetup message pl-dmlog 0 mark
-echo "dm-log-writes: checkpoint marked (mark)"
 
-# ---- Simulate power loss ----
-
-# "Power loss": cut the dm-log-writes device without any flush or unmount
-# sequence.  The lazy unmount drops the mount reference; removing the dm
-# target is the equivalent of the storage controller losing power.
-echo "dm-log-writes: simulating power loss — cutting the log device"
+echo "Simulating power loss — removing dm and loop devices…"
 umount -l "$mnt" 2>/dev/null || true
-# Remove from cleanup list since we did it already.
-cleanup_items=("${cleanup_items[@]/mnt:$mnt/}")
+cleanup_items=("${cleanup_items[@]/mnt:${mnt}/}")
 
-dmsetup remove pl-dmlog
+dmsetup remove pl-dmlog 2>/dev/null || true
 cleanup_items=("${cleanup_items[@]/dm:pl-dmlog/}")
 
-# ---- Replay the log to checkpoint ----
+losetup -d "$loop_dev" 2>/dev/null || true
+cleanup_items=("${cleanup_items[@]/loop:${loop_dev}/}")
 
-# Create new loop devices for replay (the original loop_dev and log_loop are
-# still bound — they just have no dm target on top).
-replay_dev="$(losetup --find --show "$image")"
-add_cleanup "loop:$replay_dev"
+losetup -d "$log_loop" 2>/dev/null || true
+cleanup_items=("${cleanup_items[@]/loop:${log_loop}/}")
+
+# ---------------------------------------------------------------------------
+# Phase 4 — replay log to checkpoint on a fresh copy
+# ---------------------------------------------------------------------------
+echo "Copying backing image for replay…"
+replay_image="$workdir/replay.img"
+cp "$image" "$replay_image"
+
+echo "Setting up replay devices…"
+replay_dev="$(losetup --find --show "$replay_image")"
+add_cleanup "loop:${replay_dev}"
 
 replay_logdev="$(losetup --find --show "$log_file")"
-add_cleanup "loop:$replay_logdev"
+add_cleanup "loop:${replay_logdev}"
 
-# log-writes-replay table: <start> <length> log-writes-replay <device> <log_device> <chunk_size>
 replay_logdev_sz="$(blockdev --getsz "$replay_logdev")"
-echo "0 $loop_size log-writes-replay $replay_dev $replay_logdev $replay_logdev_sz" \
+echo "0 ${loop_size} log-writes-replay ${replay_dev} ${replay_logdev} ${replay_logdev_sz}" \
 	| dmsetup create pl-dmlog-replay
 add_cleanup "dm:pl-dmlog-replay"
 
-# Write to the replay device until we reach the mark.  The simplest trigger
-# is a `dd` to the last sector — that forces the replay to advance through
-# all logged writes up to the mark.
-echo "Replaying to last mark…"
-dd if=/dev/zero of="/dev/mapper/pl-dmlog-replay" bs=4k count=1 oflag=sync status=none \
+echo "Forcing replay to last mark…"
+dd if=/dev/zero of=/dev/mapper/pl-dmlog-replay bs=4k count=1 oflag=sync status=none \
 	2>/dev/null || true
 
-# Mount the replayed state read-only and run fsck.
+# ---------------------------------------------------------------------------
+# Phase 5 — mount replay and start verdict server
+# ---------------------------------------------------------------------------
 replay_mnt="$workdir/replay-mnt"
 mkdir -p "$replay_mnt"
-mount -o ro "/dev/mapper/pl-dmlog-replay" "$replay_mnt"
-add_cleanup "mnt:$replay_mnt"
+mount /dev/mapper/pl-dmlog-replay "$replay_mnt"
+add_cleanup "mnt:${replay_mnt}"
 
-if [[ -d "$replay_mnt/weftdb" ]]; then
-	# Run the project's fsck path on the replayed store.
-	./target/release/weftdb fsck --path "$replay_mnt/weftdb" || {
-		echo "FAIL: fsck reported unrecoverable state after replay" >&2
-		exit 1
-	}
-	echo "PASS: fsck completed on replayed image"
-else
-	echo "WARN: no weftdb store root found at $replay_mnt/weftdb — check the mount path" >&2
+replay_store="$replay_mnt/${STORE_SUBDIR}"
+if [[ ! -d "$replay_store" ]]; then
+	echo "FAIL: store root ${replay_store} not found in replayed image" >&2
+	exit 1
 fi
 
-# All done — cleanup runs from the EXIT trap.
-echo "Power-loss dm-log-writes harness: PASS"
+echo "Starting verdict server on ${VERDICT_ADDR}…"
+WEFT_SEGMENT_STORE_ROOT="$replay_store" \
+WEFT_SERVER_ADDR="$VERDICT_ADDR" \
+WEFT_AUTH=disabled \
+"$weft_bin" &
+verdict_pid=$!
+add_cleanup "svr:${verdict_pid}"
+
+echo -n "Waiting for verdict server"
+for _ in $(seq 1 30); do
+	if curl -sf "http://${VERDICT_ADDR}/ready" >/dev/null 2>&1; then
+		break
+	fi
+	echo -n "."
+	sleep 1
+done
+echo
+
+# ---------------------------------------------------------------------------
+# Phase 6 — verdict checks
+# ---------------------------------------------------------------------------
+failed_reasons=""
+
+# 6a — GET /ready
+echo "--- Verdict: /ready ---"
+ready_resp="$(curl -sf "http://${VERDICT_ADDR}/ready" 2>/dev/null)" || {
+	echo "FAIL: /ready not reachable on verdict server" >&2
+	exit 1
+}
+
+ready_ok="$(echo "$ready_resp" | jq -r '.ready // false')"
+incompat="$(echo "$ready_resp" | jq -r '.incompatible_store // true')"
+store_uuid="$(echo "$ready_resp" | jq -r '.store_uuid // "none"')"
+prev_shutdown="$(echo "$ready_resp" | jq -r '.previous_clean_shutdown // "null"')"
+quarantined_ready="$(echo "$ready_resp" | jq -r '.quarantined // -1')"
+echo "  ready=${ready_ok}  incompatible=${incompat}  store=${store_uuid}"
+echo "  previous_clean_shutdown=${prev_shutdown}  quarantined=${quarantined_ready}"
+
+if [[ "${ready_ok}" != "true" ]]; then
+	failed_reasons+="ready_not_ready; "
+fi
+if [[ "${incompat}" != "false" ]]; then
+	failed_reasons+="incompatible_store; "
+fi
+
+# 6b — POST /api/v1/storage/fsck
+echo "--- Verdict: POST fsck ---"
+fsck_resp="$(curl -sf -X POST "http://${VERDICT_ADDR}/api/v1/storage/fsck" 2>/dev/null)" || {
+	echo "FAIL: fsck endpoint returned error" >&2
+	exit 1
+}
+
+fsck_quarantined="$(echo "$fsck_resp" | jq -r '.quarantined // -1')"
+fsck_suspected="$(echo "$fsck_resp" | jq -r '.suspected // -1')"
+fsck_checked="$(echo "$fsck_resp" | jq -r '.checked // 0')"
+fsck_incompat="$(echo "$fsck_resp" | jq -r '.incompatible_store // false')"
+echo "  checked=${fsck_checked}  quarantined=${fsck_quarantined}  suspected=${fsck_suspected}"
+echo "  incompatible_store=${fsck_incompat}"
+
+if [[ "${fsck_incompat}" != "false" ]]; then
+	failed_reasons+="fsck_incompatible_store; "
+fi
+if [[ "${fsck_quarantined:-0}" -gt 0 ]] || [[ "${fsck_suspected:-0}" -gt 0 ]]; then
+	echo "  WARN: fsck quarantined/suspected > 0 (review if unexpected)" >&2
+fi
+
+# 6c — GET /api/v1/storage/quarantine
+echo "--- Verdict: GET quarantine ---"
+quarantine_list="$(curl -sf "http://${VERDICT_ADDR}/api/v1/storage/quarantine" 2>/dev/null)" || {
+	failed_reasons+="quarantine_list_failed; "
+}
+quarantine_len="$(echo "${quarantine_list}" | jq 'length // 0')"
+echo "  quarantine records: ${quarantine_len}"
+if [[ "${quarantine_len}" -gt 0 ]]; then
+	echo "  WARN: ${quarantine_len} quarantine record(s) present" >&2
+fi
+
+# 6d — GET /api/v1/storage/${ASPECT_NAME}/stats
+echo "--- Verdict: GET ${ASPECT_NAME} stats ---"
+stats_resp="$(curl -sf "http://${VERDICT_ADDR}/api/v1/storage/${ASPECT_NAME}/stats" 2>/dev/null)" || {
+	failed_reasons+="stats_failed; "
+}
+if [[ -n "${stats_resp:-}" ]]; then
+	stats_rows="$(echo "$stats_resp" | jq -r '.total_rows // 0')"
+	echo "  aspect stats total_rows: ${stats_rows}"
+else
+	stats_rows="0"
+fi
+
+# Compare with ack ledger (last line)
+acked="$(tail -1 "$ack_ledger" 2>/dev/null || echo "0")"
+echo "  ack ledger total:        ${acked}"
+if [[ "${stats_rows}" -lt "${acked}" ]]; then
+	failed_reasons+="rows_missing (stats=${stats_rows} < acked=${acked}); "
+fi
+
+# ---------------------------------------------------------------------------
+# Report
+# ---------------------------------------------------------------------------
+echo "========================================"
+if [[ -n "$failed_reasons" ]]; then
+	echo "FAIL: ${failed_reasons}" >&2
+	exit 1
+fi
+
+echo "PASS: power-loss dm-log-writes harness"

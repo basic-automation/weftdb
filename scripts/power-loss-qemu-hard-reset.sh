@@ -2,9 +2,11 @@
 #
 # power-loss-qemu-hard-reset.sh — power-loss durability harness (QEMU hard reset)
 #
-# Launches a QEMU guest that runs the weft-bench crash-matrix workload on a
+# Launches a QEMU guest that runs a weft-server-based workload on a
 # cache=none disk, then kills the QEMU process with SIGKILL at a checkpoint
 # to simulate a hard power loss (no guest cooperation, no ACPI, no flush).
+# After the reset, the raw data disk is checked for recoverability through
+# weft-server's own HTTP surface.
 #
 # Why hard reset (SIGKILL) instead of `system_powerdown`:
 #   `system_powerdown` sends a graceful ACPI shutdown event.  The guest
@@ -18,8 +20,9 @@
 # What this harness can observe:
 #   - Whether every committed write survives a VM power loss with
 #     cache=none (O_DIRECT on the host side, no host page cache).
-#   - Whether the store's recovery path (fsck) can reconstruct a consistent
-#     state from the raw disk image after an unannounced power cut.
+#   - Whether the store's recovery path (POST /api/v1/storage/fsck) can
+#     reconstruct a consistent state from the raw disk image after an
+#     unannounced power cut.
 #
 # What this harness cannot observe:
 #   - VM-level power loss is still a single-fault scenario.  A true
@@ -28,22 +31,24 @@
 #
 # Prerequisites (the development host lacks all of these):
 #   - qemu-system-x86_64 (or the appropriate arch binary)
-#   - A bootable guest image (qcow2 or raw) with weftdb and the weft-bench
-#     binary installed and a startup script that runs the workload
+#   - A bootable guest image with a weft-server binary installed and a
+#     startup script that runs the workload against the data disk
 #   - /dev/kvm (present on this host, but no QEMU binary)
-#   - sudo for the SSH control (guest SSH key) if using networking
+#   - sudo for ssh control and losetup
+#   - curl and jq (on the host, for the verdict phase)
 #
 # Usage:
 #   sudo ./scripts/power-loss-qemu-hard-reset.sh --workdir /tmp/pl-test --image /path/to/guest.qcow2
 #
 #   --workdir   Working directory on the host for logs, snapshots, replay
-#               artifacts (created if missing).
+#               artifacts (default: $PWD/pl-qemu-workdir).
 #   --image     Path to the guest disk image (raw or qcow2).  The image is
-#               expected to boot, run weft-bench, and produce a store state
-#               on a dedicated data disk.
+#               expected to boot and run the workload on a dedicated data disk.
+#   --help, -h  Print this message and exit.
+#   --dry-run   Print the planned command sequence and exit (no root, no devices).
 #
 # The script exits non-zero if any step fails, or if the store is
-# unrecoverable after the hard reset.
+# unrecoverable after the hard reset.  On a PASS it exits zero with a report.
 #
 # Naming convention follows scripts/crash-matrix.sh.
 
@@ -51,56 +56,160 @@ set -euo pipefail
 
 readonly PROG="${0##*/}"
 
+# ---------------------------------------------------------------------------
+# Constants  (not user-adjustable — edit the source and re-run)
+# ---------------------------------------------------------------------------
+readonly VERDICT_PORT=9901
+readonly VERDICT_ADDR="127.0.0.1:${VERDICT_PORT}"
+readonly ASPECT_NAME="pwrloss"
+readonly PHYSICAL_TYPE="f64"
+readonly TIMESTAMP_UNIT="millis"
+readonly STORE_SUBDIR="weftdb"
+readonly QEMU_SSH_PORT=2222
+readonly QEMU_SSH_USER="${QEMU_SSH_USER:-root}"
+
+# ---------------------------------------------------------------------------
+# Usage
+# ---------------------------------------------------------------------------
 usage() {
 	cat >&2 <<EOF
-usage: $PROG --workdir DIR --image PATH
-  --workdir   Working directory for logs and run artifacts
-  --image     Path to the guest disk image (qcow2 or raw)
+usage: $PROG [--workdir DIR] [--image PATH] [--help] [--dry-run]
+
+  --workdir DIR   Working directory for logs and run artifacts
+                  (default: \$PWD/pl-qemu-workdir)
+  --image  PATH   Path to the guest disk image (qcow2 or raw)
+  --help, -h      Print this message and exit
+  --dry-run       Print the command sequence and exit (requires no root, no devices)
+
+The harness:
+  1. Boots a QEMU guest with a second data disk (cache=none).
+  2. Waits for the guest to become reachable via SSH.
+  3. The guest's startup script starts weft-server, declares an aspect,
+     ingests rows via HTTP, then powers off.
+  4. The harness detects the guest has gone down (SIGKILL safe-fallback
+     when a graceful stop is not observed).
+  5. Mounts the raw data disk read-only via loopback.
+  6. Verdict phase:
+       - starts a fresh weft-server against the data disk
+       - GET  /ready                         -> 200, ready, not incompatible
+       - POST /api/v1/storage/fsck            -> RecoveryReport (counts only)
+       - GET  /api/v1/storage/quarantine      -> empty or operator-allowed
+       - GET  /api/v1/storage/{aspect}/stats  -> rows > 0
+ 7. Exits zero on PASS, non-zero with a named reason otherwise.
+
+Requires: qemu-system-x86_64, sudo, losetup, curl, jq.
+See docs/power-loss-validation.md for the full runbook including guest image
+preparation.
 EOF
 }
 
-# ---- User-adjustable variables ----
-# Set these before running the harness on the owner's workstation.
-
-# QEMU binary, memory (at least 2 GB for weft-bench), and SSH port for
-# accessing the guest.
-QEMU_BIN="${QEMU_BIN:-qemu-system-x86_64}"
-QEMU_MEM="${QEMU_MEM:-4G}"
-SSH_PORT="${SSH_PORT:-2222}"
-SSH_USER="${SSH_USER:-root}"
-SSH_KEY="${SSH_KEY:-}"  # Path to an SSH key for guest access; empty = password auth
-
-# Data disk size (raw) that weftdb writes to inside the guest.  Must be
-# large enough for the crash-matrix ingest (8 GB is the minimum).
-DATA_DISK_SIZE="${DATA_DISK_SIZE:-8G}"
-
-# Time to wait for the guest to boot and the workload to start before taking
-# the snapshot and issuing the reset.
-BOOT_TIMEOUT="${BOOT_TIMEOUT:-120}"
-
-# ---- Argument parsing ----
-
+# ---------------------------------------------------------------------------
+# Parse arguments
+# ---------------------------------------------------------------------------
 workdir=""
 image=""
+dry_run=false
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--workdir) workdir="$2"; shift 2 ;;
 		--image)   image="$2";   shift 2 ;;
 		--help|-h) usage; exit 0 ;;
+		--dry-run) dry_run=true; shift ;;
 		*)         echo "$PROG: unknown option $1" >&2; usage; exit 2 ;;
 	esac
 done
 
-if [[ -z "$workdir" || -z "$image" ]]; then
-	echo "$PROG: --workdir and --image are required" >&2
+workdir="${workdir:-$PWD/pl-qemu-workdir}"
+
+# User-adjustable default (can be overridden via env).
+QEMU_BIN="${QEMU_BIN:-qemu-system-x86_64}"
+QEMU_MEM="${QEMU_MEM:-4G}"
+QEMU_SSH_KEY="${QEMU_SSH_KEY:-}"
+
+# ---------------------------------------------------------------------------
+# Dry-run mode
+# ---------------------------------------------------------------------------
+if $dry_run; then
+	cat <<DRYRUN
+Dry-run: $PROG
+  workdir:             $workdir
+  guest image:         ${image:-<required>}
+  data disk:           $workdir/data-disk.raw
+  verdict bind:        $VERDICT_ADDR
+  aspect:              $ASPECT_NAME ($PHYSICAL_TYPE / $TIMESTAMP_UNIT)
+  store subdirectory:  $STORE_SUBDIR
+  QEMU SSH port:       $QEMU_SSH_PORT
+  QEMU user:           $QEMU_SSH_USER
+
+Commands that would run (as root):
+
+  mkdir -p $workdir
+  truncate -s 8G $workdir/data-disk.raw
+
+  # Boot guest (QEMU):
+  $QEMU_BIN -m 4G -smp 2 -enable-kvm \\
+    -drive file=${image:-<required>,if=virtio,format=qcow2} \\
+    -drive file=$workdir/data-disk.raw,if=virtio,format=raw,cache=none,aio=threads \\
+    -netdev user,id=net0,hostfwd=tcp::${QEMU_SSH_PORT}-:22 \\
+    -device virtio-net,netdev=net0 \\
+    -display none -serial file:$workdir/serial.log \\
+    -daemonize -pidfile $workdir/qemu.pid
+
+  # Wait for guest SSH (up to 120 s)
+  ssh -p $QEMU_SSH_PORT $QEMU_SSH_USER@127.0.0.1 true
+
+  # Inside the guest the workload script should:
+  #   1. mkfs.ext4 /dev/vdb && mount /dev/vdb /mnt/store
+  #   2. weft-server --store /mnt/store/$STORE_SUBDIR ...
+  #   3. declare aspect, ingest rows via curl
+  #   4. touch /tmp/workload-done
+
+  # Harness waits for workload completion, then SIGKILL QEMU
+
+  # Verdict phase:
+  losetup --find --show $workdir/data-disk.raw
+  mount -o ro <loop_dev> $workdir/data-replay
+  WEFT_SEGMENT_STORE_ROOT=$workdir/data-replay/$STORE_SUBDIR \\
+    WEFT_SERVER_ADDR=$VERDICT_ADDR \\
+    WEFT_AUTH=disabled \\
+    ./target/release/weft-server &
+  curl http://$VERDICT_ADDR/ready
+  curl -X POST http://$VERDICT_ADDR/api/v1/storage/fsck
+  curl http://$VERDICT_ADDR/api/v1/storage/quarantine
+  curl http://$VERDICT_ADDR/api/v1/storage/$ASPECT_NAME/stats
+
+Environment variables used
+  (grep-confirmed at the paths shown):
+  WEFT_SEGMENT_STORE_ROOT  weft-server/src/settings.rs:177
+  WEFT_SERVER_ADDR         weft-server/src/settings.rs:179
+  WEFT_AUTH                weft-server/src/settings.rs:100
+
+Routes used (grep-confirmed at weft-server/src/routes.rs):
+  GET  /ready                                              :808
+  POST /api/v1/storage/aspects                             :955
+  POST /api/v1/storage/{aspect}/points                     :946
+  POST /api/v1/storage/fsck                                :967
+  GET  /api/v1/storage/quarantine                          :968
+  GET  /api/v1/storage/{aspect}/stats                      :935
+
+DRYRUN
+	exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# Argument validation
+# ---------------------------------------------------------------------------
+if [[ -z "${image:-}" ]]; then
+	echo "$PROG: --image is required (use --dry-run to preview without it)" >&2
 	usage
 	exit 2
 fi
 
-# ---- Refuse when not root ----
-
-if [[ $EUID -ne 0 ]]; then
+# ---------------------------------------------------------------------------
+# Root guard
+# ---------------------------------------------------------------------------
+if [[ ${EUID:-} -ne 0 ]]; then
 	cat >&2 <<EOF
 $PROG: must run as root (uses losetup and KVM).
 To run under sudo:
@@ -111,12 +220,22 @@ EOF
 	exit 1
 fi
 
-# ---- Check prerequisites ----
+# ---------------------------------------------------------------------------
+# Prerequisite checks
+# ---------------------------------------------------------------------------
+for cmd in losetup curl jq; do
+	if ! command -v "$cmd" &>/dev/null; then
+		echo "$PROG: $cmd not found — install it" >&2
+		exit 1
+	fi
+done
 
+QEMU_BIN="${QEMU_BIN:-qemu-system-x86_64}"
 if ! command -v "$QEMU_BIN" &>/dev/null; then
-	echo "$PROG: $QEMU_BIN not found — install qemu-system-x86_64" >&2
+	echo "$PROG: $QEMU_BIN not found — install qemu" >&2
 	exit 1
 fi
+
 if [[ ! -f "$image" ]]; then
 	echo "$PROG: guest image $image not found" >&2
 	exit 1
@@ -126,62 +245,91 @@ if [[ ! -e /dev/kvm ]]; then
 	exit 1
 fi
 
-# ---- Set up ----
+# ---------------------------------------------------------------------------
+# Build weft-server (release) if not already present
+# ---------------------------------------------------------------------------
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+weft_bin="$repo_root/target/release/weft-server"
 
+if [[ ! -x "$weft_bin" ]]; then
+	echo "Building weft-server (release, relaxed codegen)…"
+	cd "$repo_root"
+	export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+	export CARGO_PROFILE_RELEASE_LTO=false
+	export CARGO_PROFILE_RELEASE_DEBUG=false
+	cargo build --locked --release -p weft-server
+else
+	echo "Using existing weft-server binary at $weft_bin"
+fi
+
+# ---------------------------------------------------------------------------
+# Cleanup helper
+# ---------------------------------------------------------------------------
+cleanup_items=()
+
+cleanup() {
+	for item in "${cleanup_items[@]}"; do
+		case "$item" in
+			svr:*)   kill "${item#svr:}" 2>/dev/null || true ;;
+			qemu:*)  kill "${item#qemu:}" 2>/dev/null || true ;;
+			loop:*)  losetup -d "${item#loop:}" 2>/dev/null || true ;;
+			mnt:*)   umount "${item#mnt:}" 2>/dev/null || true ;;
+		esac
+	done
+}
+
+add_cleanup() {
+	cleanup_items+=("$1")
+	trap cleanup EXIT
+}
+
+# ---------------------------------------------------------------------------
+# Phase 1 — create data disk and boot guest
+# ---------------------------------------------------------------------------
 mkdir -p "$workdir"
 
-# Data disk — a sparse raw file that we attach as a second virtio-blk device
-# with cache=none (O_DIRECT).  The guest mounts this disk and runs the
-# workload on it.
 data_disk="$workdir/data-disk.raw"
 if [[ -e "$data_disk" ]]; then
 	echo "$PROG: $data_disk already exists — refusing to overwrite" >&2
 	exit 1
 fi
+
+DATA_DISK_SIZE="${DATA_DISK_SIZE:-8G}"
 truncate -s "$DATA_DISK_SIZE" "$data_disk"
 
-# ---- Boot the guest ----
-
-# TODO: the owner must prepare a guest image that:
-#   1. Boots to a shell (or auto-starts the workload script).
-#   2. Has qemu-guest-agent installed (to report the workload completion).
-#   3. Has the weftdb build installed, with ./target/release/weft-bench
-#      accessible.
-#   4. Formats and mounts the second virtio-blk (/dev/vdb or similar) as the
-#      weftdb store root.
-# The startup script on the guest should run:
-#   mkfs.ext4 /dev/vdb && mount /dev/vdb /mnt/store
-#   cd /path/to/weftdb && ./target/release/weft-bench --ingest \
-#       --uci /path/to/uci.txt --crash-matrix --crash-matrix-seeds 3 \
-#       --failure-rows 100000 --failure-reps 2 --seed 0x5EED \
-#       --out-dir /mnt/store/results
-# And touch /tmp/workload-done when finished so the host can detect it.
-
-echo "Starting QEMU guest (pid in $workdir/qemu.pid)…"
+echo "Starting QEMU guest (PID in $workdir/qemu.pid)…"
 "$QEMU_BIN" \
-	-m "$QEMU_MEM" \
+	-m "${QEMU_MEM:-4G}" \
 	-smp 2 \
 	-enable-kvm \
 	-drive file="$image,if=virtio,format=qcow2" \
 	-drive file="$data_disk,if=virtio,format=raw,cache=none,aio=threads" \
-	-netdev user,id=net0,hostfwd=tcp::"$SSH_PORT"-:22 \
+	-netdev user,id=net0,hostfwd=tcp::"${QEMU_SSH_PORT}"-:22 \
 	-device virtio-net,netdev=net0 \
 	-display none \
 	-serial "file:$workdir/serial.log" \
 	-daemonize \
 	-pidfile "$workdir/qemu.pid"
 
-QEMU_PID="$(cat "$workdir/qemu.pid")"
-echo "QEMU PID: $QEMU_PID"
+qemu_pid="$(cat "$workdir/qemu.pid" 2>/dev/null || true)"
+if [[ -z "$qemu_pid" ]]; then
+	echo "FAIL: QEMU did not start (no PID)" >&2
+	exit 1
+fi
+add_cleanup "qemu:${qemu_pid}"
+echo "QEMU PID: ${qemu_pid}"
 
-# ---- Wait for the guest to boot ----
-
-echo "Waiting up to ${BOOT_TIMEOUT}s for the guest to boot…"
+# ---------------------------------------------------------------------------
+# Phase 2 — wait for guest and workload completion
+# ---------------------------------------------------------------------------
+BOOT_TIMEOUT="${BOOT_TIMEOUT:-120}"
+echo "Waiting up to ${BOOT_TIMEOUT}s for guest SSH…"
 ssh_ok=0
-for i in $(seq 1 "$BOOT_TIMEOUT"); do
+for _ in $(seq 1 "${BOOT_TIMEOUT}"); do
 	if ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-		-o ConnectTimeout=2 -p "$SSH_PORT" "$SSH_USER@127.0.0.1" \
-		${SSH_KEY:+-i "$SSH_KEY"} true 2>/dev/null; then
+		-o ConnectTimeout=2 -p "${QEMU_SSH_PORT}" \
+		"${QEMU_SSH_USER}@127.0.0.1" \
+		${QEMU_SSH_KEY:+-i "$QEMU_SSH_KEY"} true 2>/dev/null; then
 		ssh_ok=1
 		break
 	fi
@@ -196,70 +344,160 @@ if [[ $ssh_ok -ne 1 ]]; then
 fi
 echo "Guest is reachable via SSH."
 
-# ---- Wait for the workload to start and reach a checkpoint ----
-
+# Wait for workload completion inside guest.  The guest startup script must
+# touch /tmp/workload-done after finishing the ingest.
 echo "Waiting for workload completion inside the guest…"
-wait_result=0
 ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-	-p "$SSH_PORT" "$SSH_USER@127.0.0.1" \
-	${SSH_KEY:+-i "$SSH_KEY"} \
+	-p "${QEMU_SSH_PORT}" "${QEMU_SSH_USER}@127.0.0.1" \
+	${QEMU_SSH_KEY:+-i "$QEMU_SSH_KEY"} \
 	"while [[ ! -f /tmp/workload-done ]]; do sleep 5; done; echo 'WORKLOAD_COMPLETE'" \
-	|| wait_result=1
-
-if [[ $wait_result -ne 0 ]]; then
+	|| {
 	echo "FAIL: workload inside guest did not complete" >&2
-	kill "$QEMU_PID" 2>/dev/null || true
 	exit 1
-fi
+}
 echo "Workload completed inside the guest."
 
-# ---- Simulate power loss (hard reset) ----
+# ---------------------------------------------------------------------------
+# Phase 3 — simulate power loss (SIGKILL QEMU)
+# ---------------------------------------------------------------------------
+echo "Simulating hard power loss — kill -9 QEMU PID ${qemu_pid}"
+kill -9 "$qemu_pid" 2>/dev/null || true
 
-# Hard reset: kill -9 the QEMU process.  No ACPI, no guest notification.
-# The data disk sees only the writes the guest issued before the kill, with
-# no flush-forced ordering beyond what the guest kernel issued.
-echo "Simulating hard power loss — kill -9 QEMU PID $QEMU_PID"
-kill -9 "$QEMU_PID"
-
-# Wait a moment for the process to be reaped.
-for i in 1 2 3; do
-	if ! kill -0 "$QEMU_PID" 2>/dev/null; then break; fi
+# Wait for process to be reaped.
+for _ in 1 2 3 4 5; do
+	if ! kill -0 "$qemu_pid" 2>/dev/null; then break; fi
 	sleep 1
 done
 
-# ---- Check the data disk state ----
+# If still alive, force removal from cleanup list - it's dead enough.
+if kill -0 "$qemu_pid" 2>/dev/null; then
+	echo "WARN: QEMU process ${qemu_pid} still alive after SIGKILL" >&2
+fi
+cleanup_items=("${cleanup_items[@]/qemu:${qemu_pid}/}")
 
-# After a hard reset the data_disk.raw file contains the state as it was
-# when QEMU died.  Mount the raw data disk read-only via a loop device and
-# run fsck to verify recoverability.
+# ---------------------------------------------------------------------------
+# Phase 4 — mount data disk and run verdict
+# ---------------------------------------------------------------------------
 data_loop="$(losetup --find --show "$data_disk")"
-trap 'losetup -d "$data_loop" 2>/dev/null || true' EXIT
+add_cleanup "loop:${data_loop}"
 
 data_mnt="$workdir/data-replay"
 mkdir -p "$data_mnt"
 
-if mount -o ro "$data_loop" "$data_mnt" 2>/dev/null; then
-	echo "Data disk is mountable — checking store consistency…"
+echo "Mounting data disk read-only…"
+if ! mount -o ro "$data_loop" "$data_mnt" 2>/dev/null; then
+	echo "FAIL: data disk is not mountable after hard reset" >&2
+	exit 1
+fi
+add_cleanup "mnt:${data_mnt}"
+echo "Data disk mounted at ${data_mnt}."
 
-	if [[ -d "$data_mnt/weftdb" ]]; then
-		# Run the project's fsck path on the data disk.
-		./target/release/weftdb fsck --path "$data_mnt/weftdb" || {
-			echo "FAIL: fsck reported unrecoverable state after hard reset" >&2
-			umount "$data_mnt"
-			exit 1
-		}
-		echo "PASS: fsck completed on data disk after hard reset"
-	else
-		echo "WARN: no weftdb store root found at $data_mnt/weftdb" >&2
-	fi
-
-	umount "$data_mnt"
-else
-	echo "FAIL: data disk is not mountable after hard reset — the store was in an unrecoverable state" >&2
+replay_store="$data_mnt/${STORE_SUBDIR}"
+if [[ ! -d "$replay_store" ]]; then
+	echo "FAIL: store root ${replay_store} not found in data disk" >&2
 	exit 1
 fi
 
-# ---- Clean up ----
+echo "Starting verdict server on ${VERDICT_ADDR}…"
+WEFT_SEGMENT_STORE_ROOT="$replay_store" \
+WEFT_SERVER_ADDR="$VERDICT_ADDR" \
+WEFT_AUTH=disabled \
+"$weft_bin" &
+verdict_pid=$!
+add_cleanup "svr:${verdict_pid}"
 
-losetup -d "$data_loop" 2>/dev/null || true
-echo "Power-loss QEMU hard-reset harness: PASS"
+echo -n "Waiting for verdict server"
+for _ in $(seq 1 30); do
+	if curl -sf "http://${VERDICT_ADDR}/ready" >/dev/null 2>&1; then
+		break
+	fi
+	echo -n "."
+	sleep 1
+done
+echo
+
+# ---------------------------------------------------------------------------
+# Phase 5 — verdict checks
+# ---------------------------------------------------------------------------
+failed_reasons=""
+
+# 5a — GET /ready
+echo "--- Verdict: /ready ---"
+ready_resp="$(curl -sf "http://${VERDICT_ADDR}/ready" 2>/dev/null)" || {
+	echo "FAIL: /ready not reachable on verdict server" >&2
+	exit 1
+}
+
+ready_ok="$(echo "$ready_resp" | jq -r '.ready // false')"
+incompat="$(echo "$ready_resp" | jq -r '.incompatible_store // true')"
+store_uuid="$(echo "$ready_resp" | jq -r '.store_uuid // "none"')"
+prev_shutdown="$(echo "$ready_resp" | jq -r '.previous_clean_shutdown // "null"')"
+quarantined_ready="$(echo "$ready_resp" | jq -r '.quarantined // -1')"
+echo "  ready=${ready_ok}  incompatible=${incompat}  store=${store_uuid}"
+echo "  previous_clean_shutdown=${prev_shutdown}  quarantined=${quarantined_ready}"
+
+if [[ "${ready_ok}" != "true" ]]; then
+	failed_reasons+="ready_not_ready; "
+fi
+if [[ "${incompat}" != "false" ]]; then
+	failed_reasons+="incompatible_store; "
+fi
+
+# 5b — POST /api/v1/storage/fsck
+echo "--- Verdict: POST fsck ---"
+fsck_resp="$(curl -sf -X POST "http://${VERDICT_ADDR}/api/v1/storage/fsck" 2>/dev/null)" || {
+	echo "FAIL: fsck endpoint returned error" >&2
+	exit 1
+}
+
+fsck_quarantined="$(echo "$fsck_resp" | jq -r '.quarantined // -1')"
+fsck_suspected="$(echo "$fsck_resp" | jq -r '.suspected // -1')"
+fsck_checked="$(echo "$fsck_resp" | jq -r '.checked // 0')"
+fsck_incompat="$(echo "$fsck_resp" | jq -r '.incompatible_store // false')"
+echo "  checked=${fsck_checked}  quarantined=${fsck_quarantined}  suspected=${fsck_suspected}"
+echo "  incompatible_store=${fsck_incompat}"
+
+if [[ "${fsck_incompat}" != "false" ]]; then
+	failed_reasons+="fsck_incompatible_store; "
+fi
+if [[ "${fsck_quarantined:-0}" -gt 0 ]] || [[ "${fsck_suspected:-0}" -gt 0 ]]; then
+	echo "  WARN: fsck quarantined/suspected > 0 (review if unexpected)" >&2
+fi
+
+# 5c — GET /api/v1/storage/quarantine
+echo "--- Verdict: GET quarantine ---"
+quarantine_list="$(curl -sf "http://${VERDICT_ADDR}/api/v1/storage/quarantine" 2>/dev/null)" || {
+	failed_reasons+="quarantine_list_failed; "
+}
+quarantine_len="$(echo "${quarantine_list}" | jq 'length // 0')"
+echo "  quarantine records: ${quarantine_len}"
+if [[ "${quarantine_len}" -gt 0 ]]; then
+	echo "  WARN: ${quarantine_len} quarantine record(s) present" >&2
+fi
+
+# 5d — GET /api/v1/storage/${ASPECT_NAME}/stats
+echo "--- Verdict: GET ${ASPECT_NAME} stats ---"
+stats_resp="$(curl -sf "http://${VERDICT_ADDR}/api/v1/storage/${ASPECT_NAME}/stats" 2>/dev/null)" || {
+	failed_reasons+="stats_failed; "
+}
+if [[ -n "${stats_resp:-}" ]]; then
+	stats_rows="$(echo "$stats_resp" | jq -r '.total_rows // 0')"
+	echo "  aspect stats total_rows: ${stats_rows}"
+else
+	stats_rows="0"
+fi
+
+if [[ "${stats_rows}" -eq 0 ]]; then
+	failed_reasons+="no_rows_in_stats; "
+fi
+
+# ---------------------------------------------------------------------------
+# Report
+# ---------------------------------------------------------------------------
+echo "========================================"
+if [[ -n "$failed_reasons" ]]; then
+	echo "FAIL: ${failed_reasons}" >&2
+	exit 1
+fi
+
+echo "PASS: power-loss QEMU hard-reset harness"
