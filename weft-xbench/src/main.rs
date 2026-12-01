@@ -21,7 +21,9 @@
 //! instances of each, every answer gated against an in-memory reference (TAG-12, #341); see
 //! [`weft_xbench::run_tsbs_queries`]. With `--timescale` as well, `TimescaleDB` answers the same
 //! seeded instances with the SQL TSBS generates for it, loaded in TSBS's own layout, gated the same
-//! way; see [`weft_xbench::run_tsbs_queries_timescale`].
+//! way; see [`weft_xbench::run_tsbs_queries_timescale`]. With `--clickhouse`, `ClickHouse` does
+//! the same with TSBS's `ClickHouse` SQL, whose windows are whole seconds; see
+//! [`weft_xbench::run_tsbs_queries_clickhouse`].
 //!
 //! `--cold-hook CMD` adds OS-cold and post-restart reps (#146), `--cold-reps` of each (3 by
 //! default) per phase, beside the warm ones; see [`weft_xbench::Cold`] for what the hook is asked
@@ -180,7 +182,8 @@ fn render_command(args: &[String]) -> anyhow::Result<()> {
 	Ok(())
 }
 
-/// The `--tsbs-queries` phase: WeftDB's answers, then `TimescaleDB`'s with `--timescale`.
+/// The `--tsbs-queries` phase: WeftDB's answers, then `TimescaleDB`'s with `--timescale` and
+/// `ClickHouse`'s with `--clickhouse`.
 async fn tsbs_queries(cli: &Cli, path: &std::path::Path) -> anyhow::Result<Vec<weft_xbench::TsbsQueryResult>> {
 	// The whole file, whatever `--scales` says: TSBS draws its windows over the generator's whole
 	// interval, and a 12-hour query has no window inside the tiny scale's hour.
@@ -191,9 +194,12 @@ async fn tsbs_queries(cli: &Cli, path: &std::path::Path) -> anyhow::Result<Vec<w
 		eprintln!("weft-xbench: tsbs query {} not timed: {why}", query.name());
 	}
 	let mut results = weft_xbench::run_tsbs_queries(&cpu, &queries, cli.reps, cli.seed).await?;
+	// The same seed draws the same instances, so every arm answers the same questions.
 	if let Some(url) = &cli.timescale {
-		// The same seed draws the same instances, so both arms answer the same questions.
 		results.extend(weft_xbench::run_tsbs_queries_timescale(url, &cpu, &queries, cli.reps, cli.seed).await?);
+	}
+	if let Some(url) = &cli.clickhouse {
+		results.extend(weft_xbench::run_tsbs_queries_clickhouse(clickhouse::Server::new(url), &cpu, &queries, cli.reps, cli.seed).await?);
 	}
 	Ok(results)
 }

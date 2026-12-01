@@ -94,7 +94,7 @@ pub fn go_time(ts_ns: i64) -> anyhow::Result<String> {
 }
 
 /// TSBS's `getHostWhereWithHostnames` with `UseTags`: the named hosts through the `tags` table.
-fn host_where(hosts: &[String]) -> String {
+pub(crate) fn host_where(hosts: &[String]) -> String {
 	let names: Vec<String> = hosts.iter().map(|h| format!("'{}'", h.replace('\'', "''"))).collect();
 	format!("tags_id IN (SELECT id FROM tags WHERE hostname IN ({}))", names.join(","))
 }
@@ -180,10 +180,21 @@ fn host_hour(row: &Row, metrics: usize) -> anyhow::Result<HostHourMean> {
 	let hour_ns = epoch_ns(row.try_get(0)?)?;
 	let host: String = row.try_get(1)?;
 	let n: i64 = row.try_get(2 + 2 * metrics)?;
+	let pairs = (0..metrics).map(|m| Ok((row.try_get::<_, f64>(2 + 2 * m)?, row.try_get::<_, f64>(3 + 2 * m)?))).collect::<anyhow::Result<Vec<_>>>()?;
+	checked_host_hour(hour_ns, host, n, &pairs)
+}
+
+/// A `double-groupby` row from an engine's `(avg, sum)` per metric and `count`: every sum must be
+/// an exact integer below 2^53, and every `avg` exactly `sum / count` as one `f64` division, the
+/// assumptions the exact gate rests on (see the module notes).
+///
+/// # Errors
+///
+/// A count below 1, an inexact sum, or an `avg` that is not `sum / count`.
+pub(crate) fn checked_host_hour(hour_ns: i64, host: String, n: i64, mean_sum: &[(f64, f64)]) -> anyhow::Result<HostHourMean> {
 	anyhow::ensure!(n > 0, "a double-groupby bucket of {host} counted {n} rows");
-	let mut sum = Vec::with_capacity(metrics);
-	for m in 0..metrics {
-		let (mean, total) = (row.try_get::<_, f64>(2 + 2 * m)?, row.try_get::<_, f64>(3 + 2 * m)?);
+	let mut sum = Vec::with_capacity(mean_sum.len());
+	for &(mean, total) in mean_sum {
 		let exact = exact_int(total)?;
 		// Both exact in f64: `total` below 2^53 (checked), `n` a row count.
 		let want = total / crate::as_f64(n);
