@@ -245,7 +245,11 @@ fn tsbs_queries_section(report: &XbenchReport, b: &mut Vec<Block>) {
 		return;
 	}
 	b.push(Block::Heading(2, "TSBS queries".into()));
-	b.push(Block::Para("WeftDB alone, answering TSBS's tag-grouped devops queries over the whole `--tsbs` file, stored one series per host and metric, tagged `hostname`. Each rep answers a different seeded instance (random hosts and window, drawn as `tsbs_generate_queries` draws them), so these are not raced against another engine and make no comparison. The gate compares every answer with an in-memory reference outside the timed span. Latency in milliseconds.".into()));
+	if report.tsbs_queries.iter().all(|q| q.arm == "weftdb-store") {
+		b.push(Block::Para("WeftDB alone, answering TSBS's tag-grouped devops queries over the whole `--tsbs` file, stored one series per host and metric, tagged `hostname`. Each rep answers a different seeded instance (random hosts and window, drawn as `tsbs_generate_queries` draws them), so these are not raced against another engine and make no comparison. The gate compares every answer with an in-memory reference outside the timed span. Latency in milliseconds.".into()));
+	} else {
+		b.push(Block::Para("TSBS's tag-grouped devops queries over the whole `--tsbs` file. `weftdb-store` holds one series per host and metric, tagged `hostname`; `timescaledb` holds the file in TSBS's own loader layout (a `tags` table and a `cpu` hypertable of `double precision` fields) and answers with the SQL `tsbs_generate_queries` writes for it, plus `sum` and `count(*)` beside `double-groupby`'s `avg`. Each rep answers a different seeded instance (random hosts and window, drawn as `tsbs_generate_queries` draws them), and both arms answer the same instances. The gate compares every answer with an in-memory reference outside the timed span. A table of latencies is not a comparison claim: see the run's host, build and warmth before reading one. Latency in milliseconds.".into()));
+	}
 	let rows = report
 		.tsbs_queries
 		.iter()

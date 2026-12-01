@@ -40,6 +40,7 @@ pub mod questdb;
 pub mod render;
 pub mod timescale;
 pub mod tsbs;
+pub mod tsbs_timescale;
 pub mod weft;
 
 /// A count or timestamp as `f64`, `NaN` in the case a type has no `f64` form (no integer type is in that case).
@@ -700,7 +701,7 @@ pub struct XbenchReport {
 pub struct TsbsQueryResult {
 	/// The query type, as `tsbs_generate_queries --query-type` names it.
 	pub query: String,
-	/// The engine arm that answered (`weftdb-store` for now).
+	/// The engine arm that answered: `weftdb-store`, or `timescaledb` with `--timescale`.
 	pub arm: String,
 	/// Hosts in the loaded data.
 	pub hosts: usize,
@@ -1083,8 +1084,60 @@ pub async fn run_tsbs_queries(cpu: &tsbs::TsbsCpu, queries: &[tsbs::TsbsQuery], 
 /// `reference`: the same data in a run, and different data in the test that the gate can fail.
 async fn run_tsbs_queries_against(loaded: &tsbs::TsbsCpu, reference: &tsbs::TsbsCpu, queries: &[tsbs::TsbsQuery], reps: usize, seed: u64) -> anyhow::Result<Vec<TsbsQueryResult>> {
 	anyhow::ensure!(reps > 0, "the TSBS query phase needs at least one rep");
-	let cpu = reference;
 	let store = weft::TsbsWeft::load(loaded).await?;
+	let out = time_tsbs_queries(&store, reference, queries, reps, seed).await;
+	drop(store);
+	out
+}
+
+/// The same TSBS query phase as [`run_tsbs_queries`], answered by `TimescaleDB` at `url`.
+///
+/// The server is loaded in TSBS's layout and asked the SQL TSBS generates for it
+/// ([`tsbs_timescale`]). The seed draws the same instances as [`run_tsbs_queries`] with that seed,
+/// so the two arms answer the same questions.
+///
+/// # Errors
+///
+/// No reps, an instance that cannot be drawn, a load or query error, or a value the decoder
+/// refuses ([`tsbs_timescale::TsbsTimescale::answer`]).
+pub async fn run_tsbs_queries_timescale(url: &str, cpu: &tsbs::TsbsCpu, queries: &[tsbs::TsbsQuery], reps: usize, seed: u64) -> anyhow::Result<Vec<TsbsQueryResult>> {
+	run_tsbs_queries_timescale_against(url, cpu, cpu, queries, reps, seed).await
+}
+
+/// [`run_tsbs_queries_timescale`] with the server loaded from `loaded` and the answers gated
+/// against `reference`.
+async fn run_tsbs_queries_timescale_against(url: &str, loaded: &tsbs::TsbsCpu, reference: &tsbs::TsbsCpu, queries: &[tsbs::TsbsQuery], reps: usize, seed: u64) -> anyhow::Result<Vec<TsbsQueryResult>> {
+	anyhow::ensure!(reps > 0, "the TSBS query phase needs at least one rep");
+	let db = tsbs_timescale::TsbsTimescale::load(url, loaded).await?;
+	let out = time_tsbs_queries(&db, reference, queries, reps, seed).await;
+	drop(db);
+	out
+}
+
+/// An engine answering TSBS's devops queries in the reference's shape, for the timed phase.
+pub trait TsbsArm: Sync {
+	/// The arm's name in the report.
+	fn arm(&self) -> &'static str;
+
+	/// Answer one instance of `query`.
+	fn answer(&self, query: tsbs::TsbsQuery, instance: &tsbs::QueryInstance) -> impl std::future::Future<Output = anyhow::Result<tsbs::TsbsAnswer>> + Send;
+}
+
+impl TsbsArm for weft::TsbsWeft {
+	fn arm(&self) -> &'static str {
+		"weftdb-store"
+	}
+
+	async fn answer(&self, query: tsbs::TsbsQuery, instance: &tsbs::QueryInstance) -> anyhow::Result<tsbs::TsbsAnswer> {
+		Self::answer(self, query, instance).await
+	}
+}
+
+/// Time `queries` against `store`, each over `reps` seeded instances after one untimed warm-up,
+/// and gate every answer against `reference` outside the timed span.
+async fn time_tsbs_queries(store: &impl TsbsArm, reference: &tsbs::TsbsCpu, queries: &[tsbs::TsbsQuery], reps: usize, seed: u64) -> anyhow::Result<Vec<TsbsQueryResult>> {
+	anyhow::ensure!(reps > 0, "the TSBS query phase needs at least one rep");
+	let cpu = reference;
 	let mut out = Vec::with_capacity(queries.len());
 	for (q, &query) in queries.iter().enumerate() {
 		// One stream per query type, so adding a type does not redraw another's instances.
@@ -1103,9 +1156,8 @@ async fn run_tsbs_queries_against(loaded: &tsbs::TsbsCpu, reference: &tsbs::Tsbs
 			}
 		}
 		let (latency, latency_ci) = latency(&samples_ns, seed);
-		out.push(TsbsQueryResult { query: query.name(), arm: "weftdb-store".into(), hosts: cpu.hosts.len(), readings: cpu.len(), reps, latency, latency_ci, samples_ns, answer_rows, mismatches, passed: mismatches == 0 });
+		out.push(TsbsQueryResult { query: query.name(), arm: store.arm().into(), hosts: cpu.hosts.len(), readings: cpu.len(), reps, latency, latency_ci, samples_ns, answer_rows, mismatches, passed: mismatches == 0 });
 	}
-	drop(store);
 	Ok(out)
 }
 
@@ -1163,6 +1215,37 @@ mod tests {
 		assert!(report.all_correct());
 		report.tsbs_queries = results;
 		assert!(!report.all_correct(), "a failed TSBS query fails the run");
+	}
+
+	/// Every TSBS query answered by `TimescaleDB` with TSBS's own SQL, when `WEFT_XBENCH_TIMESCALE`
+	/// holds a connection string; without it this passes. The same data passes every instance, and
+	/// data one higher in the reference fails every instance.
+	#[tokio::test(flavor = "multi_thread")]
+	async fn timescale_answers_every_tsbs_query_as_the_reference_when_a_server_is_given() {
+		let Ok(url) = std::env::var("WEFT_XBENCH_TIMESCALE") else { return };
+		let cpu = tsbs_cpu(9);
+		let results = run_tsbs_queries_timescale(&url, &cpu, &tsbs::TsbsQuery::ALL, 3, 7).await.expect("runs");
+		assert_eq!(results.iter().map(|r| r.query.as_str()).collect::<Vec<_>>(), tsbs::TsbsQuery::ALL.map(tsbs::TsbsQuery::name));
+		for r in &results {
+			assert_eq!(r.arm, "timescaledb");
+			assert!(r.passed && r.mismatches == 0, "{}: {} mismatches", r.query, r.mismatches);
+			assert_eq!((r.reps, r.samples_ns.len(), r.hosts, r.readings), (3, 3, 9, 9 * 780), "{}", r.query);
+			assert!(r.answer_rows > 0, "{}: a real answer, not an empty one", r.query);
+		}
+		// The WeftDB arm answers the same instances with the same seed: the same row counts.
+		let weft = run_tsbs_queries(&cpu, &tsbs::TsbsQuery::ALL, 3, 7).await.expect("runs");
+		assert_eq!(results.iter().map(|r| r.answer_rows).collect::<Vec<_>>(), weft.iter().map(|r| r.answer_rows).collect::<Vec<_>>());
+		let mut reference = cpu.clone();
+		for readings in reference.hosts.values_mut() {
+			for r in readings {
+				r.values[0] += 1;
+			}
+		}
+		let queries = [tsbs::TsbsQuery::SingleGroupby { metrics: 1, hosts: 1, hours: 1 }, tsbs::TsbsQuery::CpuMaxAll { hosts: 1, hours: tsbs::MAX_ALL_HOURS }, tsbs::TsbsQuery::HighCpu { hosts: 1, hours: tsbs::HIGH_CPU_HOURS }, tsbs::TsbsQuery::GroupbyOrderbyLimit, tsbs::TsbsQuery::DoubleGroupby { metrics: 1, hours: tsbs::DOUBLE_GROUPBY_HOURS }, tsbs::TsbsQuery::Lastpoint];
+		let results = run_tsbs_queries_timescale_against(&url, &cpu, &reference, &queries, 2, 7).await.expect("runs");
+		for r in &results {
+			assert!(!r.passed && r.mismatches == 2, "{}: passed {} with {} mismatches", r.query, r.passed, r.mismatches);
+		}
 	}
 
 	#[tokio::test]
