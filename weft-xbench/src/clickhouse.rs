@@ -135,6 +135,13 @@ impl Server {
 	/// Run `sql` with `params` (`{name:Type}` placeholders), sending `body` after it, and return
 	/// the response body. A non-2xx answer is an error carrying the server's message.
 	fn query(&self, sql: &str, params: &[(&str, String)], body: &[u8]) -> anyhow::Result<Vec<u8>> {
+		let params: Vec<(String, String)> = params.iter().map(|(name, value)| (format!("param_{name}"), value.clone())).collect();
+		self.query_with(sql, &params, body)
+	}
+
+	/// [`Self::query`] with raw URL parameters: query parameters as `param_<name>` and settings
+	/// (`database`, `session_timezone`, …) under their own names.
+	pub(crate) fn query_with(&self, sql: &str, params: &[(String, String)], body: &[u8]) -> anyhow::Result<Vec<u8>> {
 		let mut request = self.agent.post(&self.url);
 		// With a body, the statement goes in the URL and the body is the INSERT's data.
 		let payload = if body.is_empty() {
@@ -144,7 +151,7 @@ impl Server {
 			body
 		};
 		for (name, value) in params {
-			request = request.query(format!("param_{name}"), value);
+			request = request.query(name, value);
 		}
 		let mut response = request.send(payload)?;
 		let status = response.status();

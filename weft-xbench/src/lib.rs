@@ -40,6 +40,8 @@ pub mod questdb;
 pub mod render;
 pub mod timescale;
 pub mod tsbs;
+pub mod tsbs_clickhouse;
+pub mod tsbs_timescale;
 pub mod weft;
 
 /// A count or timestamp as `f64`, `NaN` in the case a type has no `f64` form (no integer type is in that case).
@@ -700,7 +702,8 @@ pub struct XbenchReport {
 pub struct TsbsQueryResult {
 	/// The query type, as `tsbs_generate_queries --query-type` names it.
 	pub query: String,
-	/// The engine arm that answered (`weftdb-store` for now).
+	/// The engine arm that answered: `weftdb-store`, `timescaledb` with `--timescale`, or
+	/// `clickhouse` with `--clickhouse`.
 	pub arm: String,
 	/// Hosts in the loaded data.
 	pub hosts: usize,
@@ -1083,12 +1086,95 @@ pub async fn run_tsbs_queries(cpu: &tsbs::TsbsCpu, queries: &[tsbs::TsbsQuery], 
 /// `reference`: the same data in a run, and different data in the test that the gate can fail.
 async fn run_tsbs_queries_against(loaded: &tsbs::TsbsCpu, reference: &tsbs::TsbsCpu, queries: &[tsbs::TsbsQuery], reps: usize, seed: u64) -> anyhow::Result<Vec<TsbsQueryResult>> {
 	anyhow::ensure!(reps > 0, "the TSBS query phase needs at least one rep");
-	let cpu = reference;
 	let store = weft::TsbsWeft::load(loaded).await?;
+	let out = time_tsbs_queries(&store, reference, queries, reps, seed).await;
+	drop(store);
+	out
+}
+
+/// The same TSBS query phase as [`run_tsbs_queries`], answered by `TimescaleDB` at `url`.
+///
+/// The server is loaded in TSBS's layout and asked the SQL TSBS generates for it
+/// ([`tsbs_timescale`]). The seed draws the same instances as [`run_tsbs_queries`] with that seed,
+/// so the two arms answer the same questions.
+///
+/// # Errors
+///
+/// No reps, an instance that cannot be drawn, a load or query error, or a value the decoder
+/// refuses ([`tsbs_timescale::TsbsTimescale::answer`]).
+pub async fn run_tsbs_queries_timescale(url: &str, cpu: &tsbs::TsbsCpu, queries: &[tsbs::TsbsQuery], reps: usize, seed: u64) -> anyhow::Result<Vec<TsbsQueryResult>> {
+	run_tsbs_queries_timescale_against(url, cpu, cpu, queries, reps, seed).await
+}
+
+/// [`run_tsbs_queries_timescale`] with the server loaded from `loaded` and the answers gated
+/// against `reference`.
+async fn run_tsbs_queries_timescale_against(url: &str, loaded: &tsbs::TsbsCpu, reference: &tsbs::TsbsCpu, queries: &[tsbs::TsbsQuery], reps: usize, seed: u64) -> anyhow::Result<Vec<TsbsQueryResult>> {
+	anyhow::ensure!(reps > 0, "the TSBS query phase needs at least one rep");
+	let db = tsbs_timescale::TsbsTimescale::load(url, loaded).await?;
+	let out = time_tsbs_queries(&db, reference, queries, reps, seed).await;
+	drop(db);
+	out
+}
+
+/// The same TSBS query phase as [`run_tsbs_queries`], answered by `ClickHouse` at `server`.
+///
+/// The server is loaded in TSBS's layout and asked the SQL TSBS generates for it
+/// ([`tsbs_clickhouse`]), on the same seeded instances as [`run_tsbs_queries`], each with its
+/// window floored to the second as TSBS writes it for `ClickHouse`, and gated on that window.
+///
+/// # Errors
+///
+/// As [`run_tsbs_queries_timescale`].
+pub async fn run_tsbs_queries_clickhouse(server: clickhouse::Server, cpu: &tsbs::TsbsCpu, queries: &[tsbs::TsbsQuery], reps: usize, seed: u64) -> anyhow::Result<Vec<TsbsQueryResult>> {
+	run_tsbs_queries_clickhouse_against(server, cpu, cpu, queries, reps, seed).await
+}
+
+/// [`run_tsbs_queries_clickhouse`] with the server loaded from `loaded` and the answers gated
+/// against `reference`.
+async fn run_tsbs_queries_clickhouse_against(server: clickhouse::Server, loaded: &tsbs::TsbsCpu, reference: &tsbs::TsbsCpu, queries: &[tsbs::TsbsQuery], reps: usize, seed: u64) -> anyhow::Result<Vec<TsbsQueryResult>> {
+	anyhow::ensure!(reps > 0, "the TSBS query phase needs at least one rep");
+	let db = tsbs_clickhouse::TsbsClickHouse::load(server, loaded).await?;
+	let out = time_tsbs_queries(&db, reference, queries, reps, seed).await;
+	drop(db);
+	out
+}
+
+/// An engine answering TSBS's devops queries in the reference's shape, for the timed phase.
+pub trait TsbsArm: Sync {
+	/// The arm's name in the report.
+	fn arm(&self) -> &'static str;
+
+	/// The instance as this arm's TSBS generator writes it, which the reference answers too: the
+	/// instance itself unless the engine's literals are coarser (`ClickHouse`'s whole seconds).
+	fn asked(&self, instance: &tsbs::QueryInstance) -> tsbs::QueryInstance {
+		instance.clone()
+	}
+
+	/// Answer one instance of `query`.
+	fn answer(&self, query: tsbs::TsbsQuery, instance: &tsbs::QueryInstance) -> impl std::future::Future<Output = anyhow::Result<tsbs::TsbsAnswer>> + Send;
+}
+
+impl TsbsArm for weft::TsbsWeft {
+	fn arm(&self) -> &'static str {
+		"weftdb-store"
+	}
+
+	async fn answer(&self, query: tsbs::TsbsQuery, instance: &tsbs::QueryInstance) -> anyhow::Result<tsbs::TsbsAnswer> {
+		Self::answer(self, query, instance).await
+	}
+}
+
+/// Time `queries` against `store`, each over `reps` seeded instances after one untimed warm-up,
+/// and gate every answer against `reference` outside the timed span.
+async fn time_tsbs_queries(store: &impl TsbsArm, reference: &tsbs::TsbsCpu, queries: &[tsbs::TsbsQuery], reps: usize, seed: u64) -> anyhow::Result<Vec<TsbsQueryResult>> {
+	anyhow::ensure!(reps > 0, "the TSBS query phase needs at least one rep");
+	let cpu = reference;
 	let mut out = Vec::with_capacity(queries.len());
 	for (q, &query) in queries.iter().enumerate() {
 		// One stream per query type, so adding a type does not redraw another's instances.
-		let instances = cpu.instances(query, reps + 1, seed.wrapping_add(u64::try_from(q)?.wrapping_mul(0x9E37_79B9_7F4A_7C15)))?;
+		let drawn = cpu.instances(query, reps + 1, seed.wrapping_add(u64::try_from(q)?.wrapping_mul(0x9E37_79B9_7F4A_7C15)))?;
+		// As the arm's generator writes each instance; the reference answers that same question.
+		let instances: Vec<tsbs::QueryInstance> = drawn.iter().map(|i| store.asked(i)).collect();
 		let (warm, timed) = instances.split_first().ok_or_else(|| anyhow::anyhow!("no instance drawn for {}", query.name()))?;
 		store.answer(query, warm).await?;
 		let mut samples_ns = Vec::with_capacity(reps);
@@ -1103,9 +1189,8 @@ async fn run_tsbs_queries_against(loaded: &tsbs::TsbsCpu, reference: &tsbs::Tsbs
 			}
 		}
 		let (latency, latency_ci) = latency(&samples_ns, seed);
-		out.push(TsbsQueryResult { query: query.name(), arm: "weftdb-store".into(), hosts: cpu.hosts.len(), readings: cpu.len(), reps, latency, latency_ci, samples_ns, answer_rows, mismatches, passed: mismatches == 0 });
+		out.push(TsbsQueryResult { query: query.name(), arm: store.arm().into(), hosts: cpu.hosts.len(), readings: cpu.len(), reps, latency, latency_ci, samples_ns, answer_rows, mismatches, passed: mismatches == 0 });
 	}
-	drop(store);
 	Ok(out)
 }
 
@@ -1163,6 +1248,93 @@ mod tests {
 		assert!(report.all_correct());
 		report.tsbs_queries = results;
 		assert!(!report.all_correct(), "a failed TSBS query fails the run");
+	}
+
+	/// Every TSBS query answered by `TimescaleDB` with TSBS's own SQL, when `WEFT_XBENCH_TIMESCALE`
+	/// holds a connection string; without it this passes. The same data passes every instance, and
+	/// data one higher in the reference fails every instance.
+	#[tokio::test(flavor = "multi_thread")]
+	async fn timescale_answers_every_tsbs_query_as_the_reference_when_a_server_is_given() {
+		let Ok(url) = std::env::var("WEFT_XBENCH_TIMESCALE") else { return };
+		let cpu = tsbs_cpu(9);
+		let results = run_tsbs_queries_timescale(&url, &cpu, &tsbs::TsbsQuery::ALL, 3, 7).await.expect("runs");
+		assert_eq!(results.iter().map(|r| r.query.as_str()).collect::<Vec<_>>(), tsbs::TsbsQuery::ALL.map(tsbs::TsbsQuery::name));
+		for r in &results {
+			assert_eq!(r.arm, "timescaledb");
+			assert!(r.passed && r.mismatches == 0, "{}: {} mismatches", r.query, r.mismatches);
+			assert_eq!((r.reps, r.samples_ns.len(), r.hosts, r.readings), (3, 3, 9, 9 * 780), "{}", r.query);
+			assert!(r.answer_rows > 0, "{}: a real answer, not an empty one", r.query);
+		}
+		// The WeftDB arm answers the same instances with the same seed: the same row counts.
+		let weft = run_tsbs_queries(&cpu, &tsbs::TsbsQuery::ALL, 3, 7).await.expect("runs");
+		assert_eq!(results.iter().map(|r| r.answer_rows).collect::<Vec<_>>(), weft.iter().map(|r| r.answer_rows).collect::<Vec<_>>());
+		let mut reference = cpu.clone();
+		for readings in reference.hosts.values_mut() {
+			for r in readings {
+				r.values[0] += 1;
+			}
+		}
+		let queries = [tsbs::TsbsQuery::SingleGroupby { metrics: 1, hosts: 1, hours: 1 }, tsbs::TsbsQuery::CpuMaxAll { hosts: 1, hours: tsbs::MAX_ALL_HOURS }, tsbs::TsbsQuery::HighCpu { hosts: 1, hours: tsbs::HIGH_CPU_HOURS }, tsbs::TsbsQuery::GroupbyOrderbyLimit, tsbs::TsbsQuery::DoubleGroupby { metrics: 1, hours: tsbs::DOUBLE_GROUPBY_HOURS }, tsbs::TsbsQuery::Lastpoint];
+		let results = run_tsbs_queries_timescale_against(&url, &cpu, &reference, &queries, 2, 7).await.expect("runs");
+		for r in &results {
+			assert!(!r.passed && r.mismatches == 2, "{}: passed {} with {} mismatches", r.query, r.passed, r.mismatches);
+		}
+	}
+
+	/// Every TSBS query answered by `ClickHouse` with TSBS's own SQL, when `WEFT_XBENCH_CLICKHOUSE`
+	/// names a server; without it this passes. The readings are shifted half a minute off the minute
+	/// so that a window floored to the second can differ from the instance's own: the gate must
+	/// still pass, because the reference answers the floored window. Data one higher in the
+	/// reference fails every instance.
+	#[tokio::test(flavor = "multi_thread")]
+	async fn clickhouse_answers_every_tsbs_query_as_the_reference_when_a_server_is_given() {
+		let Ok(url) = std::env::var("WEFT_XBENCH_CLICKHOUSE") else { return };
+		let mut cpu = tsbs_cpu(9);
+		for readings in cpu.hosts.values_mut() {
+			for r in readings {
+				r.ts_ns += 30_000_000_000;
+			}
+		}
+		let results = run_tsbs_queries_clickhouse(clickhouse::Server::new(&url), &cpu, &tsbs::TsbsQuery::ALL, 3, 7).await.expect("runs");
+		assert_eq!(results.iter().map(|r| r.query.as_str()).collect::<Vec<_>>(), tsbs::TsbsQuery::ALL.map(tsbs::TsbsQuery::name));
+		for r in &results {
+			assert_eq!(r.arm, "clickhouse");
+			assert!(r.passed && r.mismatches == 0, "{}: {} mismatches", r.query, r.mismatches);
+			assert_eq!((r.reps, r.samples_ns.len(), r.hosts, r.readings), (3, 3, 9, 9 * 780), "{}", r.query);
+			assert!(r.answer_rows > 0, "{}: a real answer, not an empty one", r.query);
+		}
+		let mut reference = cpu.clone();
+		for readings in reference.hosts.values_mut() {
+			for r in readings {
+				r.values[0] += 1;
+			}
+		}
+		let queries = [tsbs::TsbsQuery::SingleGroupby { metrics: 1, hosts: 1, hours: 1 }, tsbs::TsbsQuery::CpuMaxAll { hosts: 1, hours: tsbs::MAX_ALL_HOURS }, tsbs::TsbsQuery::HighCpu { hosts: 1, hours: tsbs::HIGH_CPU_HOURS }, tsbs::TsbsQuery::GroupbyOrderbyLimit, tsbs::TsbsQuery::DoubleGroupby { metrics: 1, hours: tsbs::DOUBLE_GROUPBY_HOURS }, tsbs::TsbsQuery::Lastpoint];
+		let results = run_tsbs_queries_clickhouse_against(clickhouse::Server::new(&url), &cpu, &reference, &queries, 2, 7).await.expect("runs");
+		for r in &results {
+			assert!(!r.passed && r.mismatches == 2, "{}: passed {} with {} mismatches", r.query, r.passed, r.mismatches);
+		}
+		// Without the legacy setting, TSBS's `ANY INNER JOIN` keeps one row per host: wrong.
+		let db = tsbs_clickhouse::TsbsClickHouse::load(clickhouse::Server::new(&url), &cpu).await.expect("loads").with_default_any_join();
+		let query = tsbs::TsbsQuery::DoubleGroupby { metrics: 1, hours: tsbs::DOUBLE_GROUPBY_HOURS };
+		let instance = db.asked(&cpu.instances(query, 1, 7).expect("draws")[0]);
+		let (got, want) = (db.answer(query, &instance).await.expect("answers"), cpu.answer(query, &instance).expect("reference"));
+		assert_eq!(got.rows(), 9, "one row per host under the default ANY INNER JOIN");
+		assert!(want.rows() > 9 * 12, "the question has every hour of every host: {}", want.rows());
+		drop(db);
+		// A window starting half a second after a reading: `ClickHouse` is asked from that reading's
+		// whole second, so its answer includes the reading, as the floored window's reference does
+		// and the instance's own does not.
+		let db = tsbs_clickhouse::TsbsClickHouse::load(clickhouse::Server::new(&url), &cpu).await.expect("loads");
+		// The first `high-cpu` reading of host_0, so the edge decides whether it is in the answer.
+		let at = cpu.hosts["host_0"].iter().find(|r| r.values[0] > tsbs::HIGH_CPU_ABOVE).expect("a seeded reading above 90").ts_ns;
+		let raw = tsbs::QueryInstance { hosts: vec!["host_0".into()], start_ns: at + 500_000_000, end_ns: at + 3_600_000_000_000 };
+		let query = tsbs::TsbsQuery::HighCpu { hosts: 1, hours: tsbs::HIGH_CPU_HOURS };
+		let got = db.answer(query, &raw).await.expect("answers");
+		assert_eq!(got, cpu.answer(query, &db.asked(&raw)).expect("reference"));
+		let tsbs::TsbsAnswer::Readings(rows) = &got else { panic!("high-cpu answers readings") };
+		assert!(rows.iter().any(|(_, r)| r.ts_ns == at), "the reading at the floored start is answered");
+		assert_ne!(got, cpu.answer(query, &raw).expect("reference"), "the instance's own window excludes the reading");
 	}
 
 	#[tokio::test]

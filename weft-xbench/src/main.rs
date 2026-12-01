@@ -19,7 +19,11 @@
 //! `--tsbs-queries` (with `--tsbs`) also loads every host's ten `cpu` fields, over the whole file,
 //! into a tagged WeftDB store and times its answers to TSBS's `single-groupby`, `cpu-max-all`, `high-cpu`, `groupby-orderby-limit` and `lastpoint` queries, `--reps` seeded
 //! instances of each, every answer gated against an in-memory reference (TAG-12, #341); see
-//! [`weft_xbench::run_tsbs_queries`].
+//! [`weft_xbench::run_tsbs_queries`]. With `--timescale` as well, `TimescaleDB` answers the same
+//! seeded instances with the SQL TSBS generates for it, loaded in TSBS's own layout, gated the same
+//! way; see [`weft_xbench::run_tsbs_queries_timescale`]. With `--clickhouse`, `ClickHouse` does
+//! the same with TSBS's `ClickHouse` SQL, whose windows are whole seconds; see
+//! [`weft_xbench::run_tsbs_queries_clickhouse`].
 //!
 //! `--cold-hook CMD` adds OS-cold and post-restart reps (#146), `--cold-reps` of each (3 by
 //! default) per phase, beside the warm ones; see [`weft_xbench::Cold`] for what the hook is asked
@@ -178,6 +182,28 @@ fn render_command(args: &[String]) -> anyhow::Result<()> {
 	Ok(())
 }
 
+/// The `--tsbs-queries` phase: WeftDB's answers, then `TimescaleDB`'s with `--timescale` and
+/// `ClickHouse`'s with `--clickhouse`.
+async fn tsbs_queries(cli: &Cli, path: &std::path::Path) -> anyhow::Result<Vec<weft_xbench::TsbsQueryResult>> {
+	// The whole file, whatever `--scales` says: TSBS draws its windows over the generator's whole
+	// interval, and a 12-hour query has no window inside the tiny scale's hour.
+	let cpu = tsbs::load_cpu(path, i64::MAX)?;
+	eprintln!("weft-xbench: tsbs queries over {} hosts, {} readings from {}", cpu.hosts.len(), cpu.len(), path.display());
+	let (queries, skipped) = cpu.queries();
+	for (query, why) in &skipped {
+		eprintln!("weft-xbench: tsbs query {} not timed: {why}", query.name());
+	}
+	let mut results = weft_xbench::run_tsbs_queries(&cpu, &queries, cli.reps, cli.seed).await?;
+	// The same seed draws the same instances, so every arm answers the same questions.
+	if let Some(url) = &cli.timescale {
+		results.extend(weft_xbench::run_tsbs_queries_timescale(url, &cpu, &queries, cli.reps, cli.seed).await?);
+	}
+	if let Some(url) = &cli.clickhouse {
+		results.extend(weft_xbench::run_tsbs_queries_clickhouse(clickhouse::Server::new(url), &cpu, &queries, cli.reps, cli.seed).await?);
+	}
+	Ok(results)
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
 	let args: Vec<String> = std::env::args().skip(1).collect();
@@ -252,15 +278,7 @@ async fn main() -> anyhow::Result<()> {
 	report.containers = containers;
 	report.binary_sha256 = binary_sha256;
 	if let (true, Some(path)) = (cli.tsbs_queries, &cli.tsbs) {
-		// The whole file, whatever `--scales` says: TSBS draws its windows over the generator's whole
-		// interval, and a 12-hour query has no window inside the tiny scale's hour.
-		let cpu = tsbs::load_cpu(path, i64::MAX)?;
-		eprintln!("weft-xbench: tsbs queries over {} hosts, {} readings from {}", cpu.hosts.len(), cpu.len(), path.display());
-		let (queries, skipped) = cpu.queries();
-		for (query, why) in &skipped {
-			eprintln!("weft-xbench: tsbs query {} not timed: {why}", query.name());
-		}
-		report.tsbs_queries = weft_xbench::run_tsbs_queries(&cpu, &queries, cli.reps, cli.seed).await?;
+		report.tsbs_queries = tsbs_queries(&cli, path).await?;
 	}
 
 	std::fs::create_dir_all(&cli.out)?;

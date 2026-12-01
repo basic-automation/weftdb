@@ -111,18 +111,24 @@ impl Drop for Db {
 	/// `Drop` cannot await, so the cleanup runs on a thread of its own with its own connection, and
 	/// is waited for, so a run leaves no schema behind.
 	fn drop(&mut self) {
-		let (url, schema) = (self.url.clone(), self.schema.clone());
-		let _ = std::thread::spawn(move || {
-			let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
-			runtime.block_on(async {
-				if let Ok((client, connection)) = tokio_postgres::connect(&url, NoTls).await {
-					tokio::spawn(connection);
-					let _ = client.batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE")).await;
-				}
-			});
-		})
-		.join();
+		drop_schema(&self.url, &self.schema);
 	}
+}
+
+/// Drop `schema` on the server at `url` from a thread of its own with its own connection, and wait
+/// for it: `Drop` cannot await, and a run must leave no schema behind.
+pub(crate) fn drop_schema(url: &str, schema: &str) {
+	let (url, schema) = (url.to_string(), schema.to_string());
+	let _ = std::thread::spawn(move || {
+		let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+		runtime.block_on(async {
+			if let Ok((client, connection)) = tokio_postgres::connect(&url, NoTls).await {
+				tokio::spawn(connection);
+				let _ = client.batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE")).await;
+			}
+		});
+	})
+	.join();
 }
 
 /// `TimescaleDB` with the knots stored as [`TsValue`].
@@ -140,7 +146,7 @@ impl std::fmt::Debug for Timescale {
 }
 
 /// A connection to `url`, its driver task spawned on the current runtime.
-async fn connect(url: &str) -> anyhow::Result<Client> {
+pub(crate) async fn connect(url: &str) -> anyhow::Result<Client> {
 	let (client, connection) = tokio_postgres::connect(url, NoTls).await?;
 	tokio::spawn(connection);
 	Ok(client)
