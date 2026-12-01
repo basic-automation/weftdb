@@ -2349,26 +2349,27 @@ mod tests {
 		assert_eq!(dt.day(), 1);
 	}
 
-	/// Regression test for #967: per-chunk DatasetId identity prevents legacy-seal
+	/// Regression test for #967: per-chunk `DatasetId` identity prevents legacy-seal
 	/// idempotency ledger from absorbing byte-identical chunks.
 	///
 	/// The seal-backed path derives an idempotency key from `(dataset_id, rows)`.
-	/// With per-chunk identity each import_chunks call gets a fresh DatasetId,_so
+	/// With per-chunk identity each `import_chunks` call gets a fresh `DatasetId`,_so
 	/// two byte-identical chunks are not treated as replays.  This test verifies
-	/// directly at the batch_capture_measurements level:
-	/// 1. Same DatasetId + same rows → same TxIds (replay — CORRECT behaviour)
-	/// 2. Different DatasetId + same rows → different TxIds (new ingest — THE FIX)
-	/// 3. End-to-end: import_chunks with two distinct-timestamp chunks increases count,
+	/// directly at the `batch_capture_measurements` level:
+	/// 1. Same `DatasetId` + same rows → same `TxId`s (replay — CORRECT behaviour)
+	/// 2. Different `DatasetId` + same rows → different `TxId`s (new ingest — THE FIX)
+	/// 3. End-to-end: `import_chunks` with two distinct-timestamp chunks increases count,
 	///    proving each chunk's call identity is honoured.
 	#[tokio::test]
 	async fn test_aba_import_chunks_identity_per_chunk() -> Result<()> {
+		use std::str::FromStr;
+
 		use bigdecimal::BigDecimal;
 		use chrono::{Duration, TimeZone, Utc};
-		use std::str::FromStr;
 		use weftdb::{database::traits::DatabaseStructure, InputMeasurement};
 
 		let scratch_dir = scratch_dir("aba-import-id");
-		let db_name = format!("aba_test_db");
+		let db_name = "aba_test_db".to_string();
 		std::env::set_var("WEFT_DATA_DIR", scratch_dir.to_str().unwrap());
 
 		// Create db + subject + aspect (seal-backed by default)
@@ -2380,7 +2381,7 @@ mod tests {
 		drop(subject);
 
 		let base = Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
-		let rows: Vec<InputMeasurement> = (0..5).map(|i| InputMeasurement::new(base + Duration::seconds(i64::try_from(i).unwrap()), BigDecimal::from_str("1.5").unwrap())).collect();
+		let rows: Vec<InputMeasurement> = (0..5).map(|i| InputMeasurement::new(base + Duration::seconds(i64::from(i)), BigDecimal::from_str("1.5").unwrap())).collect();
 
 		// 1. Same DatasetId + same rows → identical TxIds (replay, not a second ingest).
 		let ds_same = DatasetId::new();
@@ -2396,8 +2397,8 @@ mod tests {
 		// 3. import_chunks end-to-end: two distinct-timestamp chunks both survive.
 		let tx = test_tx();
 		let cancel = Arc::new(AtomicBool::new(false));
-		let rows_a: Vec<InputMeasurement> = (0..5).map(|i| InputMeasurement::new(base + Duration::seconds(100 + i64::try_from(i).unwrap()), BigDecimal::from_str("3.0").unwrap())).collect();
-		let rows_b: Vec<InputMeasurement> = (0..5).map(|i| InputMeasurement::new(base + Duration::seconds(200 + i64::try_from(i).unwrap()), BigDecimal::from_str("3.0").unwrap())).collect();
+		let rows_a: Vec<InputMeasurement> = (0..5).map(|i| InputMeasurement::new(base + Duration::seconds(100 + i64::from(i)), BigDecimal::from_str("3.0").unwrap())).collect();
+		let rows_b: Vec<InputMeasurement> = (0..5).map(|i| InputMeasurement::new(base + Duration::seconds(200 + i64::from(i)), BigDecimal::from_str("3.0").unwrap())).collect();
 
 		let count_before = db.get_measurements_count(&aspect_id).await?;
 		import_chunks(&db, aspect_id, &rows_a, 5, &tx, &cancel).await?;
@@ -2421,10 +2422,7 @@ mod tests {
 
 	/// Create a scratch directory under the system temp dir and return its path.
 	fn scratch_dir(tag: &str) -> std::path::PathBuf {
-		let nanos = std::time::SystemTime::now()
-			.duration_since(std::time::UNIX_EPOCH)
-			.expect("system clock before unix epoch")
-			.as_nanos();
+		let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("system clock before unix epoch").as_nanos();
 		let dir = std::env::temp_dir().join(format!("weft-tui-{tag}-{}-{nanos}", std::process::id()));
 		std::fs::create_dir_all(&dir).expect("create scratch dir");
 		dir
