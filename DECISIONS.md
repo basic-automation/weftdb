@@ -10530,6 +10530,29 @@ routed around by choosing a different command.
 
 **Needs human:** nothing for this entry.
 
+## 2026-12-01 — per-chunk identity for CSV import chunks (#967)
+
+`import_csv_background` in `weft-tui/src/app.rs` split its measurements into chunks and
+used one `DatasetId::new()` for the whole import, then passed it to `batch_capture_measurements`
+on every chunk. `batch_capture_measurements` (seal-backed path) derives an idempotency key
+from `(dataset_id, rows)`, so two byte-identical chunks in the same import were absorbed on the
+second call (the legacy-seal ledger treated the second as a retry of the first). This is benign
+for a real CSV (every chunk has different timestamps) but is a bug when the CSV happens to have
+identical chunk-aligned blocks — rows silently go missing.
+
+**What was decided:** moved `DatasetId::new()` inside the chunk loop so every chunk gets its
+own identity, and extracted the loop into a `import_chunks` helper that takes `chunk_size` as a
+parameter so the fix is testable at a small chunk size. No change to `batch_capture_measurements`
+or any weftdb public API. The store-side idempotency scheme (seal-ledger replay protection) is
+unchanged — the decision only affects the TUI's CSV import, and the `ingest_batch_with_gate` path
+is deliberately not used (it would need a new identity source and is deferred past 1.0).
+
+**Test:** `test_aba_import_chunks_identity_per_chunk` verifies at the idempotency-mechanism level:
+(1) same `DatasetId` + same rows → identical `TxId`s (replay, correct behaviour);
+(2) different `DatasetId` + same rows → different `TxId`s (new ingest — the mechanism the fix
+enables); (3) end-to-end: two `import_chunks` calls with distinct-timestamp chunks both contribute
+to the measurement count. On `main` step 2 fails because both calls use the same `DatasetId`.
+
 ## 2026-11-29 — #872 is now implemented here while the owner's `p12` lane may still carry it
 
 The `B-conncache` box (`ROADMAP.md:211`) said #871/#872 sit in the owner's

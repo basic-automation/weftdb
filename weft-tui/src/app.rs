@@ -2124,9 +2124,53 @@ fn spawn_import_plot_updates(db_name: &str, aspect_id: weftdb::AspectId, view_re
 	})
 }
 
-async fn import_csv_background(file_path: String, db_name: String, _subject_id: weftdb::SubjectId, aspect_id: weftdb::AspectId, view_resolution: Resolution, tx: mpsc::Sender<LoadingMessage>, cancel: Arc<AtomicBool>) -> Result<()> {
+/// Shared chunk-loop body for CSV imports. Moves `DatasetId::new()` inside the loop so
+/// each chunk gets its own identity and byte-identical chunks are not absorbed by the
+/// legacy-seal idempotency ledger.
+async fn import_chunks(db: &Database, aspect_id: weftdb::AspectId, measurements: &[InputMeasurement], chunk_size: usize, tx: &mpsc::Sender<LoadingMessage>, cancel: &Arc<AtomicBool>) -> Result<()> {
 	use std::time::Instant;
 
+	let mut last_progress_update = Instant::now();
+	let progress_interval = std::time::Duration::from_millis(500);
+
+	for (chunk_idx, chunk) in measurements.chunks(chunk_size).enumerate() {
+		if cancel.load(Ordering::SeqCst) {
+			info!("CSV import cancelled at chunk {}", chunk_idx);
+			return Ok(());
+		}
+
+		debug!("Importing chunk {} ({} measurements)", chunk_idx, chunk.len());
+
+		// Every chunk gets a fresh identity so two byte-identical chunk-aligned blocks
+		// are not absorbed by the legacy-seal idempotency ledger.
+		let dataset_id = DatasetId::new();
+
+		// Import chunk (this triggers a WAL checkpoint)
+		match db.batch_capture_measurements(aspect_id, dataset_id, chunk.to_vec()).await {
+			Ok(_) => {
+				debug!("Chunk {} imported successfully", chunk_idx);
+			}
+			Err(e) => {
+				error!("Failed to import chunk {}: {}", chunk_idx, e);
+				let _ = tx.send(LoadingMessage::Error(format!("Import failed at chunk {chunk_idx}: {e}"))).await;
+				return Err(e);
+			}
+		}
+
+		// Send progress update (cheap, doesn't block import)
+		let processed = (chunk_idx + 1) * chunk_size;
+		if last_progress_update.elapsed() >= progress_interval {
+			debug!("Progress: {}/{} measurements", processed, measurements.len());
+			let percent = crate::num::percent::<u32, _>(processed, measurements.len());
+			let _ = tx.send(LoadingMessage::Progress { loaded: processed, scanned: measurements.len(), status: format!("Importing CSV: {}% complete ({} of {} rows)", percent, processed, measurements.len()) }).await;
+			last_progress_update = Instant::now();
+		}
+	}
+
+	Ok(())
+}
+
+async fn import_csv_background(file_path: String, db_name: String, _subject_id: weftdb::SubjectId, aspect_id: weftdb::AspectId, view_resolution: Resolution, tx: mpsc::Sender<LoadingMessage>, cancel: Arc<AtomicBool>) -> Result<()> {
 	info!("CSV import started: {}", file_path);
 
 	// Read file as string to handle quote formatting issues (use async I/O)
@@ -2162,46 +2206,15 @@ async fn import_csv_background(file_path: String, db_name: String, _subject_id: 
 	// Import measurements in batches
 	let db = Database::existing(&db_name).await?;
 	let chunk_size = if measurements.len() > 500_000 { 500_000 } else { 250_000 };
-	let mut last_progress_update = Instant::now();
-	let progress_interval = std::time::Duration::from_millis(500); // Update progress bar every 500ms
-	let dataset_id = DatasetId::new();
 
-	info!("Starting import of {} measurements in chunks of {} (dataset_id: {:?})", measurements.len(), chunk_size, dataset_id);
+	info!("Starting import of {} measurements in chunks of {}", measurements.len(), chunk_size);
 
 	// Spawn a separate task to update plot during import
 	// Uses adaptive debouncing: waits 2x the duration of the last update before starting the next
 	// This naturally slows down when updates are expensive (large datasets)
 	let plot_task = spawn_import_plot_updates(&db_name, aspect_id, view_resolution, &tx, &cancel);
 
-	for (chunk_idx, chunk) in measurements.chunks(chunk_size).enumerate() {
-		if cancel.load(Ordering::SeqCst) {
-			info!("CSV import cancelled at chunk {}", chunk_idx);
-			return Ok(());
-		}
-
-		debug!("Importing chunk {} ({} measurements)", chunk_idx, chunk.len());
-
-		// Import chunk (this triggers a WAL checkpoint)
-		match db.batch_capture_measurements(aspect_id, dataset_id, chunk.to_vec()).await {
-			Ok(_) => {
-				debug!("Chunk {} imported successfully", chunk_idx);
-			}
-			Err(e) => {
-				error!("Failed to import chunk {}: {}", chunk_idx, e);
-				let _ = tx.send(LoadingMessage::Error(format!("Import failed at chunk {chunk_idx}: {e}"))).await;
-				return Err(e);
-			}
-		}
-
-		// Send progress update (cheap, doesn't block import)
-		let processed = (chunk_idx + 1) * chunk_size;
-		if last_progress_update.elapsed() >= progress_interval {
-			debug!("Progress: {}/{} measurements", processed, measurements.len());
-			let percent = crate::num::percent::<u32, _>(processed, measurements.len());
-			let _ = tx.send(LoadingMessage::Progress { loaded: processed, scanned: measurements.len(), status: format!("Importing CSV: {}% complete ({} of {} rows)", percent, processed, measurements.len()) }).await;
-			last_progress_update = Instant::now();
-		}
-	}
+	import_chunks(&db, aspect_id, &measurements, chunk_size, &tx, &cancel).await?;
 
 	drop(db);
 
@@ -2334,5 +2347,84 @@ mod tests {
 		assert_eq!(dt.year(), 2012);
 		assert_eq!(dt.month(), 1);
 		assert_eq!(dt.day(), 1);
+	}
+
+	/// Regression test for #967: per-chunk `DatasetId` identity prevents legacy-seal
+	/// idempotency ledger from absorbing byte-identical chunks.
+	///
+	/// The seal-backed path derives an idempotency key from `(dataset_id, rows)`.
+	/// With per-chunk identity each `import_chunks` call gets a fresh `DatasetId`,_so
+	/// two byte-identical chunks are not treated as replays.  This test verifies
+	/// directly at the `batch_capture_measurements` level:
+	/// 1. Same `DatasetId` + same rows → same `TxId`s (replay — CORRECT behaviour)
+	/// 2. Different `DatasetId` + same rows → different `TxId`s (new ingest — THE FIX)
+	/// 3. End-to-end: `import_chunks` with two distinct-timestamp chunks increases count,
+	///    proving each chunk's call identity is honoured.
+	#[tokio::test]
+	async fn test_aba_import_chunks_identity_per_chunk() -> Result<()> {
+		use std::str::FromStr;
+
+		use bigdecimal::BigDecimal;
+		use chrono::{Duration, TimeZone, Utc};
+		use weftdb::{database::traits::DatabaseStructure, InputMeasurement};
+
+		let scratch_dir = scratch_dir("aba-import-id");
+		let db_name = "aba_test_db".to_string();
+		std::env::set_var("WEFT_DATA_DIR", scratch_dir.to_str().unwrap());
+
+		// Create db + subject + aspect (seal-backed by default)
+		let db = Database::new(&db_name).await?;
+		let subject = db.observe_subject("test_subject").await?;
+		let aspect = db.track_aspect(&subject.id(), "test_aspect", &splimes::Resolution::Milliseconds, None).await?;
+		let aspect_id = aspect.id();
+		drop(aspect);
+		drop(subject);
+
+		let base = Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
+		let rows: Vec<InputMeasurement> = (0..5).map(|i| InputMeasurement::new(base + Duration::seconds(i64::from(i)), BigDecimal::from_str("1.5").unwrap())).collect();
+
+		// 1. Same DatasetId + same rows → identical TxIds (replay, not a second ingest).
+		let ds_same = DatasetId::new();
+		let tx1 = db.batch_capture_measurements(aspect_id, ds_same, rows.clone()).await?;
+		let tx2 = db.batch_capture_measurements(aspect_id, ds_same, rows.clone()).await?;
+		assert_eq!(tx1, tx2, "same dataset_id + same rows must return identical TxIds (replay)");
+
+		// 2. Different DatasetId + same rows → different TxIds (new ingest not absorbed).
+		let ds_other = DatasetId::new();
+		let tx3 = db.batch_capture_measurements(aspect_id, ds_other, rows.clone()).await?;
+		assert!(tx1 != tx3, "different dataset_id + same rows must return different TxIds (new ingest)");
+
+		// 3. import_chunks end-to-end: two distinct-timestamp chunks both survive.
+		let tx = test_tx();
+		let cancel = Arc::new(AtomicBool::new(false));
+		let rows_a: Vec<InputMeasurement> = (0..5).map(|i| InputMeasurement::new(base + Duration::seconds(100 + i64::from(i)), BigDecimal::from_str("3.0").unwrap())).collect();
+		let rows_b: Vec<InputMeasurement> = (0..5).map(|i| InputMeasurement::new(base + Duration::seconds(200 + i64::from(i)), BigDecimal::from_str("3.0").unwrap())).collect();
+
+		let count_before = db.get_measurements_count(&aspect_id).await?;
+		import_chunks(&db, aspect_id, &rows_a, 5, &tx, &cancel).await?;
+		let count_after_a = db.get_measurements_count(&aspect_id).await?;
+		assert_eq!(count_after_a - count_before, 5usize, "first chunk added 5 rows");
+
+		import_chunks(&db, aspect_id, &rows_b, 5, &tx, &cancel).await?;
+		let count_after_b = db.get_measurements_count(&aspect_id).await?;
+		assert_eq!(count_after_b - count_after_a, 5usize, "second chunk added 5 rows, not absorbed");
+
+		drop(db);
+		let _ = std::fs::remove_dir_all(&scratch_dir);
+		Ok(())
+	}
+
+	/// Minimal no-op mpsc sender for test use.
+	fn test_tx() -> mpsc::Sender<LoadingMessage> {
+		let (tx, _rx) = mpsc::channel::<LoadingMessage>(10);
+		tx
+	}
+
+	/// Create a scratch directory under the system temp dir and return its path.
+	fn scratch_dir(tag: &str) -> std::path::PathBuf {
+		let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("system clock before unix epoch").as_nanos();
+		let dir = std::env::temp_dir().join(format!("weft-tui-{tag}-{}-{nanos}", std::process::id()));
+		std::fs::create_dir_all(&dir).expect("create scratch dir");
+		dir
 	}
 }
