@@ -444,6 +444,8 @@ pub mod types;
 #[cfg(test)]
 mod debug_batch_test;
 #[cfg(test)]
+mod legacy_caller_identity_test;
+#[cfg(test)]
 mod memory_test;
 #[cfg(test)]
 mod pattern_fix_test;
