@@ -8,6 +8,18 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **`weft-xbench --tsbs-queries --timescale URL` asks TimescaleDB TSBS's own queries (TAG-12,
+  #341).** The TSBS file is loaded into the server in TSBS's loader layout (a `tags` table and a
+  `cpu` hypertable of `double precision` fields with 12-hour chunks and TSBS's default indexes),
+  and each of the fifteen query types is answered with the SQL TSBS's TimescaleDB generator
+  writes, on the same seeded instances WeftDB answers, gated against the same in-memory
+  reference and reported as the `timescaledb` arm of `tsbs_queries`. `double-groupby` also asks
+  `sum` and `count(*)` beside TSBS's `avg` and is gated on them; a sum that is not an exact
+  integer, or an `avg` that is not `sum / count`, fails the run. The report's TSBS section says
+  which arms ran. No timing from this is published.
+
 ## [0.4.1] - 2026-11-30
 
 weftdb only; the other crates are unchanged.

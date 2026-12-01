@@ -10539,3 +10539,15 @@ squash-merged as `1cff406`), so the lane is no longer wholly the owner's, and #8
 `perf/872-idle-sweep-tick`. Both the owner's lane and this branch exist, neither is merged, and there is no
 conflict yet, so nothing was rebased around or dropped. **Needs human:** if `p12/fanctl-correlation-growth`
 still carries its own #872 wiring, choose which of the two lands; this loop will not touch that branch.
+
+## 2026-12-01 — How `weft-xbench` asks TimescaleDB TSBS's queries (TAG-12, #341)
+
+**Ambiguous.** "The other engines' TSBS SQL" did not say which of TSBS's TimescaleDB layouts to load, whether TSBS's SQL may be changed to gate it, or where the answer's row order comes from.
+
+**Chosen.**
+- **TSBS's defaults, not the xbench interpolation arm's layout.** The query generator defaults to `--timescale-use-tags` and `--timescale-use-time-bucket` (`pkg/query/config/config.go`), and the loader to a `tags` table plus a `cpu` hypertable with `tags_id`, 12-hour chunks, a `(tags_id, time DESC)` and a `(time DESC)` index and no field index (`pkg/targets/timescaledb/implemented_target.go`, `creator.go`). `weft_xbench::tsbs_timescale` builds exactly that, except that `tags` holds only `hostname`: the reference keeps no other tag, and no query filters or groups on one.
+- **One change to TSBS's SQL: `sum` and `count(*)` beside `double-groupby`'s `avg`.** This is the 2026-11-27 entry's consequence for other engines. The decoder also checks TSBS's own `avg` column: it must equal `sum / count` as one `f64` division, bit for bit, which is what PostgreSQL 17's `float8_avg` returns from its running sum (`src/backend/utils/adt/float.c`). The sums must be whole numbers below 2^53. Either failure stops the run rather than counting as a mismatch, because it means an assumption the gate rests on is false.
+- **Row order is imposed in the client for `high-cpu-*`, `lastpoint` and `double-groupby`.** TSBS's `high-cpu` has no `ORDER BY`, and the other two order by `hostname`, which follows the database's collation (`en_US.utf8` in the official image), not the reference's byte order. The bucketed queries keep the server's order.
+- **`ANALYZE` after the load.** TSBS's loader does not run it. The queries here start seconds after the load, before autovacuum would, and an empty-statistics plan is not the engine a TSBS user would be measuring.
+
+**Rejected.** Gating `avg` against the reference's rational with a tolerance (the 2026-11-27 entry rejects any tolerance), and loading into the interpolation arms' `knots` table, which is not what TSBS's generated SQL queries.
