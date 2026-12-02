@@ -112,7 +112,11 @@ async fn ingest_with_retry(router: &Router, uri: &str, body: &serde_json::Value)
 async fn concurrent_ingest_and_catalog_updates_under_mvcc() {
 	let dir = tempfile::TempDir::new().expect("tempdir");
 	let store = Arc::new(SegmentStore::open(dir.path()).await.expect("opens the store"));
-	drop(dir);
+	// `dir` must stay alive for the whole test: dropping it deletes the store
+	// root, and the first seal then fails creating its frame file under the
+	// deleted `segments/` directory (the control-plane databases stay usable
+	// through their open handles, so `declare` below would still succeed and
+	// only the seal fails, with a bare 500).
 	store.declare("price", &schema()).await.expect("declares the price aspect");
 	let router = app_with_state(AppState::new().with_store(Arc::clone(&store)));
 	// `store` is deliberately kept alive for the whole test: the router holds its own
