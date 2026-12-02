@@ -150,7 +150,7 @@ The phase also cleared the remaining loose ends. The stale README status was fix
 
 The changes up to this point ship first as **v0.4.0** (breaking weftdb API change in #897); the beta tag comes after it.
 
-- [ ] Approve and push the **v1.0.0-beta.1** tag on FRE-9b's merge *(owner)*
+- [x] Approve and push the **v1.0.0-beta.1** tag on FRE-9b's merge *(owner)* (2026-12-01: tag pushed on `210e9869`, release published)
 - [x] **FRE-16** CI compatibility gates: OpenAPI breaking-change check, fixture guard, golden coverage
 - [x] **7.6 Quotas/limits** (ROB-14 + ROB-24 evidence; ROB-14 closed in cut 4 (#827), evidence doc updated in #930)
 - [x] **Panic audit on server paths** (ROB-2/3/4 + ROB-24)
