@@ -11071,3 +11071,69 @@ from `git show origin/main:<path>` (or the branch's committed blob) at the time 
 from memory and never from the vendored `patches/**` tree, and a citation names the enclosing
 signature as well as the number.
 
+
+## 2026-12-02 — #978: the baseline gate accepts classifier-verified non-breaking moves (option a)
+
+**Context.** Issue #978: the two claims-registry gates contradict each other
+on any route addition. `test_check_openapi_breaking.py:114`
+(`SmokeTest.test_committed_is_identical_to_baseline`) requires the baseline
+to be byte-identical to the committed spec, so a route-addition PR must copy
+the spec onto the baseline; `check-baseline-control.py` exited 1 whenever
+the baseline differed from the base ref's digest, with no override. PR #975
+(`POST /api/v1/storage/{aspect}/expire`, additive, classifier exit 0) was
+held on it. The #983 coordinator record (same file, 2026-12-02) filed the
+contradiction as #978 and parked #975 until resolved.
+
+**Chosen: option (a).** `check-baseline-control.py` now verifies a moved
+baseline instead of rejecting it outright, with two checks: (1) faithful
+copy — the local baseline must be byte-identical to the committed spec
+`compat/openapi/weftdb.json` (a silent edit or a stale copy still exits 1);
+(2) classifier-clean — `check-openapi-breaking.py` run with
+baseline=<base branch's baseline> and current=<local baseline> must exit 0
+(a breaking move still exits 1). Both checks must hold; either failing
+exits 1. The no-change path (exit 0) and the missing-file/API-failure path
+(exit 2) are unchanged. The base baseline is fetched with the same `gh api`
+pattern `_fetch_base_digest` already uses (content API, base64-decode, now
+factored as `_fetch_base_content`), and `--base-baseline` pairs with
+`--base-digest` for local probing. New `--current` (default
+`compat/openapi/weftdb.json`) and `--classifier` (default
+`scripts/ci/check-openapi-breaking.py`) flags exist for tests; the CI
+invocation (`.github/workflows/ci.yml:208`, `--digest-file` only) works
+unchanged under the defaults.
+
+**Rejected: option (b)** — keeping the gate absolute and making the
+baseline PR an owner-only release step. It would have blocked every endpoint
+addition behind a human release act and required the roadmap's B-rest items
+and the 1.0 surface-freeze plan (#238) to say so. The classifier already
+exists to draw exactly this line, and it already runs in the same job;
+option (a) uses it instead of duplicating its judgement in a human step.
+
+**Canary preserved.** The control still exits 1 on a baseline that moves
+without a matching spec copy, on a stale copy (baseline older than the
+committed spec), and on any breaking diff — the three cases the gate exists
+to catch. An unmoved baseline with a newer committed spec (a PR that
+regenerates the spec but forgets the copy) is still caught by the smoke
+test's byte-equality assertion (`test_check_openapi_breaking.py:114`),
+which remains true on every valid tree because the baseline is always a
+faithful copy of the committed spec. The smoke test's premise needed no
+rewording: the files never legitimately diverge on a committed tree under
+this design.
+
+**Also corrected.** The old docstring's exit-0 line ("bump with human review
+documented in the PR body") was aspirational and wrong: the script reads no
+PR body. The docstring and `compat/openapi/baseline/README.md` now describe
+the actual mechanism (two checks; breaking moves still need the
+version-bump path). `test_check_baseline_control.py` is already run in CI
+(claims job) — it was not a gap, so no workflow change was needed.
+
+**Verification.** `python3 -m unittest discover -s scripts/ci -p
+'test_check_baseline_control.py' -v` — 14 tests pass, including the five
+new move cases (non-breaking -> 0, breaking -> 1, silently edited -> 1,
+no change -> 0, stale copy -> 1). Simulated the real #975 case against its
+branch files (`loop/brest1-expire`, base digest
+`a5022e61...`): additive move exits 0 ("classifier-verified non-breaking
+baseline advance"), a breaking variant (one route removed) exits 1 with the
+finding relayed. Pre-existing note, not this slice:
+`test_check_openapi_breaking.py::test_unreadable_baseline_exits_2` fails
+when run as root (chmod 000 does not block root reads); it fails
+identically on pristine origin/main files and is untouched by this change.
