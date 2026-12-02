@@ -61,6 +61,49 @@ async fn get_json(router: &Router, uri: &str) -> (StatusCode, serde_json::Value)
 	(status, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null))
 }
 
+/// How many times one ingest POST is retried when admission control refuses it.
+///
+/// The server's write gate answers a refused request `503 overloaded` with
+/// `Retry-After` (`weft-server/src/admission.rs:18`, `weft-server/src/error.rs:159`,
+/// `:250`): it does not queue. A caller that wants every row sealed must retry, which is
+/// the documented client contract (`clients/python/weftdb/client.py:153-154` — "Writes are
+/// never retried by the client: send them with an `idempotency_key` and retry yourself if
+/// you need to"). This test runs eight concurrent writers, so refusal is expected, and the
+/// retry loop is what makes "every client acknowledged every row" a real assertion rather
+/// than a race against the gate.
+const INGEST_ATTEMPTS: usize = 12;
+
+/// POST one ingest batch, retrying a refusal (`503`, or `409 busy` from the same gate)
+/// for as long as the server's `Retry-After` asks, up to `INGEST_ATTEMPTS` tries. Returns
+/// `(acked, status, body)`: `acked` is true for a fresh seal (`201`) or an idempotent
+/// replay (`200` with `replayed`); otherwise the last status and body are returned for the
+/// caller to name in its failure message.
+async fn ingest_with_retry(router: &Router, uri: &str, body: &serde_json::Value) -> (bool, StatusCode, serde_json::Value) {
+	let mut status = StatusCode::INTERNAL_SERVER_ERROR;
+	let mut response_body = serde_json::Value::Null;
+	for attempt in 0..INGEST_ATTEMPTS {
+		let response = router.clone().oneshot(Request::builder().method("POST").uri(uri).header("content-type", "application/json").body(Body::from(serde_json::to_vec(body).expect("serialises the body"))).expect("builds the request")).await.expect("the router answers");
+		status = response.status();
+		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("reads the body");
+		response_body = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+		if status == StatusCode::CREATED || (status == StatusCode::OK && response_body["replayed"] == serde_json::Value::Bool(true)) {
+			return (true, status, response_body);
+		}
+		if status != StatusCode::SERVICE_UNAVAILABLE && status != StatusCode::CONFLICT {
+			return (false, status, response_body);
+		}
+		// Keep the headers: `into_body()` above consumes the response body but the
+		// status line and headers of the original response are still reachable here.
+		let headers = response.headers().clone();
+		if attempt + 1 == INGEST_ATTEMPTS {
+			break;
+		}
+		let wait_ms = headers.get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok()).map_or(50, |secs| secs.saturating_mul(1000).max(10));
+		tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
+	}
+	(false, status, response_body)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_ingest_and_catalog_updates_under_mvcc() {
 	let dir = tempfile::TempDir::new().expect("tempdir");
@@ -68,7 +111,9 @@ async fn concurrent_ingest_and_catalog_updates_under_mvcc() {
 	drop(dir);
 	store.declare("price", &schema()).await.expect("declares the price aspect");
 	let router = app_with_state(AppState::new().with_store(Arc::clone(&store)));
-	drop(store);
+	// `store` is deliberately kept alive for the whole test: the router holds its own
+	// clone, but dropping this handle early would make the test depend on that detail.
+	assert!(Arc::strong_count(&store) >= 2, "the router holds a store handle");
 
 	// Shared timestamp counter so every row gets a unique, monotonic timestamp.
 	let ts_counter = Arc::new(AtomicU64::new(1));
@@ -94,12 +139,10 @@ async fn concurrent_ingest_and_catalog_updates_under_mvcc() {
 				// because the serde_json::json! macro needs compile-time literals.
 				let body_text = format!("{{\"points\":[{{\"timestamp\":{ts},\"value\":\"{ts}.5\"}}],\"batch_id\":\"{batch_id}\"}}");
 				let body_val = serde_json::from_str(&body_text).expect("builds the ingest body");
-				let (status, response_body) = post_json(&r, "/api/v1/storage/price/points", &body_val).await;
-				// Accept both a fresh seal (201) and an idempotent replay (200, replayed=true).
-				if status == StatusCode::CREATED || (status == StatusCode::OK && response_body["replayed"] == true) {
-					acked += 1;
-					acked_ts.push(ts);
-				}
+				let (acked_row, status, response_body) = ingest_with_retry(&r, "/api/v1/storage/price/points", &body_val).await;
+				assert!(acked_row, "client-{client_id} row-{row} at ts={ts} was never sealed after {INGEST_ATTEMPTS} attempts: {status} {response_body}");
+				acked += 1;
+				acked_ts.push(ts);
 			}
 			ledger.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((format!("client-{client_id}"), acked, acked_ts));
 		}));
