@@ -2124,9 +2124,9 @@ fn spawn_import_plot_updates(db_name: &str, aspect_id: weftdb::AspectId, view_re
 	})
 }
 
-/// Shared chunk-loop body for CSV imports. Moves `DatasetId::new()` inside the loop so
-/// each chunk gets its own identity and byte-identical chunks are not absorbed by the
-/// legacy-seal idempotency ledger.
+/// Shared chunk-loop body for CSV imports. Each chunk write carries its own dataset id
+/// (per #803/#967 caller-identity principle) so byte-identical chunks are not absorbed by
+/// the legacy-seal idempotency ledger.
 async fn import_chunks(db: &Database, aspect_id: weftdb::AspectId, measurements: &[InputMeasurement], chunk_size: usize, tx: &mpsc::Sender<LoadingMessage>, cancel: &Arc<AtomicBool>) -> Result<()> {
 	use std::time::Instant;
 
@@ -2141,8 +2141,8 @@ async fn import_chunks(db: &Database, aspect_id: weftdb::AspectId, measurements:
 
 		debug!("Importing chunk {} ({} measurements)", chunk_idx, chunk.len());
 
-		// Every chunk gets a fresh identity so two byte-identical chunk-aligned blocks
-		// are not absorbed by the legacy-seal idempotency ledger.
+		// Caller-identity principle (#803/#967): every chunk write carries its own dataset id,
+		// so two byte-identical chunk-aligned blocks are not absorbed by the legacy-seal ledger.
 		let dataset_id = DatasetId::new();
 
 		// Import chunk (this triggers a WAL checkpoint)
@@ -2353,9 +2353,10 @@ mod tests {
 	/// idempotency ledger from absorbing byte-identical chunks.
 	///
 	/// The seal-backed path derives an idempotency key from `(dataset_id, rows)`.
-	/// With per-chunk identity each `import_chunks` call gets a fresh `DatasetId`,_so
-	/// two byte-identical chunks are not treated as replays.  This test verifies
-	/// directly at the `batch_capture_measurements` level:
+	/// With per-chunk identity each `import_chunks` call gets a fresh `DatasetId`,
+	/// so two byte-identical chunks are not treated as replays (caller-identity
+	/// principle of #803/#967).  This test verifies directly at the
+	/// `batch_capture_measurements` level:
 	/// 1. Same `DatasetId` + same rows → same `TxId`s (replay — CORRECT behaviour)
 	/// 2. Different `DatasetId` + same rows → different `TxId`s (new ingest — THE FIX)
 	/// 3. End-to-end: `import_chunks` with two distinct-timestamp chunks increases count,
@@ -2410,7 +2411,92 @@ mod tests {
 		assert_eq!(count_after_b - count_after_a, 5usize, "second chunk added 5 rows, not absorbed");
 
 		drop(db);
-		let _ = std::fs::remove_dir_all(&scratch_dir);
+		// The scratch dir is NOT removed: the segment store's background fsync thread may be
+		// active after Database::drop, and deleting it write-poisons the store process-wide.
+		Ok(())
+	}
+
+	/// A-B-A re-import regression (#970 follow-up): one `import_chunks` call with three
+	/// overlapping chunks — A (timestamps 0-4, value 1.5), then B (same timestamps,
+	/// value 3.0), then A again (byte-identical to the first chunk), `chunk_size=5`.
+	///
+	/// The old shared-DatasetId code used one id for the whole call, so chunks 0 and 2
+	/// shared the same idempotency key and chunk 2 was absorbed by the legacy-seal ledger.
+	/// With per-chunk `DatasetId` identity (#803/#967) chunk 2 gets a fresh dataset id and
+	/// lands, overwriting B's values back to 1.5.
+	///
+	/// The assertion: reading back the persisted values shows A's 1.5 rather than B's 3.0,
+	/// proving chunk 2 was written and won the newer-wins overwrite.
+	#[tokio::test]
+	async fn aba_reimport_lands_the_identical_third_chunk() -> Result<()> {
+		use std::str::FromStr;
+
+		use bigdecimal::BigDecimal;
+		use chrono::{Duration, TimeZone, Utc};
+		use weftdb::{database::traits::DatabaseStructure, InputMeasurement};
+
+		let scratch_dir = scratch_dir("aba-reimport");
+		let db_name = "aba_reimport_test_db".to_string();
+		std::env::set_var("WEFT_DATA_DIR", scratch_dir.to_str().unwrap());
+
+		// Note: scratch_dir's WEFT_DATA_DIR is deliberately NOT cleaned up at the end.
+		// The segment store's background fsync thread may still use the directory after
+		// Database::drop, and deleting it write-poisons the store for sibling tests.
+		// See weftdb/tests/ for the canonical OnceLock pattern; weft-tui's test binary
+		// cannot call weftdb's #[cfg(test)] helpers and must instantiate its own dir.
+
+		// Create db + subject + aspect (seal-backed by default)
+		let db = Database::new(&db_name).await?;
+		let subject = db.observe_subject("test_subject").await?;
+		let aspect = db.track_aspect(&subject.id(), "test_aspect", &splimes::Resolution::Milliseconds, None).await?;
+		let aspect_id = aspect.id();
+		drop(aspect);
+		drop(subject);
+
+		let tx = test_tx();
+		let cancel = Arc::new(AtomicBool::new(false));
+		let base = Utc.with_ymd_and_hms(2024, 6, 15, 0, 0, 0).unwrap();
+
+		// A = 5 rows at timestamps 0-4, value 1.5
+		let rows_a: Vec<InputMeasurement> = (0..5).map(|i| InputMeasurement::new(base + Duration::seconds(i64::from(i)), BigDecimal::from_str("1.5").unwrap())).collect();
+
+		// B = same 5 timestamps with value 3.0 ("overwrites A's timestamps")
+		let rows_b: Vec<InputMeasurement> = (0..5).map(|i| InputMeasurement::new(base + Duration::seconds(i64::from(i)), BigDecimal::from_str("3.0").unwrap())).collect();
+
+		// Concatenate A + B + A = 15 rows, chunk_size=5 → 3 chunks.
+		// Chunks 0 and 2 are byte-identical: with per-chunk DatasetId both land;
+		// with the old shared id chunk 2 is absorbed.
+		let mut all_rows = Vec::with_capacity(15);
+		for row in &rows_a {
+			all_rows.push(row.clone());
+		}
+		for row in &rows_b {
+			all_rows.push(row.clone());
+		}
+		for row in &rows_a {
+			all_rows.push(row.clone());
+		}
+
+		// Single import_chunks call — all 3 chunks processed with chunk_size=5.
+		import_chunks(&db, aspect_id, &all_rows, 5, &tx, &cancel).await?;
+
+		// Read the stored values back
+		let store = db.seal_store().await?;
+		let end_ts = base + Duration::seconds(4);
+		let stored = weftdb::legacy_seal::read_rows(&store, &aspect_id, Some(base.timestamp_millis()), Some(end_ts.timestamp_millis())).await?;
+		drop(store);
+
+		// 5 unique timestamps after newer-wins reconciliation.
+		assert_eq!(stored.len(), 5usize, "5 unique timestamps after A-B-A");
+
+		// With per-chunk DatasetId chunk 2 lands and overwrites B; with the old
+		// shared-id chunk 2 was absorbed and values stay at 3.0 (B).
+		let expected = BigDecimal::from_str("1.5").unwrap();
+		for (_, val) in &stored {
+			assert!(val == &expected, "byte-identical chunk A did not overwrite B's values; got {val}");
+		}
+
+		drop(db);
 		Ok(())
 	}
 
