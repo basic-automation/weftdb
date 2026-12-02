@@ -2467,9 +2467,15 @@ mod tests {
 		// Chunks 0 and 2 are byte-identical: with per-chunk DatasetId both land;
 		// with the old shared id chunk 2 is absorbed.
 		let mut all_rows = Vec::with_capacity(15);
-		for row in &rows_a { all_rows.push(row.clone()); }
-		for row in &rows_b { all_rows.push(row.clone()); }
-		for row in &rows_a { all_rows.push(row.clone()); }
+		for row in &rows_a {
+			all_rows.push(row.clone());
+		}
+		for row in &rows_b {
+			all_rows.push(row.clone());
+		}
+		for row in &rows_a {
+			all_rows.push(row.clone());
+		}
 
 		// Single import_chunks call — all 3 chunks processed with chunk_size=5.
 		import_chunks(&db, aspect_id, &all_rows, 5, &tx, &cancel).await?;
