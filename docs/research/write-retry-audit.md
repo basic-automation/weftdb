@@ -12,7 +12,7 @@
 ```
 $ git -C /mnt/deepmem/wt/bresaudit grep -n -i "backoff\|retry\|attempts\|retriable\|MAX_RETRIES\|max_attempts" origin/main -- 'weftdb/src'
 ```
-48 hits across `weftdb/src/types/` — see the site table below.
+279 matching lines across 26 files under `weftdb/src` — see the site table below. The match count is a grep-line count, not a site count: most matches are the word `retry` inside the same few retry loops and their log messages, so the table lists the distinct sites rather than every match.
 
 ```
 $ git -C /mnt/deepmem/wt/bresaudit grep -n -i "backoff\|retry\|attempts\|retriable\|MAX_RETRIES\|max_attempts" origin/main -- 'weft-orchestration/src'
@@ -38,17 +38,20 @@ $ git -C /mnt/deepmem/wt/bresaudit grep -n -i "backoff\|retry\|attempts" origin/
 | 1 | `weftdb/src/types/database/connection.rs` | 70-89 | `begin_concurrent` | Turso transient error on `BEGIN CONCURRENT` | 100 | Exponential (10ms × 2^attempt, capped at 500ms) | Yes, `0..base/2` | ~30 seconds (comment) | Yes | Non-transient Turso errors |
 | 2 | `weftdb/src/types/database/connection.rs` | 151-166 | `begin_immediate` | Turso transient error on `BEGIN IMMEDIATE` | 100 | Exponential (10ms × 2^attempt, capped at 500ms) | Yes, `0..base/2` | ~30 seconds | Yes | Non-transient Turso errors |
 | 3 | `weftdb/src/types/database/inputs.rs` | 127-143 | `retry_queue_write` | MVCC write-write conflict, `BusySnapshot`, stale snapshot (transient MVCC error) | 10 (`QUEUE_WRITE_ATTEMPTS`) | Doubling 20ms → 500ms (`queue_write_backoff`) | Yes, `0..=base/2` | ~3 seconds (comment at `:17`) | Yes | Non-transient errors, persistent schema errors |
-| 4 | `weftdb/src/types/database/inputs.rs` | 144-150 | `retry_once_if_transient` | Transient MVCC error (write-write conflict or stale snapshot) | 2 (once + retry) | Fixed random delay 10–50ms | Yes, random within range | 10–50ms | Yes | Non-transient errors |
+| 4 | `weftdb/src/types/database/inputs.rs` | 3144-3158 | `retry_once_if_transient` | Transient MVCC error (write-write conflict or stale snapshot) on dictionary registration | 2 (once + one retry) | Single fixed random delay, `fastrand::u64(RETRY_DELAY_MS)` | Yes, random within the range | 10–50ms | Yes | Non-transient errors |
 | 5 | `weftdb/src/types/database/outputs.rs` | 18, 579-601, 604-630 | constants + `fetch_measurements_for_range`, `fetch_measurements_for_chunk` | MVCC errors during concurrent compression | 3 (`MAX_MVCC_RETRIES`) | Exponential, base 50ms (`MVCC_RETRY_BASE_DELAY_MS`) | Not explicit | ~350ms (1 + 2 + 4 × 50ms) | Yes | Non-transient errors |
-| 6 | `weftdb/src/types/index_txn.rs` | 18-20 | Module doc | MVCC conflict (`Busy`, `BusySnapshot`, write-write conflict) before COMMIT | Up to `MAX_RETRIES` (constant, with backoff per caller) | Backoff (exact shape depends on caller) | — | Caller-dependent | Yes | `Conflict` (precondition failed), `Definite`, `Ambiguous` (COMMIT error) |
+| 6 | `weftdb/src/types/index_txn.rs` | 479-498 (`run_while` retry loop), 799-802 (`backoff`), 81 (`MAX_RETRIES`), 18-20 (module doc) | `run_while`, `backoff` | MVCC conflict (`Busy`, `BusySnapshot`, write-write conflict) before COMMIT, only while `may_retry()` holds | 5 (`MAX_RETRIES`, `:81`) | Doubling 20ms → 320ms (`10_u64 << retry.min(5)`) | Yes, `0..=base/2` | sub-second | Yes | `Conflict` (precondition failed), `Definite`, `Ambiguous` (COMMIT error) |
 | 7 | `weftdb/src/types/error.rs` | 49 | `Error::TransientMvccError` variant | Marker variant tagged by the retry loop; errors without this tag never retry | — | — | — | — | — | All non-`TransientMvccError` variants |
 | 8 | `weftdb/src/types/aspect.rs` | 451 | `get_subject_name` | Read-only query — simple retry/backoff (no explicit transaction) | 1 (fall-through only) | None (no explicit retry loop visible; the comment describes a retry pattern on the query response) | — | — | N/A | Any error that the query returns permanently |
 | 9 | `weftdb/src/types/database/inputs.rs` | 2829-2844 | `enqueue_retrying` | MVCC write-write conflict with another write to the same queue entries | 10 (`QUEUE_WRITE_ATTEMPTS` via `retry_queue_write`) | Doubling 20ms → 500ms | Yes | ~3 seconds | Yes | Non-transient |
 | 10 | `weftdb/src/types/database/inputs.rs` | 3481–3510 | `delete_all_queue_entries` | MVCC write-write conflict during queue pruning | 10 (`QUEUE_WRITE_ATTEMPTS`) | Doubling 20ms → 500ms (`queue_write_backoff`) | Yes, random within range | ~3 seconds per chunk | Yes | Non-transient errors |
 | 11 | `weftdb/src/types/backup.rs` | 849 (doc comment only) | `restore` | Doc comment: `clear the root before retrying` after a partial restore | — | — | — | — | — | — |
 | 12 | `weft-server/src` (various) | — | HTTP handlers | `503 overloaded`, `409 busy`, decode breaker, admission control | 1 (returns error to client) | None (client receives `Retry-After` header) | — | Per `Retry-After` value (operator-set or computed) | Yes | Semantic errors (not overload/busy) |
+| 13 | `weftdb/src/types/database/mod.rs` | 906-935 (`wait_for_database_release`; `MAX_ATTEMPTS` at `:907`, `DELAY_MS` at `:908`, loop at `:913`) | `wait_for_database_release` | `metadata.db` still held by another process after close | 50 (`MAX_ATTEMPTS`, comment: "5 seconds total") | Fixed 100ms (`DELAY_MS`) | No | ~5 seconds, then a `warn!` and the close proceeds | Yes | Errors that are not "still held" |
+| 14 | `weftdb/src/types/database/mod.rs` | 938-960 | `connect_with_retry` | `turso_db.connect()` fails with an I/O error / "unexpected end of file" (file locked by another application) or any other connect error | Caller-supplied (`attempts`/`max_attempts` parameters) | Fixed: 2s for the lock-shaped errors, 200ms otherwise | No | Caller's attempt count × the fixed delay | Yes | Permanent connect failure after `max_attempts` → `Error::DatabaseError` |
+| 15 | `weftdb/src/types/reaper.rs` | 398-401 (`sweep_frames` deferral arm), 444-446 (`retry_later`) | `sweep_frames` / `retry_later` | Frame unlink hits a busy file or a Windows sharing/lock violation | Unbounded — the frame is pushed to `swept.deferred` and reaped on the next sweep pass | None (next sweep tick) | No | Unbounded across passes; the journal row keeps it re-discoverable | Yes (bounded per pass) | Errors outside `retry_later`'s busy/lock rules → `swept.failed`, journal row stays |
 
-### Sites 1–8 in detail
+### Sites in detail
 
 **Site 1** (`begin_concurrent`, `connection.rs:70-89`): The pager transaction retry loop. Transient errors on `BEGIN CONCURRENT` retry up to 100 times with exponential backoff (10ms × 2^attempt capped at 500ms) plus jitter (`fastrand::u64(0..base/2)`). Comment states "~30 seconds total with backoff". Every 10th attempt is logged at debug level; final failure is an `error!` log and `anyhow` error.
 
@@ -56,7 +59,13 @@ $ git -C /mnt/deepmem/wt/bresaudit grep -n -i "backoff\|retry\|attempts" origin/
 
 **Site 3** (`retry_queue_write`, `inputs.rs:127-143`): The queue-write transaction retry loop. Retries on transient MVCC errors only (`is_transient_mvcc_error`). `QUEUE_WRITE_ATTEMPTS=10`. Backoff per `queue_write_backoff(attempt)` which doubles from 20ms to 500ms with jitter. Total ~3 seconds per the module-level comment at `:17`.
 
-**Site 4** (`retry_once_if_transient`, `inputs.rs:144-150`): Used for dictionary registration — retries exactly once after a random 10–50ms delay on transient MVCC error.
+**Site 4** (`retry_once_if_transient`, `inputs.rs:3144-3158`): Used for dictionary registration — retries exactly once after a random 10–50ms delay (`fastrand::u64(RETRY_DELAY_MS)`) on a transient MVCC error. The call sites are the dictionary-registration paths (`:3203`, `:3219`, `:3229`; a further call site at `:1579`). The earlier draft cited `inputs.rs:144-150`, which is `batch_bounds` — that citation was wrong and is corrected here.
+
+**Site 6** (`index_txn.rs:479-498` + `:799-802`): `run_while` is the retry loop — it counts attempts, retries only when `error.kind == TxnErrorKind::Retryable` **and** the caller's `may_retry()` still holds, and gives up past `MAX_RETRIES` (5, `:81`). The backoff shape is a single hardcoded function, not caller-dependent: `backoff(retry)` at `:799-801` sleeps `10_u64 << retry.min(5)` plus `fastrand::u64(0..=base / 2)` — doubling from 20ms to at most 320ms with up to half again of jitter. The module doc (`:18-20`) classifies `Busy`, `BusySnapshot`, and write-write conflicts as retryable (nothing written). `Conflict` (precondition failed) is not retried — another writer got there first. `Ambiguous` (COMMIT error) means the transaction may be durable; the store write-poisons itself.
+
+**Sites 13–14** (`mod.rs:906-935`, `mod.rs:938-960`): connection-lifecycle retries, declared on the `DatabaseStructure` trait (`weftdb/src/types/database/traits/database_structure.rs:76`, `:79`). `wait_for_database_release` waits up to 50 × 100ms for `metadata.db` to become deletable after a close, then warns and proceeds; `connect_with_retry` re-opens a connection on an I/O or truncated-file error (2s apart — the "locked by another application (like DB Browser)" case) or 200ms apart for other connect errors, with the attempt ceiling supplied by the caller. These are not write-path retries; they are listed because the audit's Method grep reaches them and the table should not silently omit them.
+
+**Site 15** (`reaper.rs:398-401`, `:444-446`): deferred retry, not a retry loop. A frame whose unlink fails with a busy-file or Windows sharing-violation error is pushed to `swept.deferred` and reaped on a later sweep pass — the D-S8 amendment in the release plan says such a frame is not an error. Because it re-discovers the frame from the journal row, the retry is unbounded across passes but bounded within one pass; everything else goes to `swept.failed` with the journal row left in place.
 
 **Site 5** (`outputs.rs:20`): Compression-time MVCC retries — `MAX_MVCC_RETRIES=3`, `MVCC_RETRY_BASE_DELAY_MS=50` for exponential backoff during concurrent compression.
 
@@ -90,8 +99,10 @@ Write retry exists at every layer of the write path inside `weftdb`:
 |-------|---------------|-------|---------|
 | Pager transaction (`BEGIN CONCURRENT`, `BEGIN IMMEDIATE`) | Yes | `connection.rs:70-89`, `:151-166` | 100 attempts, exponential backoff with jitter, ~30s budget |
 | Queue write transaction | Yes | `inputs.rs:127-143` | `retry_queue_write` — 10 attempts, MVCC-conflict-only, ~3s budget |
-| Dictionary registration | Yes | `inputs.rs:144-150` | `retry_once_if_transient` — 1 retry, 10–50ms random delay |
-| Index transaction (segment index) | Yes | `index_txn.rs:18-20` | Per-caller `MAX_RETRIES` with backoff |
+| Dictionary registration | Yes | `inputs.rs:3144-3158` | `retry_once_if_transient` — 1 retry, 10–50ms random delay |
+| Index transaction (segment index) | Yes | `index_txn.rs:479-498`, `:799-802` | `run_while` + `backoff` — up to `MAX_RETRIES` = 5, doubling 20ms → 320ms with jitter |
+| Close: file release / connect | Yes | `mod.rs:906-935`, `mod.rs:938-960` | 50 × 100ms wait for `metadata.db`; caller-capped connect retries at 2s / 200ms |
+| Frame reaping | Yes (deferred) | `reaper.rs:398-401` | Busy/locked frames are deferred to the next sweep pass rather than failed |
 | HTTP ingest (client-side retry) | **No** | `weft-server/src/ingest.rs` | Server returns `Retry-After`; client is expected to replay with idempotency key |
 | Orchestration task retry | **No** | `weft-orchestration/src` | Zero retry/backoff sites |
 
