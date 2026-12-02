@@ -10697,6 +10697,32 @@ still carries its own #872 wiring, choose which of the two lands; this loop will
 
 **Rejected.** Gating `avg` against the reference's rational with a tolerance (the 2026-11-27 entry rejects any tolerance), and loading into the interpolation arms' `knots` table, which is not what TSBS's generated SQL queries.
 
+## 2026-12-01 — Row-TTL expiry HTTP endpoint (B-REST-1, #878)
+
+**Requested.** `POST /api/v1/storage/{aspect}/expire` that runs the store-wide
+expired-row purge and reports what was dropped, mirroring the daemon's own
+`reconcile_tick_idle_sweep` / `reconcile_tick_purge_expired` tick.
+
+**Ambiguous.** The brief asked for an endpoint scoped to `{aspect}` while the
+library's `purge_expired` is always store-wide (it visits every declared
+aspect). The handler accepts the aspect for schema validation — returning
+`404` for an undeclared aspect — but then runs the full sweep and reports
+the results for every aspect. This matches the pattern of the store-wide
+`reconcile` endpoint.
+
+**Chosen.** One route in the `Maintain` scope (`POST
+/api/v1/storage/{aspect}/expire`, operation id `storage_expire_aspect`).
+Registered with `Audit::AttemptOutcome`, `AdmissionClass::Maintenance` and the
+`maintain` scope at `weft-server/src/routes.rs:969`. The handler calls
+`SegmentStore::purge_expired(now_ns)` (`weftdb/src/types/segment_store/
+maint.rs:82`, which is `pub`) and maps the returned `ExpirySweep` to
+`ExpireResponse`. The `weftdb` public surface is unchanged (issue #238).
+
+**Not covered.** No per-aspect expiry: the library only offers a store-wide
+purge, so the `{aspect}` in the path is only for schema-validation (404 for
+undeclared aspects). No asynchronous/polling pattern — the endpoint blocks
+until the sweep finishes, matching the other maintenance endpoints.
+
 ## 2026-12-01 — How `weft-xbench` asks ClickHouse TSBS's queries (TAG-12, #341)
 
 **Ambiguous.** TSBS's ClickHouse SQL does not mean on a current server what it meant when it was written, and it writes instants more coarsely than the drawn instances. Both had to be settled before its answers could be gated.

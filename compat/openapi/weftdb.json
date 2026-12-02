@@ -789,6 +789,58 @@
         ],
         "type": "object"
       },
+      "ExpireResponse": {
+        "description": "Response body for `POST /api/v1/storage/{aspect}/expire`.",
+        "properties": {
+          "aspects_cleaned": {
+            "description": "Aspects whose expired rows were counted and their wholly-expired segments dropped.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "busy": {
+            "description": "Aspects that were busy (another maintenance operation held the lock).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "failed": {
+            "description": "Aspects whose sweep produced an error, each `{aspect, error}`.",
+            "items": {
+              "$ref": "#/components/schemas/SweepFailure"
+            },
+            "type": "array"
+          },
+          "partial_segments": {
+            "description": "Total segments holding both expired and live rows across all aspects.",
+            "type": "integer"
+          },
+          "rows_expired": {
+            "description": "Total rows counted as expired across all aspects.",
+            "type": "integer"
+          },
+          "segments_dropped": {
+            "description": "Total segments removed across all aspects.",
+            "type": "integer"
+          },
+          "shadowed_and_kept": {
+            "description": "Segments wholly expired but kept on disk because they overlapped a surviving segment of the same series.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "aspects_cleaned",
+          "busy",
+          "failed",
+          "rows_expired",
+          "segments_dropped",
+          "partial_segments",
+          "shadowed_and_kept"
+        ],
+        "type": "object"
+      },
       "GrafanaFind": {
         "description": "Request body for `POST /api/v1/grafana/metrics`: the picker's typed prefix, if it sent one.",
         "properties": {
@@ -2683,7 +2735,7 @@
   "info": {
     "description": "The weft-server HTTP API, generated from the route registry. This is the contract candidate for the 1.0 beta (FRE-9b): every operation documents its parameters, request body and success response. With authentication on (`WEFT_AUTH=keys`), every route except the probes requires `Authorization: Bearer <key>`; the probes answer anonymously. With authentication off, every route answers anonymously.",
     "title": "weft-server",
-    "version": "0.3.4"
+    "version": "1.0.0-beta.1"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -9052,6 +9104,199 @@
         "x-weft-tier": "stable"
       }
     },
+    "/api/v1/storage/restore/drill": {
+      "post": {
+        "description": "Rehearse restoring a backup into a throwaway directory, verify every restored database at its destination, and report what came back. The live store is never touched and nothing is overwritten.",
+        "operationId": "storage_restore_drill",
+        "parameters": [
+          {
+            "description": "The backup subdirectory to rehearse restoring, under the backup root, in the label grammar (`[A-Za-z0-9][A-Za-z0-9._-]{0,99}`, not ending with `.`).",
+            "in": "query",
+            "name": "label",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreDrillResponse"
+                }
+              }
+            },
+            "description": "The backup rehearsed, the per-database verification of each restored file, the total rows and bytes, how long the rehearsal took, and whether the copy could be removed afterwards."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Request — the request body or query is malformed"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthenticated — the request carries no `Authorization` header, or the token is invalid"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden — the caller's key does not hold the scope this route requires"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found — no route matches the path, or the named resource does not exist"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Method Not Allowed — the path exists but not under this HTTP method"
+          },
+          "408": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request Timeout — the client did not send the body within the server's configured deadline"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict — the request would create a duplicate, a schema mismatch, or the resource is busy"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gone — the cursor the request refers to is stale and cannot be advanced"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Payload Too Large — the request body exceeds the server's configured limit"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unsupported Media Type — the `Content-Type` is not one the route accepts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity — the result exceeds the server's configured output limit"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error — the server could not complete the request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable — a subsystem is not configured, not ready, overloaded, or poisoned"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gateway Timeout — the operation did not finish within its configured deadline"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Insufficient Storage — the filesystem cannot safely accept the write"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Storage restore drill",
+        "tags": [
+          "Backup"
+        ],
+        "x-weft-admission-class": "maintenance",
+        "x-weft-audit": "attempt_outcome",
+        "x-weft-operator-detail": true,
+        "x-weft-scope": "backup",
+        "x-weft-tier": "stable"
+      }
+    },
     "/api/v1/storage/restore/into": {
       "post": {
         "description": "Restore a backup into a caller-chosen new root under the restore base directory, verify every restored database at its destination, and report what came back. The live store is never touched. Adoption is deferred to the restored root's first server open, or the offline CLI's `--adopt`.",
@@ -9244,199 +9489,6 @@
           }
         ],
         "summary": "Storage restore into",
-        "tags": [
-          "Backup"
-        ],
-        "x-weft-admission-class": "maintenance",
-        "x-weft-audit": "attempt_outcome",
-        "x-weft-operator-detail": true,
-        "x-weft-scope": "backup",
-        "x-weft-tier": "stable"
-      }
-    },
-    "/api/v1/storage/restore/drill": {
-      "post": {
-        "description": "Rehearse restoring a backup into a throwaway directory, verify every restored database at its destination, and report what came back. The live store is never touched and nothing is overwritten.",
-        "operationId": "storage_restore_drill",
-        "parameters": [
-          {
-            "description": "The backup subdirectory to rehearse restoring, under the backup root, in the label grammar (`[A-Za-z0-9][A-Za-z0-9._-]{0,99}`, not ending with `.`).",
-            "in": "query",
-            "name": "label",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RestoreDrillResponse"
-                }
-              }
-            },
-            "description": "The backup rehearsed, the per-database verification of each restored file, the total rows and bytes, how long the rehearsal took, and whether the copy could be removed afterwards."
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Bad Request — the request body or query is malformed"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Unauthenticated — the request carries no `Authorization` header, or the token is invalid"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Forbidden — the caller's key does not hold the scope this route requires"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Not Found — no route matches the path, or the named resource does not exist"
-          },
-          "405": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Method Not Allowed — the path exists but not under this HTTP method"
-          },
-          "408": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Request Timeout — the client did not send the body within the server's configured deadline"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Conflict — the request would create a duplicate, a schema mismatch, or the resource is busy"
-          },
-          "410": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Gone — the cursor the request refers to is stale and cannot be advanced"
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Payload Too Large — the request body exceeds the server's configured limit"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Unsupported Media Type — the `Content-Type` is not one the route accepts"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Unprocessable Entity — the result exceeds the server's configured output limit"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Internal Server Error — the server could not complete the request"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Service Unavailable — a subsystem is not configured, not ready, overloaded, or poisoned"
-          },
-          "504": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Gateway Timeout — the operation did not finish within its configured deadline"
-          },
-          "507": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            },
-            "description": "Insufficient Storage — the filesystem cannot safely accept the write"
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ],
-        "summary": "Storage restore drill",
         "tags": [
           "Backup"
         ],
@@ -12534,6 +12586,198 @@
         "x-weft-audit": "none",
         "x-weft-operator-detail": false,
         "x-weft-scope": "read",
+        "x-weft-tier": "stable"
+      }
+    },
+    "/api/v1/storage/{aspect}/expire": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "aspect",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "description": "Run the store-wide expiry sweep and purge, removing wholly-expired segments and counting what remains. The named aspect is validated to exist and the sweep runs on every declared aspect; the response reports the outcome for all.",
+        "operationId": "storage_expire_aspect",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExpireResponse"
+                }
+              }
+            },
+            "description": "The outcome for every aspect: which were cleaned, which were busy or failed, and the aggregate counts of expired rows, dropped segments, partial segments, and shadowed-but-kept segments."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Request — the request body or query is malformed"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthenticated — the request carries no `Authorization` header, or the token is invalid"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden — the caller's key does not hold the scope this route requires"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found — no route matches the path, or the named resource does not exist"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Method Not Allowed — the path exists but not under this HTTP method"
+          },
+          "408": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request Timeout — the client did not send the body within the server's configured deadline"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict — the request would create a duplicate, a schema mismatch, or the resource is busy"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gone — the cursor the request refers to is stale and cannot be advanced"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Payload Too Large — the request body exceeds the server's configured limit"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unsupported Media Type — the `Content-Type` is not one the route accepts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity — the result exceeds the server's configured output limit"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error — the server could not complete the request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable — a subsystem is not configured, not ready, overloaded, or poisoned"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gateway Timeout — the operation did not finish within its configured deadline"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Insufficient Storage — the filesystem cannot safely accept the write"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Storage expire aspect",
+        "tags": [
+          "Storage Reads"
+        ],
+        "x-weft-admission-class": "maintenance",
+        "x-weft-audit": "attempt_outcome",
+        "x-weft-operator-detail": true,
+        "x-weft-scope": "maintain",
         "x-weft-tier": "stable"
       }
     },

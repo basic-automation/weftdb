@@ -4,7 +4,7 @@
 //! FRE-10a: contract tests for the first half of the FRE-10 surface — the
 //! probe endpoints, the stateless compute endpoints (interpolate, downsample),
 //! the metrics and profile endpoints, plus the role matrix on every route in
-//! the three families and the coverage cross-check that partitions the 74-route
+//! the three families and the coverage cross-check that partitions the 75-route
 //! registry between the two FRE-10 files.
 //!
 //! The per-family suites pin each handler's response shape and media type.
@@ -14,7 +14,7 @@
 //! probes pass at anonymous, compute passes at reader, metrics passes at
 //! maintainer — and a key that is refused the scope is never allowed to reach
 //! the handler. The coverage test pins the partition: 26 routes in FRE-10a
-//! (4+5+17), 48 in FRE-10b, 74 total.
+//! (4+5+17), 49 in FRE-10b, 75 total.
 
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -182,14 +182,14 @@ fn the_contract_coverage_spans_the_whole_registry() {
 	// surface. A route added anywhere moves one of these counts, and the
 	// file that owns its scope is where its contract gets pinned.
 	let table = build_registry().table();
-	assert_eq!(table.entries().len(), 74, "the registry's whole surface — was 73 before storage_restore_into (#739)");
+	assert_eq!(table.entries().len(), 75, "the registry's whole surface — was 74 before storage_expire_aspect (#878)");
 	let halves: [(Scope, &str); 8] = [(Scope::Probe, "fre10a"), (Scope::Metrics, "fre10a"), (Scope::Compute, "fre10a"), (Scope::Read, "fre10b"), (Scope::Ingest, "fre10b"), (Scope::Declare, "fre10b"), (Scope::Maintain, "fre10b"), (Scope::Backup, "fre10b")];
 	let mut seen = BTreeSet::new();
 	for (scope, _) in &halves {
 		assert!(seen.insert(scope), "each scope is claimed by exactly one half");
 	}
 	assert_eq!(seen.len(), Scope::ALL.len(), "every scope in the frozen table is claimed");
-	let sizes: [(Scope, usize); 8] = [(Scope::Probe, 4), (Scope::Metrics, 5), (Scope::Compute, 17), (Scope::Read, 31), (Scope::Ingest, 4), (Scope::Declare, 1), (Scope::Maintain, 9), (Scope::Backup, 3)]; // storage_restore_into (#739) joins Backup, was 2
+	let sizes: [(Scope, usize); 8] = [(Scope::Probe, 4), (Scope::Metrics, 5), (Scope::Compute, 17), (Scope::Read, 31), (Scope::Ingest, 4), (Scope::Declare, 1), (Scope::Maintain, 10), (Scope::Backup, 3)]; // storage_expire_aspect (#878) joins Maintain, was 9
 	let mut total = 0;
 	for (scope, size) in sizes {
 		assert_eq!(family(scope).len(), size, "scope {} holds {size} routes", scope.as_str());
@@ -198,7 +198,7 @@ fn the_contract_coverage_spans_the_whole_registry() {
 	assert_eq!(total, table.entries().len(), "the halves sum to the registry");
 	let first_half: usize = halves.iter().filter(|(_, half)| *half == "fre10a").map(|(scope, _)| family(*scope).len()).sum();
 	let second_half: usize = halves.iter().filter(|(_, half)| *half == "fre10b").map(|(scope, _)| family(*scope).len()).sum();
-	assert_eq!((first_half, second_half), (26, 48), "fre10a 4+5+17, fre10b 31+4+1+9+3");
+	assert_eq!((first_half, second_half), (26, 49), "fre10a 4+5+17, fre10b 31+4+1+10+3");
 }
 
 // --- Gate: every route in the families ----------------------------------------

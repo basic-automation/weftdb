@@ -10,7 +10,7 @@ use axum::{
 	extract::{Path, State}, http::StatusCode, response::{IntoResponse, Response}, Json
 };
 use serde::{Deserialize, Serialize};
-use weftdb::{MaintenanceBusy, MaintenanceWait};
+use weftdb::{ExpirySweep, MaintenanceBusy, MaintenanceWait};
 
 use crate::{
 	error::{self, ApiError, StrictQuery}, memory_budget::{MemoryBudget, ReserveError}, state::AppState
@@ -607,6 +607,74 @@ pub async fn purge_expired_quarantine(State(state): State<AppState>) -> Result<J
 	let purged = store.purge_expired_quarantine().await.map_err(|err| maintenance_error(&err))?;
 	drop(store);
 	Ok(Json(PurgeExpiredResponse { purged }))
+}
+
+/// Response body for `POST /api/v1/storage/{aspect}/expire` — the outcome of an
+/// expiry sweep and purge on the store.
+///
+/// The endpoint validates the aspect but runs the store-wide purge, so the
+/// response carries the full [`ExpirySweep`] for every aspect touched. Fields
+/// map directly to [`weftdb::ExpirySweep`] fields.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct ExpireResponse {
+	/// Aspects whose expired rows were counted and their wholly-expired segments
+	/// dropped.
+	pub aspects_cleaned: Vec<String>,
+	/// Aspects that were busy (another maintenance operation held the lock).
+	pub busy: Vec<String>,
+	/// Aspects whose sweep produced an error, each `{aspect, error}`.
+	pub failed: Vec<SweepFailure>,
+	/// Total rows counted as expired across all aspects.
+	pub rows_expired: u64,
+	/// Total segments removed across all aspects.
+	pub segments_dropped: u64,
+	/// Total segments holding both expired and live rows across all aspects.
+	pub partial_segments: u64,
+	/// Segments wholly expired but kept on disk because they overlapped a
+	/// surviving segment of the same series.
+	pub shadowed_and_kept: u64,
+}
+
+impl From<ExpirySweep> for ExpireResponse {
+	fn from(sweep: ExpirySweep) -> Self {
+		Self { aspects_cleaned: sweep.aspects_cleaned, busy: sweep.busy, failed: SweepFailure::list(&sweep.failed), rows_expired: sweep.rows_expired, segments_dropped: sweep.segments_dropped, partial_segments: sweep.partial_segments, shadowed_and_kept: sweep.shadowed_and_kept }
+	}
+}
+
+/// Nanoseconds since the Unix epoch at the moment the handler runs.
+fn now_ns() -> i64 {
+	std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
+}
+
+/// Handle `POST /api/v1/storage/{aspect}/expire`: run the store-wide expiry sweep
+/// and purge, returning a report of what was found and dropped.
+///
+/// Validates that `aspect` has a declared schema before running the sweep,
+/// returning `404` for an undeclared aspect. The sweep runs on **every**
+/// declared aspect (the library provides only store-wide sweep), not only
+/// the named aspect, because the maintenance-lock cost has been incurred.
+/// The response carries the full report.
+///
+/// # Errors
+///
+/// The unconfigured-store refusal when no store is configured; otherwise the
+/// store's refusal, mapped by `maintenance_error`.
+pub async fn expire_aspect(State(state): State<AppState>, Path(aspect): Path<String>) -> Result<Json<ExpireResponse>, ApiError> {
+	let store = state.store().cloned().ok_or_else(ApiError::unconfigured)?;
+	let budget = state.memory_budget().clone();
+	drop(state);
+	// Undeclared aspect → 404 (mirrors the read surface's not-found semantics).
+	if store.schema_for(&aspect).await.map_err(|err| maintenance_error(&err))?.is_none() {
+		return Err(ApiError::aspect_not_found(format!("aspect `{aspect}` has no declared schema in the segment store")));
+	}
+	if let Some(err) = check_budget_for_pass(&budget, "expire_aspect", 1) {
+		return Err(err);
+	}
+	let now = now_ns();
+	let sweep = store.purge_expired(now).await.map_err(|err| maintenance_error(&err))?;
+	drop(store);
+	Ok(Json(ExpireResponse::from(sweep)))
 }
 
 #[cfg(test)]
@@ -1296,5 +1364,85 @@ mod tests {
 		assert_eq!(store.segment_count("a").await.unwrap(), 1, "pending work is not dropped by deferral");
 		drop(store);
 		dir.close().unwrap();
+	}
+
+	/// B-REST-1 (#878): the expire endpoint purges old TTL rows and returns the
+	/// correct counts. Old rows (timestamps from 1970, far outside a 10-second
+	/// TTL) are dropped; recent rows (within the TTL) survive.
+	#[tokio::test]
+	async fn expire_aspect_endpoint_expires_old_ttl_rows() {
+		let dir = TempDir::new().unwrap();
+		let store = Arc::new(SegmentStore::open_with_options(dir.path(), weftdb::SegmentStoreOptions::default().with_expiry(weftdb::RowExpiryPolicy::Ttl { ttl: 10, unit: TimeUnit::Seconds })).await.unwrap());
+		let schema = AspectSchema::new(PhysicalType::F64, "0".parse().unwrap(), TimeUnit::Seconds);
+		store.declare("price", &schema).await.unwrap();
+		// Seal old rows from 1970 — well outside a 10-second TTL under any wall clock.
+		store.seal("price", &schema, &[60, 70, 79], &["1".parse().unwrap(), "2".parse().unwrap(), "3".parse().unwrap()]).await.unwrap();
+		// Seal recent rows 3—1 seconds ago — inside the 10-second TTL.
+		let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+		store.seal("price", &schema, &[now_s - 3, now_s - 2, now_s - 1], &["4".parse().unwrap(), "5".parse().unwrap(), "6".parse().unwrap()]).await.unwrap();
+		let router = app_with_state(AppState::new().with_store(store.clone()));
+		let response = router.oneshot(Request::builder().method("POST").uri("/api/v1/storage/price/expire").body(Body::empty()).unwrap()).await.unwrap();
+		assert_eq!(response.status(), StatusCode::OK);
+		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+		// The old segment was dropped, the recent segment lives.
+		assert_eq!(body["aspects_cleaned"], serde_json::json!(["price"]), "{body}");
+		assert_eq!(body["rows_expired"], 3, "{body}");
+		assert_eq!(body["segments_dropped"], 1, "{body}");
+		assert_eq!(body["partial_segments"], 0, "{body}");
+		assert_eq!(body["shadowed_and_kept"], 0, "{body}");
+		assert_eq!(body["busy"], serde_json::json!([]), "{body}");
+		assert_eq!(body["failed"], serde_json::json!([]), "{body}");
+		drop(store);
+		dir.close().unwrap();
+	}
+
+	/// B-REST-1 (#878): the expire endpoint on a store with no TTL still answers
+	/// (the sweep visits every aspect and reports nothing expired).
+	#[tokio::test]
+	async fn expire_aspect_endpoint_on_non_ttl_store_reports_no_rows_expired() {
+		let dir = TempDir::new().unwrap();
+		let store = store_with_declared_f64(&dir, "price").await;
+		store.seal("price", &weft_physical_type::AspectSchema::new(weft_physical_type::PhysicalType::F64, "0".parse().unwrap(), weft_physical_type::TimeUnit::Seconds), &[60, 70, 79], &["1".parse().unwrap(), "2".parse().unwrap(), "3".parse().unwrap()]).await.unwrap();
+		let router = app_with_state(AppState::new().with_store(store.clone()));
+		let response = router.oneshot(Request::builder().method("POST").uri("/api/v1/storage/price/expire").body(Body::empty()).unwrap()).await.unwrap();
+		assert_eq!(response.status(), StatusCode::OK);
+		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+		assert_eq!(body["rows_expired"], 0, "{body}");
+		assert_eq!(body["segments_dropped"], 0, "{body}");
+		assert!(body["aspects_cleaned"].as_array().map_or(true, |a| a.is_empty()), "no TTL, no aspect is reported as cleaned: {body}");
+	}
+
+	/// B-REST-1 (#878): the expire endpoint is refused when the memory budget
+	/// is exhausted.
+	#[tokio::test]
+	async fn expire_aspect_endpoint_refused_when_budget_exhausted() {
+		let dir = TempDir::new().unwrap();
+		let store = store_with_declared_f64(&dir, "price").await;
+		let budget = crate::memory_budget::MemoryBudget::new(Some(0u64));
+		let router = app_with_state(AppState::new().with_store(store).with_memory_budget(budget));
+		let response = router.oneshot(Request::builder().method("POST").uri("/api/v1/storage/price/expire").body(Body::empty()).unwrap()).await.unwrap();
+		let status = response.status();
+		assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+		let retry_after = response.headers().get("retry-after").map(|v| v.to_str().unwrap().to_string());
+		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+		assert_eq!(json["code"], "over_budget", "body: {json}");
+		assert_eq!(retry_after, Some("1".to_string()));
+	}
+
+	/// B-REST-1 (#878): the expire endpoint returns 404 for an undeclared aspect.
+	#[tokio::test]
+	async fn expire_aspect_endpoint_undeclared_aspect_is_not_found() {
+		let dir = TempDir::new().unwrap();
+		let store = store_with_declared_f64(&dir, "price").await;
+		let router = app_with_state(AppState::new().with_store(store));
+		let response = router.oneshot(Request::builder().method("POST").uri("/api/v1/storage/nope/expire").body(Body::empty()).unwrap()).await.unwrap();
+		let status = response.status();
+		assert_eq!(status, StatusCode::NOT_FOUND);
+		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+		assert_eq!(json["code"], "aspect_not_found", "body: {json}");
 	}
 }
