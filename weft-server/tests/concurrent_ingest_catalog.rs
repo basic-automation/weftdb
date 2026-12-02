@@ -84,7 +84,10 @@ async fn ingest_with_retry(router: &Router, uri: &str, body: &serde_json::Value)
 	for attempt in 0..INGEST_ATTEMPTS {
 		let response = router.clone().oneshot(Request::builder().method("POST").uri(uri).header("content-type", "application/json").body(Body::from(serde_json::to_vec(body).expect("serialises the body"))).expect("builds the request")).await.expect("the router answers");
 		status = response.status();
-		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("reads the body");
+		// Split the response before consuming the body: `into_body()` moves the whole
+		// response, so the headers (which carry `Retry-After`) must be taken first.
+		let (headers, body_stream) = response.into_parts();
+		let bytes = axum::body::to_bytes(body_stream, usize::MAX).await.expect("reads the body");
 		response_body = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
 		if status == StatusCode::CREATED || (status == StatusCode::OK && response_body["replayed"] == serde_json::Value::Bool(true)) {
 			return (true, status, response_body);
@@ -92,9 +95,6 @@ async fn ingest_with_retry(router: &Router, uri: &str, body: &serde_json::Value)
 		if status != StatusCode::SERVICE_UNAVAILABLE && status != StatusCode::CONFLICT {
 			return (false, status, response_body);
 		}
-		// Keep the headers: `into_body()` above consumes the response body but the
-		// status line and headers of the original response are still reachable here.
-		let headers = response.headers().clone();
 		if attempt + 1 == INGEST_ATTEMPTS {
 			break;
 		}
