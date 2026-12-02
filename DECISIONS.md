@@ -10871,6 +10871,53 @@ Why:
 
 **Rejected.** Touching test files (they stay on chrono to avoid scope creep and re-testing); touching other crates (out of scope).
 
+## 2026-12-01 — CONNCACHE-873: per-path `turso::Database` singleton
+
+**Context.** Issue #873: "complete the cached-connection migration — per-path `Database` singleton".
+The process-wide `CONNECTION_DATABASES` cache (`weftdb/src/types/database/mod.rs`) already
+deduplicates `turso::Database` handles by path string for the write legs
+(`get_or_create_turso_database`), so two opens of the same path return clones of the same
+`Arc`. This decision records the design invariants that the new tests (PR #873) pin.
+
+**Singleton key.** The canonical key is the **resolved file path** (a `String` from
+`std::path::Path`). No canonicalisation beyond what Turso's `Builder::new_local` does at the
+OS level; the cache is a `HashMap<String, turso::Database>` and every open is keyed by the
+same string that was passed to `get_or_create_turso_database`. This matches how callers
+already resolve paths (through `Database::aspect_*_db_path` helpers and direct strings), and
+Turso's own process-wide registry is keyed by inode, so a different-string-same-file case
+still shares the underlying database at the Turso layer.
+
+**Handles still open when the cached entry is reaped.** The cache entry is just one clone
+of the `Arc<…>` that is `turso::Database`. When `sweep_idle` or `close_idle_databases`
+removes the entry from `CONNECTION_DATABASES`, it drops *that clone* and unregisters the
+connection pool. Any clones held elsewhere (short-lived transaction handles,`Aspect`
+sub-database fields in `DatabaseCache`) keep the live database open — Turso keeps the fd
+and MVCC state until the last clone's `Drop` fires. The reaped clone cannot be resurrected;
+a later open gets a fresh `turso::Database` from the OS-level file path, which Turso may
+hand back as the same inode-registered database (since its inode-based registry outlives
+the individual handles). This is safe: the `is_open_cached` gate on rewrites queries the
+cache, not Turso's registry, so a rewrite cannot race an evicted-but-still-open handle
+unless the caller holds a clone past eviction, which they do not because the public API
+drops every clone between calls (the `DatabaseCache` drops its handle after each
+`get_*_db` retrieval, per `weftdb/src/types/aspect.rs:146-226`).
+
+**The B-conncache roadmap line stays unchecked** (ROADMAP.md:214). This slice touches only
+#873 (per-path singleton, now tested). The roadmap line includes #870 (audit, done),
+#871 (rows-mode read-only cache, done), #872 (idle sweep from server loop, done) and #873
+(this slice). It will not be ticked by this PR because the PR does not claim to close every
+sub-item of the B-conncache line; only the caller (or a follow-up PR that verifies every
+item) ticks the line.
+
+**What was left unchanged.** `ROWS_MODE_DATABASE_CACHE` semantics (#871), the SegmentStore's
+control-plane databases (adopt/release pair already independently pooled), and the test-only
+`is_measurement_db_locked` helper which bypasses the cache deliberately (one-shot
+connection). No public API was added or changed (issue #238 freeze).
+
+**Tests added.** `weftdb/tests/conn_singleton_tests.rs`: opening the same path twice
+yields the same canonical handle (write through one visible through the other); different
+paths stay distinct; a reopened path after the last handle drops still works (no stale
+cache poisoning); the rows-mode read-only cache codepath is unaffected.
+
 ## 2026-12-02 — `--fan-out` rejected by CLI parser (TAG-12 fan-out ladder)
 
 **Pre-existing bug.** `weft-bench --fan-out` was recognised by the flag parser (`apply_flag` at `main.rs:1810`, which pushes `InputMode::FanOut` onto the modes vec) but the `finish()` method never included `InputMode::FanOut` in the candidate list passed to `select_workload_mode` (line 1877). The mode selector found no flag set, defaulted to `InputMode::LineProtocol`, and then `validate_mode` demanded `--input <file.lp>`.
