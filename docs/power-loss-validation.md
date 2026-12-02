@@ -54,8 +54,9 @@ the segment store rooted on the device under test.  They do not use
 4. Ingest rows in a loop with `curl`, keeping an ack-rows ledger.
 5. Call `POST /api/v1/storage/{aspect}/compact` periodically so a
    maintenance window is open when power goes.
-6. Cut power (dm-log-writes: stop the server, then `umount -l` / remove dm
-   device; QEMU: `kill -9` the QEMU process).
+6. Cut power (dm-log-writes: `kill -9` the server mid-workload once the cut
+row count is reached, mark the log there, then `umount -l` and remove the
+dm device; QEMU: `kill -9` the QEMU process).
 7. Verdict phase — start a **fresh** `weft-server` against the replayed
    store on a verify-only port, and check:
 
@@ -148,9 +149,14 @@ What happens:
    `POST /api/v1/storage/pwrloss/points`, with an ack-rows ledger.
 7. **Periodic compact**: `POST /api/v1/storage/pwrloss/compact` every 2,000
    rows.
-8. The server is stopped, the dm-log-writes mark is set, and the dm device
-   is removed — simulating power loss.
-9. The log is replayed to the mark onto a fresh copy of the backing image.
+8. At `--cut-at-rows` (6,000 acked rows by default) the server is `SIGKILL`ed
+   with writes in flight, the log is marked `cut`, and the dm device is
+   removed — no clean shutdown, no flush.  Marks named `c<rows>` are also
+   written at each compact boundary.
+9. The log is replayed up to the `cut` mark into a fresh copy of the backing
+   image with `replay-log` — the out-of-tree log-writes userspace tool
+   (https://github.com/josefbacik/log-writes); the kernel target has no
+   replay counterpart.
 10. The replayed filesystem is mounted and a **fresh** `weft-server` is
     started on the verdict port.
 11. Verdict phase (see table above).
@@ -240,8 +246,11 @@ What happens:
    (`system_powerdown` is graceful ACPI and must not be used for a power-loss
    test because the guest flushes every device before the power-off; the script
    avoids it.)
-6. The raw data disk is mounted read-only via loopback and a fresh
-   `weft-server` is started on the verdict port.
+6. The raw data disk is mounted read-write via loopback — a disposable copy,
+and opening an existing store writes metadata — and a fresh
+`weft-server` is started on the verdict port.  The in-guest workload is
+expected to append its acknowledged row counts to `power-loss-ack.txt` at
+the data-disk root so the verdict can name what was lost.
 7. Verdict phase (same as dm-log-writes).
 8. Exit code 0 = PASS.
 
