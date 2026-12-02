@@ -58,8 +58,9 @@ running server and hit `bit_chunk_iterator.rs:235`.
 
 ### Affected versions
 
-`parquet` 60.0.0 (and earlier), `arrow-buffer` 60.0.0. The panic is triggered through
-`parquet` → `arrow-buffer` → `BitChunks::new`.
+`parquet` 60.0.0 (and earlier), `arrow-buffer` 60.0.0. The panic is raised inside
+`arrow-buffer` and reaches it from `parquet`'s definition-level **read** path; the exact
+call chain is traced below.
 
 ### Panic text
 
@@ -77,20 +78,40 @@ pub fn new(buffer: &'a [u8], offset: usize, len: usize) -> Self {
 ```
 
 `checked_add` returns `Option<usize>`, and `.expect()` panics if `offset + len`
-overflows a `usize`. The path that reaches it, checked against the 60.0.0 source,
-is the **skip** path of `parquet`'s definition-level decoder: `PackedDecoder::skip`
-at `parquet/src/arrow/record_reader/definition_levels.rs:472` constructs a
-`UnalignedBitChunk::new(self.data.as_ref(), offset, to_skip)` where the computed
-offset and length may exceed the available data, and `UnalignedBitChunk::new`
-delegates to `BitChunks::new`, which holds the two checks above.
+overflows a `usize`; the `assert!` on the next line panics if `ceil(end, 8)` runs past
+the buffer. In 60.0.0 that message comes **only** from `BitChunks::new`, so whichever
+caller is blamed has to arrive here. Checked against the 60.0.0 source, the caller that
+does is the **read** path of `parquet`'s definition-level decoder:
 
-The sibling **read** path in the same file (`PackedDecoder::read`, `:438`) does
-**not** construct an `UnalignedBitChunk`: it calls
-`buffer.append_packed_range(offset..offset + to_read, self.data.as_ref())`, i.e.
-`BooleanBufferBuilder::append_packed_range`
-(`arrow-buffer/src/builder/boolean.rs:293`), which never reaches `BitChunks::new`.
-The mutation harness drives both paths, but only the skip path produces the panic
-this report files, so the read path is deliberately not attributed to it.
+```text
+PackedDecoder::read                 parquet/src/arrow/record_reader/definition_levels.rs:438
+  → BooleanBufferBuilder::append_packed_range   arrow-buffer/src/builder/boolean.rs:293
+  → apply_bitwise_binary_op                     arrow-buffer/src/bit_util.rs:223
+  → byte_aligned_bitwise_bin_op_helper          arrow-buffer/src/bit_util.rs:388
+  → BitChunks::new(...)                          arrow-buffer/src/bit_util.rs:409   ← panics here
+```
+
+`PackedDecoder::read` calls `buffer.append_packed_range(offset..offset + to_read,
+self.data.as_ref())`; when the run header declares more bits than the page data holds,
+the bit widths handed down that chain put `offset + len` past the end of `self.data`.
+
+The sibling **skip** path (`PackedDecoder::skip`, `definition_levels.rs:472`) does take a
+different route — it constructs `UnalignedBitChunk::new(self.data.as_ref(), offset,
+to_skip)` (`arrow-buffer/src/util/bit_chunk_iterator.rs:42`), and in 60.0.0 that function
+contains **no** call to `BitChunks::new`. Its own hazard is one line into the body, at
+`bit_chunk_iterator.rs:57`:
+
+```rust
+let buffer = &buffer[byte_offset..byte_offset + bytes_len];
+```
+
+which panics with a slice range-index message (`range end index … out of range … for a
+slice with length …`), not with `"offset + len out of bounds"`. It is therefore a
+*different* panic class and is **not** what this report files.
+
+The harness records panic **messages**, not per-mutant call sites, so this attribution is
+by message class: the mutants whose text was `"offset + len out of bounds"` went through
+`BitChunks::new`, which in `parquet` 60.0.0 means the read chain above.
 
 ### How to regenerate the failing input
 
@@ -149,10 +170,23 @@ released in `parquet` 60.2.0). The fix is **not present** in 60.0.0 (which WeftD
 or 60.1.0; it first shipped in 60.2.0.
 
 A WeftDB duplicate check confirms the message is the same (`"offset + len out of bounds"`)
-and the root cause is the same call chain. **This report is filed to confirm the
-duplicate mapping, not to re-report. The upstream owner should verify that the fix in
-60.2.0 covers all callers of `BitChunks::new` from `PackedDecoder::read` and
-`PackedDecoder::skip`.**
+and the root cause is the same: a truncated bit-packed run whose header over-declares its
+length. What #11700 changes is *where* the bad length is caught — it adds a bounds check
+in `PackedDecoder` itself (`parquet/src/arrow/record_reader/definition_levels.rs`, the
+hunk beginning near `:333`, computing `let packed_bytes = num_values / 8;`) so a
+truncated run is rejected before either the read or the skip path can pass a bad length
+downstream, and its regression test
+`test_truncated_definition_level_bitpacked_run_returns_error`
+(`parquet/src/arrow/arrow_reader/tests/column_reader.rs`) shortens a definition-level
+payload while leaving the packed-run header intact, asserting the error
+`unexpected end of file whilst decoding definition levels bit-packed run`.
+
+**This report is filed to confirm the duplicate mapping, not to re-report.** Two things
+still want an upstream answer, and they are the reason Report 4 exists separately: that
+guard sits above both paths, but `BitChunks::new` remains a public `arrow-buffer` API
+that panics on out-of-range `offset + len`, and the skip path's own slice-index panic at
+`bit_chunk_iterator.rs:57` is a separate reachability question from the same corrupt
+header.
 
 ---
 
@@ -377,7 +411,14 @@ Two panics from one location:
 In WeftDB's testing, this was hit when 4,070 one-bit mutants (each a single byte
 flip of a valid Parquet file) were posted to a running server. The incoming Parquet
 bytes are fed to the decoder, which calls through to `BitChunks::new` with an
-`offset` and `len` derived from corrupt page metadata, and the assertion fires.
+`offset` and `len` derived from corrupt page metadata, and the assertion fires. In
+60.0.0 that caller is `byte_aligned_bitwise_bin_op_helper`
+(`arrow-buffer/src/bit_util.rs:409`), reached from `PackedDecoder::read`
+(`parquet/src/arrow/record_reader/definition_levels.rs:438`) through
+`BooleanBufferBuilder::append_packed_range` (`arrow-buffer/src/builder/boolean.rs:293`)
+and `apply_bitwise_binary_op` (`arrow-buffer/src/bit_util.rs:223`) — the same chain traced
+in Report 1, which is why the two reports share a message and a fix conversation while
+asking for different things.
 
 ### How to regenerate
 
@@ -470,4 +511,9 @@ adding a `println!` for the failing index in the harness.
 
 *Nothing in this document was compiled or run. All crate versions come from
 `Cargo.lock`, all line numbers from `gh api` reads of the 60.0.0 tag, and all
-upstream issue lookups from `gh search` / `gh api` on 2026-12-01.*
+upstream issue lookups from `gh search` / `gh api` on 2026-12-01. The mutation counts
+quoted above are historical figures from the WeftDB Phase-12 ROB-9 runs, not measurements
+taken while preparing this document: the 15-of-14,161 figure comes from the strict
+ingest-decode census recorded in `DECISIONS.md`, and the 4,070 one-bit mutants posted to a
+running server from the board note at `docs/roadmap-notes.md:367`. Those two runs used
+different corpora, so their counts are not comparable.*
