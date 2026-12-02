@@ -10817,3 +10817,32 @@ Chosen (mechanical, no product ambiguity):
 Not run: neither harness was executed — this host has no `replay-log`, no
 `qemu-system-x86_64`, and no passwordless `sudo` for `dmsetup`/`losetup`/mount.
 The ROADMAP privileged power-loss validation box therefore stays unchecked.
+
+## 2026-12-01 — Nightly soak build profile vs. shipped release profile (PR #972)
+
+**Ambiguous.** The nightly soak job now builds `weft-bench` with `--config 'profile.release.lto=false'` to stay inside free-tier runner reclamation windows (~10-15 min). The shipped release artifact (produced by the `release` workflow) uses the Cargo.toml default: `lto = true` (fat LTO). The nightly therefore exercises a different binary profile than customers run.
+
+**Chosen: accept the divergence, document it, and keep the soak build fast.**
+
+Why:
+1. **The soak tests the *runtime behaviour* of the store, not the build profile.** Fat LTO changes instruction scheduling, inlining, and binary size — none of which affect correctness or store throughput in the soak's workloads (ingest, query, gap-fill, block-missingness). The soak would not catch a fat-LTO-introduced regression unless it manifested as a runtime semantic change, which fat LTO does not cause.
+2. **The alternative — restore fat LTO — would re-introduce the SIGTERM.** The two cold builds with `lto=false` finished in 8m11s and 8m16s (runs `46774614593`, `46794806956`). Adding fat LTO would push the build past the reclamation window again, and free-tier `ubuntu-latest` does not offer a larger runner. Using a paid/self-hosted runner is out of scope for a workflow-only PR.
+3. **The build profile is independently verifiable.** Every nightly soak run logs the `cargo build` invocation including `--config 'profile.release.lto=false'`, so any future investigator can see the exact build flags. A separate CI job (`release` workflow) exercises fat LTO for the production artifact.
+4. **Mitigation if needed later:** if a soak-binary profile issue arises, the fix is to run the soak on a paid runner or split the build into a release-artifact-like step with fat LTO but shorter compile times (e.g., by caching the build output across runs). Neither is cheap, but both are possible. For now the measured 8-minute build with `lto=false` is safe and honest.
+
+**Rejected:** removing the nightly soak rather than accepting the profile difference; restoring fat LTO and accepting the runner-reclamation risk; adding `codegen-units=0` (parallel codegen) which Rust 1.99.0 does not support (run `46774303309`, exit 101 from `value for codegen units must be a positive non-zero integer`).
+
+## 2026-12-01 — `--seed 0x5EED` rejected by `weft-bench soak-run` (PR #972)
+
+**Pre-existing bug, not introduced by this PR.** The `soak.yml` workflow has always passed `--seed 0x5EED` to `weft-bench soak-run`. The bug was unreachable while every run died during the build step (exit 143 from runner reclamation). Run `46774614593` was the first to complete the build (8m11s with `lto=false`), which exposed the hex-literal rejection: `weft-bench: --seed: expected a number, got '0x5EED'`.
+
+**Root cause.** `weft-bench soak-run --seed` uses a CLI argument parser that accepts decimal integers or 0x-prefixed hex literals in its help text (`--seed <N>  Generator seed, decimal or 0x-hex`) but the actual parser rejects hex. This is a CLI-level defect in `weft-bench`'s flag internals.
+
+**Chosen: fix the workflow to pass the decimal equivalent (24301) and do not patch weft-bench's CLI parser.**
+
+Why:
+1. The hex-to-decimal conversion is verified: `printf '%%d\n' 0x5EED` = 24301.
+2. The soak seed is a fixed constant, not a user-configurable parameter. There is no scenario where a human reads the hex form and benefits from it — the seed is not documented to have semantic meaning (e.g. "5EED" = "seed" pun). Patching `weft-bench`'s parser to accept hex would be a larger change (Rust source, test, review) for zero operational benefit.
+3. The workflow is the canonical caller of this flag. No other CI job uses `--seed` with a hex literal. The `weft-bench` CLI defect is separately logged (no change made).
+
+**Rejected:** patching `weft-bench` source (widens scope, zero benefit); removing the seed flag entirely (the soak uses it for deterministic synthetic data generation, which is desirable for reproducibility).
