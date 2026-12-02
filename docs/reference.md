@@ -339,6 +339,27 @@ re-measured 2026-10-08 after the word-wise bit reads and the slicing-by-16 frame
 The wins come from skipping the value column entirely until a specific row is needed,
 and from resolving regular timestamp columns in closed form.
 
+#### Fan-out (tagged series reads)
+
+Reading across many tagged series from a `SegmentStore` (each series read separately, 1000 rows
+per series, 10 reps):
+
+| Series count | Wall time (p50) | Throughput |
+|---|---|---|
+| 1 | **1.667 ms** | 599,714 pts/s |
+| 10 | **6.416 ms** | 1,558,535 pts/s |
+| 100 | **35.811 ms** | 2,792,471 pts/s |
+| 1000 | **600.215 ms** | 1,666,069 pts/s |
+
+*Source: [`weft-bench/src/fan_out.rs`](../weft-bench/src/fan_out.rs), <!-- claim:fan-out-2026-12-02 -->
+measured 2026-12-02 on AMD Ryzen 9 7950X3D (16 cores, 124 GB RAM), release profile (fat LTO,
+codegen-units=1), toolchain +1.99.0. Corpus: generated, seed=0x000F_01DA_70FF, 1000 rows per
+series, 10 reps.
+`command: nice -n 19 ./target/release/weft-bench --fan-out; dataset: generated (1000 rows/series, seed 0x000F_01DA_70FF); measured: 2026-12-02; reproducible_from_clone: yes`*
+This is a cost curve for our own engine, not a race against another vendor. The fan-out arm
+opens a fresh `SegmentStore`, ingests the seeded multi-series corpus, then reads every series
+at each rung, gated on exact row count per series.
+
 ### Ingest
 
 Sealing **1M rows** of a real 1-minute financial series into a columnar segment:

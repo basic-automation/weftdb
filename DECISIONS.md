@@ -10917,3 +10917,272 @@ and **PR #975 must not be merged** until the owner picks a resolution, filed as 
 release step and say so next to the roadmap's endpoint items and the 1.0 surface freeze (#238). Not doing the alternative —
 editing the smoke test or the anti-tamper script to make a feature PR green — was rejected: those are the canaries that catch
 someone moving the baseline by accident, and loosening them from a feature branch is exactly the drift they exist to catch.
+
+**Resolved 2026-12-02:** #978 resolved by PR #990 (option a — check-baseline-control.py now accepts a classifier-verified non-breaking baseline move); the hold on this PR is lifted.
+
+## loop/mvcc-load — property test for concurrent ingest + catalog updates under MVCC (2026-12-01)
+
+**Branch:** loop/mvcc-load | **Base:** c385f67 (origin/main) | **PR:** #982
+
+**What was built.** A property test (`weft-server/tests/concurrent_ingest_catalog.rs`) that runs 8 concurrent
+ingest clients (25 rows each, one point per POST) against aspect `price`, while concurrently declaring a
+second aspect `temp` via `POST /api/v1/storage/aspects` and running a store-wide reconcile sweep via
+`POST /api/v1/storage/reconcile`. After all concurrent tasks join, verifies:
+- every acknowledged row is readable exactly once via `GET /api/v1/storage/price/points` (total acked ==
+  read-back total == read-back count)
+- the catalog lists both aspects exactly (GET /api/v1/storage/aspects has exactly 2 aspects, named price and temp)
+- no deadlock or crash
+
+**Key decisions.**
+- Acceptable concurrent outcomes: ingest returns 201 CREATED or 200 with `replayed=true`; declare returns
+  201 CREATED or 409 CONFLICT; reconcile returns 200 OK, 409 CONFLICT, or 503 SERVICE_UNAVAILABLE.
+- Used `multi_thread` tokio flavor with 2 worker threads so that the spawned tasks actually run concurrently.
+- Shared state via `Arc<AtomicU64>` for timestamp counter and `Arc<Mutex<Vec<(String, usize)>>>` for the
+  ack ledger.
+- Used runtime JSON string construction (format! + from_str) because `serde_json::json!` needs compile-time
+  literals.
+
+**Out of scope (not required for this slice).**
+- Repeating the test with 100+ clients or with very large row payloads.
+- Measuring latency or throughput.
+- The Phase 7 debrief.
+
+**Outcome.** PR #982 opened. 3/3 deterministic test runs pass. Full weft-server suite 630+ tests pass with
+no regression. Clippy clean.
+
+## 2026-12-01 — CONNCACHE-873: per-path `turso::Database` singleton
+
+**Context.** Issue #873: "complete the cached-connection migration — per-path `Database` singleton".
+The process-wide `CONNECTION_DATABASES` cache (`weftdb/src/types/database/mod.rs`) already
+deduplicates `turso::Database` handles by path string for the write legs
+(`get_or_create_turso_database`), so two opens of the same path return clones of the same
+`Arc`. This decision records the design invariants that the new tests (PR #873) pin.
+
+**Singleton key.** The canonical key is the **resolved file path** (a `String` from
+`std::path::Path`). No canonicalisation beyond what Turso's `Builder::new_local` does at the
+OS level; the cache is a `HashMap<String, turso::Database>` and every open is keyed by the
+same string that was passed to `get_or_create_turso_database`. This matches how callers
+already resolve paths (through `Database::aspect_*_db_path` helpers and direct strings), and
+Turso's own process-wide registry is keyed by inode, so a different-string-same-file case
+still shares the underlying database at the Turso layer.
+
+**Handles still open when the cached entry is reaped.** The cache entry is just one clone
+of the `Arc<…>` that is `turso::Database`. When `sweep_idle` or `close_idle_databases`
+removes the entry from `CONNECTION_DATABASES`, it drops *that clone* and unregisters the
+connection pool. Any clones held elsewhere (short-lived transaction handles,`Aspect`
+sub-database fields in `DatabaseCache`) keep the live database open — Turso keeps the fd
+and MVCC state until the last clone's `Drop` fires. The reaped clone cannot be resurrected;
+a later open gets a fresh `turso::Database` from the OS-level file path, which Turso may
+hand back as the same inode-registered database (since its inode-based registry outlives
+the individual handles). This is safe: the `is_open_cached` gate on rewrites queries the
+cache, not Turso's registry, so a rewrite cannot race an evicted-but-still-open handle
+unless the caller holds a clone past eviction, which they do not because the public API
+drops every clone between calls (the `DatabaseCache` drops its handle after each
+`get_*_db` retrieval, per `weftdb/src/types/aspect.rs:146-226`).
+
+**The B-conncache roadmap line stays unchecked** (ROADMAP.md:214). This slice touches only
+#873 (per-path singleton, now tested). The roadmap line includes #870 (audit, done),
+#871 (rows-mode read-only cache, done), #872 (idle sweep from server loop, done) and #873
+(this slice). It will not be ticked by this PR because the PR does not claim to close every
+sub-item of the B-conncache line; only the caller (or a follow-up PR that verifies every
+item) ticks the line.
+
+**What was left unchanged.** `ROWS_MODE_DATABASE_CACHE` semantics (#871), the SegmentStore's
+control-plane databases (adopt/release pair already independently pooled), and the test-only
+`is_measurement_db_locked` helper which bypasses the cache deliberately (one-shot
+connection). No public API was added or changed (issue #238 freeze).
+
+**Tests added.** `weftdb/tests/conn_singleton_tests.rs`: opening the same path twice
+yields the same canonical handle (write through one visible through the other); different
+paths stay distinct; a reopened path after the last handle drops still works (no stale
+cache poisoning); the rows-mode read-only cache codepath is unaffected.
+
+
+## 2026-12-02 — `--fan-out` rejected by CLI parser (TAG-12 fan-out ladder)
+
+**Pre-existing bug.** `weft-bench --fan-out` was recognised by the flag parser (`apply_flag` at `main.rs:1810`, which pushes `InputMode::FanOut` onto the modes vec) but the `finish()` method never included `InputMode::FanOut` in the candidate list passed to `select_workload_mode` (line 1877). The mode selector found no flag set, defaulted to `InputMode::LineProtocol`, and then `validate_mode` demanded `--input <file.lp>`.
+
+**Chosen: add `InputMode::FanOut` to the selector list.** Four other self-generating modes (`Downsample`, `GapFill`, `Sparse`, `GpuMemory`, `GpuEconomics`, `Ingest`) were already present; `FanOut` was simply omitted by oversight.
+
+Why not a dedicated subcommand: the pattern was already established (flags → modes vec → selector), and a subcommand would have required a new parse path, help section, and test cases. Adding one entry to the existing tuple slice is the minimal fix.
+
+**Rejected:** refactoring the selector to iterate `InputMode` variants (widens scope); adding a dedicated `--fan-out` subcommand (same fix size, more new code).
+
+**Impact.** Without this fix, the fan-out ladder cannot be measured — the binary exits with a usage error. The fix enables the TAG-12B ladder run.
+
+**Basis.** Every line number was read from the committed source at `weft-bench/src/main.rs`. The fix was verified by building and running `weft-bench --fan-out` which produced all four rungs (1, 10, 100, 1000 series) with correct output-count gates.
+
+## 2026-12-02 — CONNCACHE-873 pass 2: fmt leg and doc-comment softening (PR #980)
+
+- **fmt**: ran `cargo +nightly fmt -p weftdb` (nightly-specific options in `rustfmt.toml`:
+  `imports_granularity = "Crate"`, `group_imports = "StdExternalCrate"`,
+  `imports_layout = "Horizontal"`, `hard_tabs = true`, `tab_spaces = 8`;
+  stable `cargo fmt` silently skips those, so passing stable `--check` does not
+  prove CI will pass).  Only `weftdb/tests/conn_singleton_tests.rs` was touched;
+  `cargo +nightly fmt -p weftdb -- --check` is clean.
+- **Doc-comment softening**: the file-level comment now says "connection/metadata-cache
+  sharing tests" instead of "Per-path `turso::Database` singleton tests" and
+  explicitly notes that #873 remains open because of the #238 public-surface freeze.
+  The `rows_mode_cache_is_unaffected` doc comment changed "write-leg singleton"
+  to "write-leg connection cache".
+- **Tests**: `CARGO_TARGET_DIR=/mnt/deepmem/cargo-target nice cargo +1.99.0 test -p weftdb
+  --test conn_singleton_tests -j 2` — 4 passed, 0 failed, 0 ignored.
+- **#873 remains open** because the public `Database` struct cannot be singletonised
+  under the #238 public-surface freeze.  This PR only pins connection/metadata-cache
+  sharing behaviour for the write legs.
+
+## 2026-12-02 — coordinator decisions: a CI gate that blocks every route addition, a parked slice, and two anchor corrections
+
+### A. The OpenAPI baseline-gate contradiction is filed as #978 and it blocks every route addition
+
+Ambiguity: adding `POST /api/v1/storage/{aspect}/expire` (PR #975) trips two CI gates that cannot
+both pass. `scripts/ci/test_check_openapi_breaking.py` compares `compat/openapi/baseline/weftdb.json`
+to `compat/openapi/weftdb.json` byte-for-byte, so an unmoved baseline fails;
+`scripts/ci/check-baseline-control.py` exits 1 when the baseline digest differs from the base
+branch's, so a moved baseline also fails. `compat/openapi/baseline/README.md` says a human moves the
+baseline "deliberately ... in a PR that also bumps the version", and only `ecb0744` (FRE-18A) has
+ever done that.
+
+Choice: follow README steps 3-4 inside the PR **without a version bump** (a version bump is a release
+act the owner owns), state that in DECISIONS.md and the PR body, and leave the contradiction to #978
+with the `owner-action` label. PR #975 is held until #978 is resolved.
+
+Gotcha that cost an hour: regenerating the golden finished **after** the copy, so the baseline copy
+was stale and still passed its own digest check. Cut the baseline copy only after
+`WEFT_UPDATE_GOLDENS=1 cargo +1.99.0 test -p weft-server -j 2 --lib openapi` has finished, and verify
+with `cmp`. `weft-server/tests/snapshots/openapi.json` is read by no test, so its churn is noise.
+
+### B. SOA-17 is parked, owner-gated, not a slice
+
+`ROADMAP.md:160` (**SOA-17**, issue #338) needs `scripts/crash-soak.sh`, which does not exist.
+`docs/roadmap-notes.md` gates its calibration on two owner actions: moving the T7 drive
+`/mnt/weftbench` to 10 Gbps, and settling the beta-tag grammar - `TAG_RE` in
+`scripts/release/verify.sh` accepts only `vX.Y.Z` and `vX.Y.Z-rc.N`, so a beta tag would fail the
+release verifier. The library-side pieces are already in: `weft-bench/src/soak_client.rs` (SOA-3)
+implements `SoakServer` so `OpenLoopScheduler::run_with_server` drives a live server the way it
+drives `NullServer`, ingest lane only, refused at construction, and deliberately has no `--soak` flag
+because SOA-14/15/17 own how a soak launches. Recorded so the box is not mistaken for work in progress.
+
+### C. The interpolation-read claim needs correcting before it becomes a slice
+
+The line in `docs/research/resilience-gap-inventory.md:127` that "`MAX_KNOTS` is the sole brake" on a
+`GET .../interpolate` read is true of the **knot** side and incomplete as a hazard statement, and it
+was about to drive the wrong slice. Read on `origin/main` at `c385f67`:
+
+- Two caps already apply, both `422 result_too_large` carrying a `limit`
+  (`weft-server/src/stored_interpolate.rs:34-41`): the **output grid** at
+  `InterpolateConfig::max_output_points` (`MAX_INTERPOLATE_POINTS_ENV = "WEFT_MAX_INTERPOLATE_POINTS"`,
+  `weft-server/src/interpolate.rs:131`; default `MAX_INTERPOLATE_OUTPUT_POINTS` = 10,000,000, asserted
+  by the test at `weft-server/src/interpolate.rs:1482`), checked **before anything is read**; and the
+  **knots** at `weftdb/src/types/interpolate_range.rs:184`
+  (`pub const MAX_KNOTS: usize = 4 << 20;`), enforced by `stored_window_capped` (`:230` passes
+  `MAX_KNOTS`; `:243` raises `StoredWindowError::TooManyRows { aspect, lo, hi, rows, limit }`), which
+  the route maps to `ResultTooLarge` in `classify` (`weft-server/src/stored_interpolate.rs:134`).
+- So the residual exposure is **work done before the refusal**: the library reads the window's rows and
+  counts them only afterwards, so an oversized window still costs a scan up to the cap, and the
+  `margin` field is validated for nothing (`margin` defaults to `end - start`,
+  `weft-server/src/stored_interpolate.rs:174`). That is a scan-cost concern bounded by
+  `MAX_KNOTS`, not an unbounded read.
+- The "uncapped read" framing was also aimed at the wrong roadmap line: `ROADMAP.md:213`
+  **B-resilience** names *interpolation window extension*, a feature that **widens** the window when
+  stored density is low (`docs/research/resilience-gap-inventory.md:103-108`), not a cap. A cap-only
+  slice would tick nothing and could reintroduce the extrapolation the module docs refuse
+  (`weftdb/src/types/interpolate_range.rs:11-17`).
+- The freeze is softer than assumed: `SegmentStoreOptions` is `#[non_exhaustive]`
+  (`weftdb/src/types/segment_store.rs`, its read bounds `max_downsample_buckets` and `max_point_batch`
+  in the :418-508 region), so **adding** a field is additive under the #238 freeze, unlike changing an
+  existing signature.
+
+Choice: no cap slice now. The next B-resilience slice is an **evidence audit** of the write-retry half
+of `ROADMAP.md:213`, because "no retry/backoff" was only ever checked in `weft-orchestration/src` and
+is false in `weftdb`: `weftdb/src/types/database/connection.rs:70-87` (retry with exponential backoff
+and jitter, `max_attempts = 100`, about 30 s total, capped at 500 ms),
+`weftdb/src/types/database/inputs.rs:84` `queue_write_backoff(attempt)` used at :137 and :3496,
+`weftdb/src/types/database/outputs.rs:20`, `weftdb/src/types/index_txn.rs:18-20` (`MAX_RETRIES`),
+`weftdb/src/types/error.rs:49` ("Transient MVCC error (retryable)"), `weftdb/src/types/aspect.rs:451`.
+The audit decides whether that clause is already met and what is genuinely missing - the size-tiered
+write selector and the density-adaptive window extension.
+
+### D. Anchor corrections to an entry already on an open PR, and the rule they motivate
+
+PR #981's DECISIONS.md entry cites `weft-bench/src/main.rs:1810` as the place that
+"pushes `InputMode::FanOut` onto the modes vec". On `origin/main` at `c385f67` the push is
+`main.rs:1779` (`"--fan-out" => modes.push(InputMode::FanOut)`) and `main.rs:1810` is the
+`_ => return self.apply_knob(key, take_value)` catch-all. Its `finish()` anchor is also off: the
+builder method `fn finish(mut self, modes: &[InputMode])` is at `main.rs:1875` and the candidate list
+passed to `select_workload_mode` at `main.rs:1877` - the entry's "line 1877" happens to be right,
+while the 1810 citation is wrong by 31 lines. Note there is an unrelated free function
+`fn finish(cli: &Cli, report: &BenchReport)` at `main.rs:599`; a citation that gives only a method
+name can point at either.
+
+Rule, restated because it has now bitten twice: every line number written into DECISIONS.md is read
+from `git show origin/main:<path>` (or the branch's committed blob) at the time of writing, never
+from memory and never from the vendored `patches/**` tree, and a citation names the enclosing
+signature as well as the number.
+
+
+## 2026-12-02 — #978: the baseline gate accepts classifier-verified non-breaking moves (option a)
+
+**Context.** Issue #978: the two claims-registry gates contradict each other
+on any route addition. `test_check_openapi_breaking.py:114`
+(`SmokeTest.test_committed_is_identical_to_baseline`) requires the baseline
+to be byte-identical to the committed spec, so a route-addition PR must copy
+the spec onto the baseline; `check-baseline-control.py` exited 1 whenever
+the baseline differed from the base ref's digest, with no override. PR #975
+(`POST /api/v1/storage/{aspect}/expire`, additive, classifier exit 0) was
+held on it. The #983 coordinator record (same file, 2026-12-02) filed the
+contradiction as #978 and parked #975 until resolved.
+
+**Chosen: option (a).** `check-baseline-control.py` now verifies a moved
+baseline instead of rejecting it outright, with two checks: (1) faithful
+copy — the local baseline must be byte-identical to the committed spec
+`compat/openapi/weftdb.json` (a silent edit or a stale copy still exits 1);
+(2) classifier-clean — `check-openapi-breaking.py` run with
+baseline=<base branch's baseline> and current=<local baseline> must exit 0
+(a breaking move still exits 1). Both checks must hold; either failing
+exits 1. The no-change path (exit 0) and the missing-file/API-failure path
+(exit 2) are unchanged. The base baseline is fetched with the same `gh api`
+pattern `_fetch_base_digest` already uses (content API, base64-decode, now
+factored as `_fetch_base_content`), and `--base-baseline` pairs with
+`--base-digest` for local probing. New `--current` (default
+`compat/openapi/weftdb.json`) and `--classifier` (default
+`scripts/ci/check-openapi-breaking.py`) flags exist for tests; the CI
+invocation (`.github/workflows/ci.yml:208`, `--digest-file` only) works
+unchanged under the defaults.
+
+**Rejected: option (b)** — keeping the gate absolute and making the
+baseline PR an owner-only release step. It would have blocked every endpoint
+addition behind a human release act and required the roadmap's B-rest items
+and the 1.0 surface-freeze plan (#238) to say so. The classifier already
+exists to draw exactly this line, and it already runs in the same job;
+option (a) uses it instead of duplicating its judgement in a human step.
+
+**Canary preserved.** The control still exits 1 on a baseline that moves
+without a matching spec copy, on a stale copy (baseline older than the
+committed spec), and on any breaking diff — the three cases the gate exists
+to catch. An unmoved baseline with a newer committed spec (a PR that
+regenerates the spec but forgets the copy) is still caught by the smoke
+test's byte-equality assertion (`test_check_openapi_breaking.py:114`),
+which remains true on every valid tree because the baseline is always a
+faithful copy of the committed spec. The smoke test's premise needed no
+rewording: the files never legitimately diverge on a committed tree under
+this design.
+
+**Also corrected.** The old docstring's exit-0 line ("bump with human review
+documented in the PR body") was aspirational and wrong: the script reads no
+PR body. The docstring and `compat/openapi/baseline/README.md` now describe
+the actual mechanism (two checks; breaking moves still need the
+version-bump path). `test_check_baseline_control.py` is already run in CI
+(claims job) — it was not a gap, so no workflow change was needed.
+
+**Verification.** `python3 -m unittest discover -s scripts/ci -p
+'test_check_baseline_control.py' -v` — 14 tests pass, including the five
+new move cases (non-breaking -> 0, breaking -> 1, silently edited -> 1,
+no change -> 0, stale copy -> 1). Simulated the real #975 case against its
+branch files (`loop/brest1-expire`, base digest
+`a5022e61...`): additive move exits 0 ("classifier-verified non-breaking
+baseline advance"), a breaking variant (one route removed) exits 1 with the
+finding relayed. Pre-existing note, not this slice:
+`test_check_openapi_breaking.py::test_unreadable_baseline_exits_2` fails
+when run as root (chmod 000 does not block root reads); it fails
+identically on pristine origin/main files and is untouched by this change.

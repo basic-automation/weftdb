@@ -124,7 +124,7 @@ The phase also cleared the remaining loose ends. The stale README status was fix
 - [ ] **TAG-12** Multi-series crash matrix, fan-out and TSBS benchmarks, fixtures, freeze docs
   - [x] Multi-series ingest crash cell: `kill-ingest-tagged` in `Failure::ALL` (2026-11-17, `routine/weftdb-2026-11-17`: three tagged series of one aspect, per-series acknowledged-rows and exactness gate, resume to whole; `crash_matrix_tests` passes it at seeds 5 and 6, and a wrong-series read mutant fails it. Linux only, like the other SIGKILL cells, until tursodatabase/turso#7480 is fixed)
   - [x] Tagged `kill-compaction` and `corrupt-segment` cells (2026-11-17, `routine/weftdb-2026-11-17`: `kill-compaction-tagged` (every series exact after a SIGKILLed compaction, `fsck` clean, rerun exact) and `corrupt-segment-tagged` (served rows are their own series' values, losses are quarantined, at most one series loses rows); each fails a wrong-series mutant through the CLI. The matrix is six cells, and its CI runtime with the three tagged cells is not yet measured)
-  - [ ] Fan-out benchmark (one tagged write or read across many series) *(2026-11-22: the arm itself landed — `weft-bench/src/fan_out.rs` behind `--fan-out`, wired at `weft-bench/src/main.rs:539`, PR #809 merged 2026-11-19 — but there is no ladder run, no `bench/claims.json` entry and no report, and the arm's module doc still says "there is no measurement"; a ladder run belongs on the reference drive at the line above, so this stays open)*
+  - [x] Fan-out benchmark (one tagged write or read across many series) *(2026-12-02: ladder run published as bench/claims.json entry fan-out-2026-12-02, PR #981; the --fan-out bugfix in the same PR. The arm landed 2026-11-22 in `weft-bench/src/fan_out.rs` behind `--fan-out`)*
   - [ ] TSBS tag-grouped query suite in `weft-xbench` (`--tsbs` reads only `host_0` today; `single-groupby-*`, `double-groupby-*`, `lastpoint`, `high-cpu-*` group by `hostname`)
     - [x] Every host's ten `cpu` fields loaded, and the six `single-groupby-*` variants and `lastpoint` answered in process as the reference (2026-11-21, `routine/weftdb-2026-11-21`: `weft-xbench/src/tsbs.rs` `load_cpu`, `TsbsCpu`, `TsbsQuery`; one-minute buckets as TSBS's generated SQL has them, not the README's "every 5 mins")
     - [x] WeftDB answers the same seven queries from a store tagged by `hostname`, equal to the reference (2026-11-21, `routine/weftdb-2026-11-21`: `weft-xbench/src/weft.rs` `TsbsWeft`; a test over 10 hosts × 720 readings, and an inclusive-end mutant fails it. Not timed; `lastpoint` reads each series whole)
@@ -150,7 +150,7 @@ The phase also cleared the remaining loose ends. The stale README status was fix
 
 The changes up to this point ship first as **v0.4.0** (breaking weftdb API change in #897); the beta tag comes after it.
 
-- [ ] Approve and push the **v1.0.0-beta.1** tag on FRE-9b's merge *(owner)*
+- [x] Approve and push the **v1.0.0-beta.1** tag on FRE-9b's merge *(owner)* (2026-12-01: tag pushed on `210e9869`, release published)
 - [x] **FRE-16** CI compatibility gates: OpenAPI breaking-change check, fixture guard, golden coverage
 - [x] **7.6 Quotas/limits** (ROB-14 + ROB-24 evidence; ROB-14 closed in cut 4 (#827), evidence doc updated in #930)
 - [x] **Panic audit on server paths** (ROB-2/3/4 + ROB-24)
