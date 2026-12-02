@@ -10871,6 +10871,36 @@ Why:
 
 **Rejected.** Touching test files (they stay on chrono to avoid scope creep and re-testing); touching other crates (out of scope).
 
+## loop/mvcc-load — property test for concurrent ingest + catalog updates under MVCC (2026-12-01)
+
+**Branch:** loop/mvcc-load | **Base:** c385f67 (origin/main) | **PR:** #982
+
+**What was built.** A property test (`weft-server/tests/concurrent_ingest_catalog.rs`) that runs 8 concurrent
+ingest clients (25 rows each, one point per POST) against aspect `price`, while concurrently declaring a
+second aspect `temp` via `POST /api/v1/storage/aspects` and running a store-wide reconcile sweep via
+`POST /api/v1/storage/reconcile`. After all concurrent tasks join, verifies:
+- every acknowledged row is readable exactly once via `GET /api/v1/storage/price/points` (total acked ==
+  read-back total == read-back count)
+- the catalog lists both aspects exactly (GET /api/v1/storage/aspects has exactly 2 aspects, named price and temp)
+- no deadlock or crash
+
+**Key decisions.**
+- Acceptable concurrent outcomes: ingest returns 201 CREATED or 200 with `replayed=true`; declare returns
+  201 CREATED or 409 CONFLICT; reconcile returns 200 OK, 409 CONFLICT, or 503 SERVICE_UNAVAILABLE.
+- Used `multi_thread` tokio flavor with 2 worker threads so that the spawned tasks actually run concurrently.
+- Shared state via `Arc<AtomicU64>` for timestamp counter and `Arc<Mutex<Vec<(String, usize)>>>` for the
+  ack ledger.
+- Used runtime JSON string construction (format! + from_str) because `serde_json::json!` needs compile-time
+  literals.
+
+**Out of scope (not required for this slice).**
+- Repeating the test with 100+ clients or with very large row payloads.
+- Measuring latency or throughput.
+- The Phase 7 debrief.
+
+**Outcome.** PR #982 opened. 3/3 deterministic test runs pass. Full weft-server suite 630+ tests pass with
+no regression. Clippy clean.
+
 ## 2026-12-01 — CONNCACHE-873: per-path `turso::Database` singleton
 
 **Context.** Issue #873: "complete the cached-connection migration — per-path `Database` singleton".
@@ -10917,6 +10947,7 @@ connection). No public API was added or changed (issue #238 freeze).
 yields the same canonical handle (write through one visible through the other); different
 paths stay distinct; a reopened path after the last handle drops still works (no stale
 cache poisoning); the rows-mode read-only cache codepath is unaffected.
+
 
 ## 2026-12-02 — `--fan-out` rejected by CLI parser (TAG-12 fan-out ladder)
 
