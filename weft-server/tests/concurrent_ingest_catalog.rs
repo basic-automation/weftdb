@@ -98,7 +98,7 @@ async fn ingest_with_retry(router: &Router, uri: &str, body: &serde_json::Value)
 		if attempt + 1 == INGEST_ATTEMPTS {
 			break;
 		}
-		let wait_ms = headers.get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok()).map_or(50, |secs| secs.saturating_mul(1000).max(10));
+		let wait_ms = headers.headers.get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok()).map_or(50, |secs| secs.saturating_mul(1000).max(10));
 		tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
 	}
 	(false, status, response_body)
