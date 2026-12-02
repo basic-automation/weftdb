@@ -125,7 +125,7 @@ jobs:
           mkdir -p "$SOAK_DIR"
           ./target/release/weft-bench soak-run \
             --name "$SOAK_NAME" \
-            --seed 0x5EED \
+            --seed 24301 \
             --duration-secs 900 \
             --ticks 900 \
             --window-ticks 120 \
