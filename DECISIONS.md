@@ -10951,3 +10951,92 @@ Why not a dedicated subcommand: the pattern was already established (flags → m
   under the #238 public-surface freeze.  This PR only pins connection/metadata-cache
   sharing behaviour for the write legs.
 
+## 2026-12-02 — coordinator decisions: a CI gate that blocks every route addition, a parked slice, and two anchor corrections
+
+### A. The OpenAPI baseline-gate contradiction is filed as #978 and it blocks every route addition
+
+Ambiguity: adding `POST /api/v1/storage/{aspect}/expire` (PR #975) trips two CI gates that cannot
+both pass. `scripts/ci/test_check_openapi_breaking.py` compares `compat/openapi/baseline/weftdb.json`
+to `compat/openapi/weftdb.json` byte-for-byte, so an unmoved baseline fails;
+`scripts/ci/check-baseline-control.py` exits 1 when the baseline digest differs from the base
+branch's, so a moved baseline also fails. `compat/openapi/baseline/README.md` says a human moves the
+baseline "deliberately ... in a PR that also bumps the version", and only `ecb0744` (FRE-18A) has
+ever done that.
+
+Choice: follow README steps 3-4 inside the PR **without a version bump** (a version bump is a release
+act the owner owns), state that in DECISIONS.md and the PR body, and leave the contradiction to #978
+with the `owner-action` label. PR #975 is held until #978 is resolved.
+
+Gotcha that cost an hour: regenerating the golden finished **after** the copy, so the baseline copy
+was stale and still passed its own digest check. Cut the baseline copy only after
+`WEFT_UPDATE_GOLDENS=1 cargo +1.99.0 test -p weft-server -j 2 --lib openapi` has finished, and verify
+with `cmp`. `weft-server/tests/snapshots/openapi.json` is read by no test, so its churn is noise.
+
+### B. SOA-17 is parked, owner-gated, not a slice
+
+`ROADMAP.md:160` (**SOA-17**, issue #338) needs `scripts/crash-soak.sh`, which does not exist.
+`docs/roadmap-notes.md` gates its calibration on two owner actions: moving the T7 drive
+`/mnt/weftbench` to 10 Gbps, and settling the beta-tag grammar - `TAG_RE` in
+`scripts/release/verify.sh` accepts only `vX.Y.Z` and `vX.Y.Z-rc.N`, so a beta tag would fail the
+release verifier. The library-side pieces are already in: `weft-bench/src/soak_client.rs` (SOA-3)
+implements `SoakServer` so `OpenLoopScheduler::run_with_server` drives a live server the way it
+drives `NullServer`, ingest lane only, refused at construction, and deliberately has no `--soak` flag
+because SOA-14/15/17 own how a soak launches. Recorded so the box is not mistaken for work in progress.
+
+### C. The interpolation-read claim needs correcting before it becomes a slice
+
+The line in `docs/research/resilience-gap-inventory.md:127` that "`MAX_KNOTS` is the sole brake" on a
+`GET .../interpolate` read is true of the **knot** side and incomplete as a hazard statement, and it
+was about to drive the wrong slice. Read on `origin/main` at `c385f67`:
+
+- Two caps already apply, both `422 result_too_large` carrying a `limit`
+  (`weft-server/src/stored_interpolate.rs:34-41`): the **output grid** at
+  `InterpolateConfig::max_output_points` (`MAX_INTERPOLATE_POINTS_ENV = "WEFT_MAX_INTERPOLATE_POINTS"`,
+  `weft-server/src/interpolate.rs:131`; default `MAX_INTERPOLATE_OUTPUT_POINTS` = 10,000,000, asserted
+  by the test at `weft-server/src/interpolate.rs:1482`), checked **before anything is read**; and the
+  **knots** at `weftdb/src/types/interpolate_range.rs:184`
+  (`pub const MAX_KNOTS: usize = 4 << 20;`), enforced by `stored_window_capped` (`:230` passes
+  `MAX_KNOTS`; `:243` raises `StoredWindowError::TooManyRows { aspect, lo, hi, rows, limit }`), which
+  the route maps to `ResultTooLarge` in `classify` (`weft-server/src/stored_interpolate.rs:134`).
+- So the residual exposure is **work done before the refusal**: the library reads the window's rows and
+  counts them only afterwards, so an oversized window still costs a scan up to the cap, and the
+  `margin` field is validated for nothing (`margin` defaults to `end - start`,
+  `weft-server/src/stored_interpolate.rs:174`). That is a scan-cost concern bounded by
+  `MAX_KNOTS`, not an unbounded read.
+- The "uncapped read" framing was also aimed at the wrong roadmap line: `ROADMAP.md:213`
+  **B-resilience** names *interpolation window extension*, a feature that **widens** the window when
+  stored density is low (`docs/research/resilience-gap-inventory.md:103-108`), not a cap. A cap-only
+  slice would tick nothing and could reintroduce the extrapolation the module docs refuse
+  (`weftdb/src/types/interpolate_range.rs:11-17`).
+- The freeze is softer than assumed: `SegmentStoreOptions` is `#[non_exhaustive]`
+  (`weftdb/src/types/segment_store.rs`, its read bounds `max_downsample_buckets` and `max_point_batch`
+  in the :418-508 region), so **adding** a field is additive under the #238 freeze, unlike changing an
+  existing signature.
+
+Choice: no cap slice now. The next B-resilience slice is an **evidence audit** of the write-retry half
+of `ROADMAP.md:213`, because "no retry/backoff" was only ever checked in `weft-orchestration/src` and
+is false in `weftdb`: `weftdb/src/types/database/connection.rs:70-87` (retry with exponential backoff
+and jitter, `max_attempts = 100`, about 30 s total, capped at 500 ms),
+`weftdb/src/types/database/inputs.rs:84` `queue_write_backoff(attempt)` used at :137 and :3496,
+`weftdb/src/types/database/outputs.rs:20`, `weftdb/src/types/index_txn.rs:18-20` (`MAX_RETRIES`),
+`weftdb/src/types/error.rs:49` ("Transient MVCC error (retryable)"), `weftdb/src/types/aspect.rs:451`.
+The audit decides whether that clause is already met and what is genuinely missing - the size-tiered
+write selector and the density-adaptive window extension.
+
+### D. Anchor corrections to an entry already on an open PR, and the rule they motivate
+
+PR #981's DECISIONS.md entry cites `weft-bench/src/main.rs:1810` as the place that
+"pushes `InputMode::FanOut` onto the modes vec". On `origin/main` at `c385f67` the push is
+`main.rs:1779` (`"--fan-out" => modes.push(InputMode::FanOut)`) and `main.rs:1810` is the
+`_ => return self.apply_knob(key, take_value)` catch-all. Its `finish()` anchor is also off: the
+builder method `fn finish(mut self, modes: &[InputMode])` is at `main.rs:1875` and the candidate list
+passed to `select_workload_mode` at `main.rs:1877` - the entry's "line 1877" happens to be right,
+while the 1810 citation is wrong by 31 lines. Note there is an unrelated free function
+`fn finish(cli: &Cli, report: &BenchReport)` at `main.rs:599`; a citation that gives only a method
+name can point at either.
+
+Rule, restated because it has now bitten twice: every line number written into DECISIONS.md is read
+from `git show origin/main:<path>` (or the branch's committed blob) at the time of writing, never
+from memory and never from the vendored `patches/**` tree, and a citation names the enclosing
+signature as well as the number.
+
