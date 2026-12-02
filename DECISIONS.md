@@ -10870,3 +10870,17 @@ Why:
 - **Issues #889 and #791 are NOT closed by this PR.** #889 is the clock-read inventory this slice starts, #791 is the overarching chrono-migration tracker. Phase B (Duration newtype), Phase C (Instant newtype, semver-breaking, #890), and Phase D (chrono purge, #891) remain.
 
 **Rejected.** Touching test files (they stay on chrono to avoid scope creep and re-testing); touching other crates (out of scope).
+
+## 2026-12-02 — `--fan-out` rejected by CLI parser (TAG-12 fan-out ladder)
+
+**Pre-existing bug.** `weft-bench --fan-out` was recognised by the flag parser (`apply_flag` at `main.rs:1810`, which pushes `InputMode::FanOut` onto the modes vec) but the `finish()` method never included `InputMode::FanOut` in the candidate list passed to `select_workload_mode` (line 1877). The mode selector found no flag set, defaulted to `InputMode::LineProtocol`, and then `validate_mode` demanded `--input <file.lp>`.
+
+**Chosen: add `InputMode::FanOut` to the selector list.** Four other self-generating modes (`Downsample`, `GapFill`, `Sparse`, `GpuMemory`, `GpuEconomics`, `Ingest`) were already present; `FanOut` was simply omitted by oversight.
+
+Why not a dedicated subcommand: the pattern was already established (flags → modes vec → selector), and a subcommand would have required a new parse path, help section, and test cases. Adding one entry to the existing tuple slice is the minimal fix.
+
+**Rejected:** refactoring the selector to iterate `InputMode` variants (widens scope); adding a dedicated `--fan-out` subcommand (same fix size, more new code).
+
+**Impact.** Without this fix, the fan-out ladder cannot be measured — the binary exits with a usage error. The fix enables the TAG-12B ladder run.
+
+**Basis.** Every line number was read from the committed source at `weft-bench/src/main.rs`. The fix was verified by building and running `weft-bench --fan-out` which produced all four rungs (1, 10, 100, 1000 series) with correct output-count gates.

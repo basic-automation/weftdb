@@ -157,6 +157,19 @@
       "measured": "2026-11-02",
       "reproducible_from_clone": true,
       "notes": "Pooled run from two separate full runs. Report and data committed in bench/reports/phase1-pooled/. Host is not priced cloud hardware, so no cost figure."
+    },
+    {
+      "id": "fan-out-2026-12-02",
+      "artifact": null,
+      "section": "Fan-out (tagged series reads)",
+      "kind": "reproducible",
+      "figures": ["**1.667 ms**", "**6.416 ms**", "**35.811 ms**", "**600.215 ms**"],
+      "source": "weft-bench/src/fan_out.rs",
+      "command": "nice -n 19 ./target/release/weft-bench --fan-out",
+      "dataset": "generated (1000 rows/series, seed 0x000F_01DA_70FF)",
+      "measured": "2026-12-02",
+      "reproducible_from_clone": true,
+      "notes": "AMD Ryzen 9 7950X3D (16 cores, 124 GB RAM), release profile (fat LTO, codegen-units=1), toolchain +1.99.0. 10 reps. A bug fix was required to make --fan-out actually work: InputMode::FanOut was omitted from the select_workload_mode candidates in main.rs. Reported as-is, with the fix in this commit; the fix does not change measurement method or defaults."
     }
   ]
 }
