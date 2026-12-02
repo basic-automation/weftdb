@@ -10896,3 +10896,24 @@ Why:
 - **Issues #889 and #791 are NOT closed by this PR.** #889 is the clock-read inventory this slice starts, #791 is the overarching chrono-migration tracker. Phase B (Duration newtype), Phase C (Instant newtype, semver-breaking, #890), and Phase D (chrono purge, #891) remain.
 
 **Rejected.** Touching test files (they stay on chrono to avoid scope creep and re-testing); touching other crates (out of scope).
+## 2026-12-01 — B-REST-1 (#878) hits the rc.1 OpenAPI baseline gate, and the two gates cannot both pass
+
+**Ambiguous.** `POST /api/v1/storage/{aspect}/expire` is additive, and `scripts/ci/check-openapi-breaking.py`
+exits 0 on it, but the `claims registry` job blocks it from two directions at once.
+`scripts/ci/test_check_openapi_breaking.py:114` asserts `compat/openapi/baseline/weftdb.json` is byte-identical to
+`compat/openapi/weftdb.json`, so an additive PR must copy the new spec onto the baseline; `scripts/ci/check-baseline-control.py`
+(run at `.github/workflows/ci.yml:208`) compares the baseline's sha256 against the **base ref's recorded digest** and exits 1
+whenever it differs, with no declaration mechanism in the code — the docstring's "bump with human review documented in the PR
+body" is aspirational. `compat/openapi/baseline/README.md:31-33` reserves baseline moves for "a human … in a PR that also bumps
+the version". PR #975 is the first route addition since the cut (`ecb0744`, FRE-18A, #839 is the only commit ever to touch the
+baseline; `41102d5` and `a76cfcf` predate it), so this contradiction has never been exercised before.
+
+**Chosen.** Follow `README.md` steps 3-4 in-PR — copy the regenerated spec onto the baseline and rewrite
+`weftdb.json.sha256` — and take **no version bump**: the baseline bump is a release act the owner owns, and the additive route
+should not smuggle one. The `claims registry` leg is therefore red by design (`check-baseline-control.py` exit 1: base digest
+`a5022e6108cc561752b767a3390529c3700e9e5b8ead0b44ae0ce10cddbb79fd`, local `f4da2d4c1273b71a66e51ab7c996318150eadb88ad53938af3a155c9465dd8a8`)
+and **PR #975 must not be merged** until the owner picks a resolution, filed as **#978**: either teach
+`check-baseline-control.py` to accept a classifier-verified declared non-breaking move, or make baseline moves an owner-only
+release step and say so next to the roadmap's endpoint items and the 1.0 surface freeze (#238). Not doing the alternative —
+editing the smoke test or the anti-tamper script to make a feature PR green — was rejected: those are the canaries that catch
+someone moving the baseline by accident, and loosening them from a feature branch is exactly the drift they exist to catch.

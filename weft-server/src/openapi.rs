@@ -256,7 +256,7 @@ fn operation_tag(id: &str) -> &'static str {
 			"Ingest"
 		} else if id.starts_with("storage_aspect_declare") {
 			"Declare"
-		} else if id.contains("reconcile") || id.contains("quarantine") || id.contains("squash") || id.contains("compact") || id.contains("fsck") {
+		} else if id.contains("reconcile") || id.contains("quarantine") || id.contains("squash") || id.contains("compact") || id.contains("fsck") || id.contains("expire") {
 			"Maintenance"
 		} else if id.contains("backup") || id.contains("restore") {
 			"Backup"

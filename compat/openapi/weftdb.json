@@ -12772,7 +12772,7 @@
         ],
         "summary": "Storage expire aspect",
         "tags": [
-          "Storage Reads"
+          "Maintenance"
         ],
         "x-weft-admission-class": "maintenance",
         "x-weft-audit": "attempt_outcome",
