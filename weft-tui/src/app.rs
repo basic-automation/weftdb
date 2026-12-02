@@ -2418,11 +2418,11 @@ mod tests {
 
 	/// A-B-A re-import regression (#970 follow-up): one `import_chunks` call with three
 	/// overlapping chunks — A (timestamps 0-4, value 1.5), then B (same timestamps,
-	/// value 3.0), then A again (byte-identical to the first chunk), chunk_size=5.
+	/// value 3.0), then A again (byte-identical to the first chunk), `chunk_size=5`.
 	///
 	/// The old shared-DatasetId code used one id for the whole call, so chunks 0 and 2
 	/// shared the same idempotency key and chunk 2 was absorbed by the legacy-seal ledger.
-	/// With per-chunk DatasetId identity (#803/#967) chunk 2 gets a fresh dataset id and
+	/// With per-chunk `DatasetId` identity (#803/#967) chunk 2 gets a fresh dataset id and
 	/// lands, overwriting B's values back to 1.5.
 	///
 	/// The assertion: reading back the persisted values shows A's 1.5 rather than B's 3.0,
@@ -2467,15 +2467,9 @@ mod tests {
 		// Chunks 0 and 2 are byte-identical: with per-chunk DatasetId both land;
 		// with the old shared id chunk 2 is absorbed.
 		let mut all_rows = Vec::with_capacity(15);
-		for row in rows_a.iter() {
-			all_rows.push(row.clone());
-		}
-		for row in rows_b.iter() {
-			all_rows.push(row.clone());
-		}
-		for row in rows_a.iter() {
-			all_rows.push(row.clone());
-		}
+		for row in &rows_a { all_rows.push(row.clone()); }
+		for row in &rows_b { all_rows.push(row.clone()); }
+		for row in &rows_a { all_rows.push(row.clone()); }
 
 		// Single import_chunks call — all 3 chunks processed with chunk_size=5.
 		import_chunks(&db, aspect_id, &all_rows, 5, &tx, &cancel).await?;
@@ -2492,7 +2486,7 @@ mod tests {
 		// With per-chunk DatasetId chunk 2 lands and overwrites B; with the old
 		// shared-id chunk 2 was absorbed and values stay at 3.0 (B).
 		let expected = BigDecimal::from_str("1.5").unwrap();
-		for (_, val) in stored.iter() {
+		for (_, val) in &stored {
 			assert!(val == &expected, "byte-identical chunk A did not overwrite B's values; got {val}");
 		}
 
