@@ -1,8 +1,9 @@
 # OpenAPI wire-compatibility baseline
 
 This directory holds the **rc.1 wire-compatibility baseline**
-(`weftdb.json`, a byte-identical copy of `../weftdb.json` as it was at
-the rc.1 freeze cut).
+(`weftdb.json`, a byte-identical copy of `../weftdb.json`). The baseline
+advances with the spec on classifier-verified non-breaking moves, and
+only moves with a version bump on breaking ones (see below).
 
 `scripts/ci/check-openapi-breaking.py` compares the live committed spec
 (`compat/openapi/weftdb.json`) against this baseline and classifies every
@@ -18,11 +19,30 @@ the digest.
 
 ## Moving the baseline
 
-A human moves the baseline deliberately by copying the current spec over
-it in a PR that also bumps the version.  That PR must say which breaking
-changes it accepts and why.
+There are two kinds of baseline move. Both start with steps 1–4 of the
+procedure below (edit, regenerate, copy, update the digest).
 
-### Bump procedure
+### Non-breaking advance (no version bump)
+
+When the classifier (`scripts/ci/check-openapi-breaking.py`) reports no
+breaking changes between the base branch's baseline and the new spec —
+the usual case for adding a route or an optional field — the move is
+accepted by `scripts/ci/check-baseline-control.py` with no version bump.
+The control verifies two things: (1) the baseline is a byte-identical
+copy of the committed spec, and (2) the classifier is clean against the
+base branch's baseline (issue #978). A PR that only adds routes follows
+steps 1–4 and 6.
+
+### Breaking move (version bump required)
+
+When the classifier reports breaking changes (a route removed or renamed,
+a required field changed, a type constraint tightened or loosened), the
+move needs the version-bump path: the PR must also bump the version in
+accordance with `docs/stability.md` (a breaking change requires a minor
+version bump pre-1.0) and say which breaking changes it accepts and why.
+The control exits 1 on such a move until the bump lands with it.
+
+### Procedure
 
 1. Edit the route definitions in `weft-server/src/openapi.rs`.
 2. Regenerate the committed spec:
@@ -37,7 +57,8 @@ changes it accepts and why.
    ```
    sha256sum compat/openapi/baseline/weftdb.json > compat/openapi/baseline/weftdb.json.sha256
    ```
-5. Bump the version in accordance with `docs/stability.md` (a breaking
-   change requires a minor version bump pre-1.0).
+5. Breaking moves only: bump the version in accordance with
+   `docs/stability.md` (a breaking change requires a minor version bump
+   pre-1.0).
 6. Commit all touched files in the same PR, and update this directory's
    entry in `docs/stability.md` if the freeze-cut date has moved.
