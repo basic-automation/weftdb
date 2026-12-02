@@ -10855,3 +10855,18 @@ Why:
 **Basis.** Every line number was read from the 60.0.0 tag over the API, and #11700's diff was read directly (`gh pr diff 11700 --repo apache/arrow-rs`) rather than inferred from its issue text.
 
 **Process failure worth keeping.** The pass-2 reviewer flagged both sentences as P1; this loop then recorded "P1 already fixed by my pushed commit" without checking the PR head, and the merge went ahead on that belief. Rule taken from it: confirm a review finding is fixed by reading the head or the merged blob, never by recalling a push.
+## 2026-12-01 — weftdb Phase A clock reads (CHRONO-1, #889)
+
+**Ambiguous.** Which production `Utc::now()` reads in the `weftdb` crate are pure clock reads (elapsed-time measurement or non-durable timestamp) and which carry on-disk wall-clock meaning that must match the semantics chrono provides.
+
+**Chosen.**
+- **7 production sites converted** (4 in `weftdb/src/types/database/pipeline.rs`, 3 in `weftdb/src/types/rows_mode.rs`, and the remaining in `weftdb/src/types/aspect.rs`). Each converted by calling `SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)`, either directly producing an `i64` millis for DB columns or converting back through `DateTime::from_timestamp_millis()` where the type `DateTime<Utc>` is forced by a public struct field.
+- **12 test-code sites** not touched (brief says do not change tests in this slice).
+- **4 pipeline.rs sites** (`save_pipeline_config`, `delete_pipeline` audit, `add_pipeline_dictionary`, `add_pipeline_detector`): timestamps stored as `i64` millis, directly replaced with `SystemTime`.
+- **aspect.rs sites**: `compress_with_progress` (6 reads for timing/progress), `compress_time_based_with_progress` (1 read for cutoff), `mark_dirty_region` (1 read for `marked_at`). The `DateTime<Utc>`-typed fields (`started_at`, `completed_at`, `time_range_start`, `time_range_end`) are constructed via `DateTime::from_timestamp_millis(...)`. The `marked_at` column stores `i64` millis and receives the raw value.
+- **rows_mode.rs `import_into`**: the `imported_at` RFC 3339 string is now built from a `SystemTime` read converted through `DateTime::from_timestamp_millis`.
+- **No Cargo.toml edits**, no public surface change, no new dependencies, no newtypes.
+- **Not attempted**: the 12 test-code `Utc::now()` sites, the 2 doc-comment examples in `lib.rs`.
+- **Issue #889 is NOT closed by this PR.** Phase B (Duration newtype), Phase C (Instant newtype), and Phase D (chrono purge) remain.
+
+**Rejected.** Touching test files (they stay on chrono to avoid scope creep and re-testing); touching other crates (out of scope).
