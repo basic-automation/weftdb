@@ -915,7 +915,7 @@ fn parse_soak_run_args(args: impl IntoIterator<Item = String>) -> Result<Command
 			"--name" => name = Some(tokens.next().ok_or("--name needs a value")?),
 			"--seed" => {
 				let val = tokens.next().ok_or("--seed needs a value")?;
-				seed = Some(val.parse::<u64>().map_err(|_| format!("--seed: expected a number, got `{val}`"))?);
+				seed = Some(parse_seed(&val)?);
 			}
 			"--duration-secs" => {
 				let val = tokens.next().ok_or("--duration-secs needs a value")?;
@@ -3073,6 +3073,41 @@ mod tests {
 		assert_eq!(cli.points, 120);
 		assert!((cli.missingness - 0.1).abs() < 1e-12);
 		assert!((cli.jitter - 0.0).abs() < f64::EPSILON);
+	}
+
+	/// The `soak-run` subcommand parser returns `Command::SoakRun`; pull the seed
+	/// out of it. Kept separate from `expect_run`, which rejects that command.
+	fn soak_seed(args: &[&str]) -> u64 {
+		// `soak-run` requires `--name` and `--ticks` (`--duration-secs` falls back to the
+		// default), and the tests below only exercise the `--seed` argument, so supply the
+		// rest here rather than repeating them at every call site.
+		let mut full: Vec<&str> = vec!["soak-run", "--name", "seed-977", "--ticks", "10", "--duration-secs", "60"];
+		full.extend(args.iter().copied());
+		match run_cli(&full).expect("soak-run args should parse") {
+			Command::SoakRun { seed, .. } => seed,
+			other => panic!("expected soak-run, got {other:?}"),
+		}
+	}
+
+	#[test]
+	fn soak_run_seed_accepts_decimal_and_hex_forms() {
+		// The two parser paths must agree on the forms they accept: the main
+		// parser has always taken decimal and 0x-hex, and the soak-run parser
+		// now goes through the same helper (issue #977).
+		assert_eq!(soak_seed(&["--name", "t", "--seed", "255", "--duration-secs", "60"]), 255);
+		assert_eq!(soak_seed(&["--name", "t", "--seed", "0xff", "--duration-secs", "60"]), 255);
+		assert_eq!(soak_seed(&["--name", "t", "--seed", "0xFF", "--duration-secs", "60"]), 255);
+		assert_eq!(expect_run(&["-s", "--seed", "0xff"]).seed, soak_seed(&["--name", "t", "--seed", "0xff", "--duration-secs", "60"]));
+	}
+
+	#[test]
+	fn soak_run_seed_rejects_values_the_main_parser_also_rejects() {
+		for bad in ["deadbeef", "-1", "abc", ""] {
+			let err = run_cli(&["soak-run", "--name", "t", "--seed", bad, "--duration-secs", "60"]).unwrap_err();
+			assert!(err.contains("--seed"), "`{bad}` must name the flag, got `{err}`");
+			let main_err = run_cli(&["-s", "--seed", bad]).unwrap_err();
+			assert!(main_err.contains("--seed"), "main parser must also reject `{bad}`");
+		}
 	}
 
 	#[test]
