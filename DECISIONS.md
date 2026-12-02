@@ -10836,13 +10836,13 @@ Why:
 
 **Pre-existing bug, not introduced by this PR.** The `soak.yml` workflow has always passed `--seed 0x5EED` to `weft-bench soak-run`. The bug was unreachable while every run died during the build step (exit 143 from runner reclamation). Run `46774614593` was the first to complete the build (8m11s with `lto=false`), which exposed the hex-literal rejection: `weft-bench: --seed: expected a number, got '0x5EED'`.
 
-**Root cause.** `weft-bench soak-run --seed` uses a CLI argument parser that accepts decimal integers or 0x-prefixed hex literals in its help text (`--seed <N>  Generator seed, decimal or 0x-hex`) but the actual parser rejects hex. This is a CLI-level defect in `weft-bench`'s flag internals.
+**Root cause.** `weft-bench soak-run --seed` has its own bespoke argument parser at `weft-bench/src/main.rs:906-947` that calls `val.parse::<u64>()` (line 918) instead of the shared `parse_seed()` (line 2226) which accepts `0x`-prefixed hex literals. The main `--seed` parser (help text at line 2754: `Generator seed, decimal or 0x-hex`) works correctly. This is a CLI-level defect specific to the soak-run subcommand's parser.
 
 **Chosen: fix the workflow to pass the decimal equivalent (24301) and do not patch weft-bench's CLI parser.**
 
 Why:
-1. The hex-to-decimal conversion is verified: `printf '%%d\n' 0x5EED` = 24301.
+1. The hex-to-decimal conversion is verified: `printf '%d\n' 0x5EED` = 24301.
 2. The soak seed is a fixed constant, not a user-configurable parameter. There is no scenario where a human reads the hex form and benefits from it — the seed is not documented to have semantic meaning (e.g. "5EED" = "seed" pun). Patching `weft-bench`'s parser to accept hex would be a larger change (Rust source, test, review) for zero operational benefit.
-3. The workflow is the canonical caller of this flag. No other CI job uses `--seed` with a hex literal. The `weft-bench` CLI defect is separately logged (no change made).
+3. The workflow is the canonical caller of this flag. No other CI job uses `--seed` with a hex literal. The `weft-bench` CLI defect is tracked as #977 (no change made in this PR — the soak-run parser is a separate review target).
 
 **Rejected:** patching `weft-bench` source (widens scope, zero benefit); removing the seed flag entirely (the soak uses it for deterministic synthetic data generation, which is desirable for reproducibility).
