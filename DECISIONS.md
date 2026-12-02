@@ -10931,3 +10931,23 @@ Why not a dedicated subcommand: the pattern was already established (flags → m
 **Impact.** Without this fix, the fan-out ladder cannot be measured — the binary exits with a usage error. The fix enables the TAG-12B ladder run.
 
 **Basis.** Every line number was read from the committed source at `weft-bench/src/main.rs`. The fix was verified by building and running `weft-bench --fan-out` which produced all four rungs (1, 10, 100, 1000 series) with correct output-count gates.
+
+## 2026-12-02 — CONNCACHE-873 pass 2: fmt leg and doc-comment softening (PR #980)
+
+- **fmt**: ran `cargo +nightly fmt -p weftdb` (nightly-specific options in `rustfmt.toml`:
+  `imports_granularity = "Crate"`, `group_imports = "StdExternalCrate"`,
+  `imports_layout = "Horizontal"`, `hard_tabs = true`, `tab_spaces = 8`;
+  stable `cargo fmt` silently skips those, so passing stable `--check` does not
+  prove CI will pass).  Only `weftdb/tests/conn_singleton_tests.rs` was touched;
+  `cargo +nightly fmt -p weftdb -- --check` is clean.
+- **Doc-comment softening**: the file-level comment now says "connection/metadata-cache
+  sharing tests" instead of "Per-path `turso::Database` singleton tests" and
+  explicitly notes that #873 remains open because of the #238 public-surface freeze.
+  The `rows_mode_cache_is_unaffected` doc comment changed "write-leg singleton"
+  to "write-leg connection cache".
+- **Tests**: `CARGO_TARGET_DIR=/mnt/deepmem/cargo-target nice cargo +1.99.0 test -p weftdb
+  --test conn_singleton_tests -j 2` — 4 passed, 0 failed, 0 ignored.
+- **#873 remains open** because the public `Database` struct cannot be singletonised
+  under the #238 public-surface freeze.  This PR only pins connection/metadata-cache
+  sharing behaviour for the write legs.
+

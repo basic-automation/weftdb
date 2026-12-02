@@ -1,15 +1,16 @@
-//! Per-path `turso::Database` singleton tests (issue #873).
+//! Per-path connection/metadata-cache sharing tests (issue #873).
 //!
 //! The process-wide `CONNECTION_DATABASES` cache in
 //! `weftdb/src/types/database/mod.rs` holds one `turso::Database` handle per
 //! resolved path for the write legs (`get_or_create_turso_database`). Two opens
-//! of the same path must return clones of the same Arc (`turso::Database` is one
+//! of the same path return clones of the same Arc (`turso::Database` is one
 //! `Arc<…>`, size-asserted), so a write through one is visible through the other
-//! without a reopen.
+//! without a reopen.  These tests pin connection/metadata-cache sharing only;
+//! the public `Database` struct itself is not a per-path singleton (issue #238
+//! blocks the public-surface change; #873 remains open).
 
 use anyhow::Result;
-use weftdb::database::traits::Connection;
-use weftdb::{close_idle_databases, Database, DatabaseStructure};
+use weftdb::{close_idle_databases, database::traits::Connection, Database, DatabaseStructure};
 
 /// Two opens of the same path return handles that share the same underlying
 /// database.  A write through handle 1 is visible through handle 2 without a
@@ -108,7 +109,7 @@ async fn reopen_after_close_still_works() -> Result<()> {
 }
 
 /// The rows-mode read-only cache (issue #871) is separate from the write-leg
-/// singleton: opening a path through the write cache does not affect the
+/// connection cache: opening a path through the write cache does not affect the
 /// rows-mode cache and vice versa, and a rows-mode read of the same path still
 /// opens its own handle (MVCC-isolated).
 ///
