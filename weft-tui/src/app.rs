@@ -2458,22 +2458,24 @@ mod tests {
 		let base = Utc.with_ymd_and_hms(2024, 6, 15, 0, 0, 0).unwrap();
 
 		// A = 5 rows at timestamps 0-4, value 1.5
-		let rows_a: Vec<InputMeasurement> = (0..5).map(|i|
-			InputMeasurement::new(base + Duration::seconds(i64::from(i)), BigDecimal::from_str("1.5").unwrap())
-		).collect();
+		let rows_a: Vec<InputMeasurement> = (0..5).map(|i| InputMeasurement::new(base + Duration::seconds(i64::from(i)), BigDecimal::from_str("1.5").unwrap())).collect();
 
 		// B = same 5 timestamps with value 3.0 ("overwrites A's timestamps")
-		let rows_b: Vec<InputMeasurement> = (0..5).map(|i|
-			InputMeasurement::new(base + Duration::seconds(i64::from(i)), BigDecimal::from_str("3.0").unwrap())
-		).collect();
+		let rows_b: Vec<InputMeasurement> = (0..5).map(|i| InputMeasurement::new(base + Duration::seconds(i64::from(i)), BigDecimal::from_str("3.0").unwrap())).collect();
 
 		// Concatenate A + B + A = 15 rows, chunk_size=5 → 3 chunks.
 		// Chunks 0 and 2 are byte-identical: with per-chunk DatasetId both land;
 		// with the old shared id chunk 2 is absorbed.
 		let mut all_rows = Vec::with_capacity(15);
-		for row in rows_a.iter() { all_rows.push(row.clone()); }
-		for row in rows_b.iter() { all_rows.push(row.clone()); }
-		for row in rows_a.iter() { all_rows.push(row.clone()); }
+		for row in rows_a.iter() {
+			all_rows.push(row.clone());
+		}
+		for row in rows_b.iter() {
+			all_rows.push(row.clone());
+		}
+		for row in rows_a.iter() {
+			all_rows.push(row.clone());
+		}
 
 		// Single import_chunks call — all 3 chunks processed with chunk_size=5.
 		import_chunks(&db, aspect_id, &all_rows, 5, &tx, &cancel).await?;
@@ -2481,12 +2483,7 @@ mod tests {
 		// Read the stored values back
 		let store = db.seal_store().await?;
 		let end_ts = base + Duration::seconds(4);
-		let stored = weftdb::legacy_seal::read_rows(
-			&store,
-			&aspect_id,
-			Some(base.timestamp_millis()),
-			Some(end_ts.timestamp_millis())
-		).await?;
+		let stored = weftdb::legacy_seal::read_rows(&store, &aspect_id, Some(base.timestamp_millis()), Some(end_ts.timestamp_millis())).await?;
 		drop(store);
 
 		// 5 unique timestamps after newer-wins reconciliation.
@@ -2496,8 +2493,7 @@ mod tests {
 		// shared-id chunk 2 was absorbed and values stay at 3.0 (B).
 		let expected = BigDecimal::from_str("1.5").unwrap();
 		for (_, val) in stored.iter() {
-			assert!(val == &expected,
-				"byte-identical chunk A did not overwrite B's values; got {val}");
+			assert!(val == &expected, "byte-identical chunk A did not overwrite B's values; got {val}");
 		}
 
 		drop(db);
