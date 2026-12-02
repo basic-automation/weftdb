@@ -1,0 +1,143 @@
+# Audit: Write retry, size-tiered selector & interpolation window extension
+
+**Date:** 2026-12-02. **Branch:** `loop/bres-audit` at commit `c385f67` (origin/main).
+**Scope:** ROADMAP.md:213 `B-resilience` — three clauses: write retry, size-tiered write selector, interpolation window extension. This audit covers all crates (`weftdb`, `weft-orchestration`, `weft-server`, SDKs).
+
+---
+
+## Method
+
+### Grep across all crates
+
+```
+$ git -C /mnt/deepmem/wt/bresaudit grep -n -i "backoff\|retry\|attempts\|retriable\|MAX_RETRIES\|max_attempts" origin/main -- 'weftdb/src'
+```
+48 hits across `weftdb/src/types/` — see the site table below.
+
+```
+$ git -C /mnt/deepmem/wt/bresaudit grep -n -i "backoff\|retry\|attempts\|retriable\|MAX_RETRIES\|max_attempts" origin/main -- 'weft-orchestration/src'
+```
+**(empty)** — zero retry/backoff sites exist in `weft-orchestration/src`.
+
+```
+$ git -C /mnt/deepmem/wt/bresaudit grep -n -i "backoff\|retry\|attempts" origin/main -- 'weft-server/src'
+```
+57 hits, all HTTP-level: `Retry-After` headers from `ApiError`, admission-control overloads, decode-breaker retries. No write-side client retry loop lives in `weft-server/src` — the server delegates to the library's ingest path which terminates in `weftdb`.
+
+```
+$ git -C /mnt/deepmem/wt/bresaudit grep -n -i "backoff\|retry\|attempts" origin/main -- '*.py' :!sdk/typescript* :!sdk/python*
+```
+1 hit: the Python SDK client retries read overloads (`Retry-After`) but explicitly **does not** retry writes (`client.py:153-154`: "Writes are never retried by the client").
+
+---
+
+## Site table: every retry/backoff site on origin/main
+
+| # | File | Line(s) | Enclosing function | What triggers a retry | Max attempts | Backoff shape | Jitter | Total budget | Bounded? | Error classes not retried |
+|---|------|---------|--------------------|----------------------|-------------|---------------|--------|-------------|----------|--------------------------|
+| 1 | `weftdb/src/types/database/connection.rs` | 70-89 | `begin_concurrent` | Turso transient error on `BEGIN CONCURRENT` | 100 | Exponential (10ms × 2^attempt, capped at 500ms) | Yes, `0..base/2` | ~30 seconds (comment) | Yes | Non-transient Turso errors |
+| 2 | `weftdb/src/types/database/connection.rs` | 151-166 | `begin_immediate` | Turso transient error on `BEGIN IMMEDIATE` | 100 | Exponential (10ms × 2^attempt, capped at 500ms) | Yes, `0..base/2` | ~30 seconds | Yes | Non-transient Turso errors |
+| 3 | `weftdb/src/types/database/inputs.rs` | 127-143 | `retry_queue_write` | MVCC write-write conflict, `BusySnapshot`, stale snapshot (transient MVCC error) | 10 (`QUEUE_WRITE_ATTEMPTS`) | Doubling 20ms → 500ms (`queue_write_backoff`) | Yes, `0..=base/2` | ~3 seconds (comment at `:17`) | Yes | Non-transient errors, persistent schema errors |
+| 4 | `weftdb/src/types/database/inputs.rs` | 144-150 | `retry_once_if_transient` | Transient MVCC error (write-write conflict or stale snapshot) | 2 (once + retry) | Fixed random delay 10–50ms | Yes, random within range | 10–50ms | Yes | Non-transient errors |
+| 5 | `weftdb/src/types/database/outputs.rs` | 20 | — (constant) | MVCC errors during concurrent compression | 3 (`MVCC_RETRIES` → `MAX_MVCC_RETRIES`) | Exponential, base 50ms (`MVCC_RETRY_BASE_DELAY_MS`) | Not explicit | ~350ms (1 + 2 + 4 × 50ms) | Yes | Non-transient errors |
+| 6 | `weftdb/src/types/index_txn.rs` | 18-20 | Module doc | MVCC conflict (`Busy`, `BusySnapshot`, write-write conflict) before COMMIT | Up to `MAX_RETRIES` (constant, with backoff per caller) | Backoff (exact shape depends on caller) | — | Caller-dependent | Yes | `Conflict` (precondition failed), `Definite`, `Ambiguous` (COMMIT error) |
+| 7 | `weftdb/src/types/error.rs` | 49 | `Error::TransientMvccError` variant | Marker variant tagged by the retry loop; errors without this tag never retry | — | — | — | — | — | All non-`TransientMvccError` variants |
+| 8 | `weftdb/src/types/aspect.rs` | 451 | `get_subject_name` | Read-only query — simple retry/backoff (no explicit transaction) | 1 (fall-through only) | None (no explicit retry loop visible; the comment describes a retry pattern on the query response) | — | — | N/A | Any error that the query returns permanently |
+| 9 | `weftdb/src/types/database/inputs.rs` | 2829-2844 | `enqueue_retrying` | MVCC write-write conflict with another write to the same queue entries | 10 (`QUEUE_WRITE_ATTEMPTS` via `retry_queue_write`) | Doubling 20ms → 500ms | Yes | ~3 seconds | Yes | Non-transient |
+| 10 | `weft-server/src` (various) | — | HTTP handlers | `503 overloaded`, `409 busy`, decode breaker, admission control | 1 (returns error to client) | None (client receives `Retry-After` header) | — | Per `Retry-After` value (operator-set or computed) | Yes | Semantic errors (not overload/busy) |
+
+### Sites 1–8 in detail
+
+**Site 1** (`begin_concurrent`, `connection.rs:70-89`): The pager transaction retry loop. Transient errors on `BEGIN CONCURRENT` retry up to 100 times with exponential backoff (10ms × 2^attempt capped at 500ms) plus jitter (`fastrand::u64(0..base/2)`). Comment states "~30 seconds total with backoff". Every 10th attempt is logged at debug level; final failure is an `error!` log and `anyhow` error.
+
+**Site 2** (`begin_immediate`, `connection.rs:151-166`): Identical structure to site 1 but for `BEGIN IMMEDIATE` (DDL path). 100 attempts, same exponential backoff and jitter.
+
+**Site 3** (`retry_queue_write`, `inputs.rs:127-143`): The queue-write transaction retry loop. Retries on transient MVCC errors only (`is_transient_mvcc_error`). `QUEUE_WRITE_ATTEMPTS=10`. Backoff per `queue_write_backoff(attempt)` which doubles from 20ms to 500ms with jitter. Total ~3 seconds per the module-level comment at `:17`.
+
+**Site 4** (`retry_once_if_transient`, `inputs.rs:144-150`): Used for dictionary registration — retries exactly once after a random 10–50ms delay on transient MVCC error.
+
+**Site 5** (`outputs.rs:20`): Compression-time MVCC retries — `MAX_MVCC_RETRIES=3`, `MVCC_RETRY_BASE_DELAY_MS=50` for exponential backoff during concurrent compression.
+
+**Site 6** (`index_txn.rs:18-20`): The `IndexTxn` module documentation classifies `Busy`, `BusySnapshot`, and write-write conflicts as retryable (nothing written). `Conflict` (precondition failed) is not retried — another writer got there first. `Ambiguous` (COMMIT error) means the transaction may be durable; the store write-poisons itself.
+
+**Site 7** (`error.rs:49`): `TransientMvccError` is the explicit `#[error("Transient MVCC error (retryable): {0}")]` variant, the marker every retry loop checks for.
+
+**Site 8** (`aspect.rs:451`): Comment "Read-only query with simple retry/backoff". The query itself has no explicit retry loop; the retry refers to the parent context which may re-issue the read on a fresh connection.
+
+### Sites found beyond the six listed in the brief
+
+Three additional retry patterns not in the original six-site list:
+- **`inputs.rs:2829-2844`** (`enqueue_retrying`): wraps `retry_queue_write` for queue entry enqueues with `QUEUE_WRITE_ATTEMPTS=10`.
+- **`inputs.rs:3475, 3504`** (`delete_all_queue_entries`): pruning unread queues — per-chunk deletes retry on MVCC conflict up to `QUEUE_WRITE_ATTEMPTS` times.
+- **`weftdb/src/types/backup.rs:849`**: doc comment about retrying after final fsync of `root`.
+
+### No retry in `weft-orchestration/src`
+
+The grep for `backoff\|retry\|attempts\|retriable\|MAX_RETRIES\|max_attempts` returned zero results in `weft-orchestration/src`. Orchestration tasks do not retry writes; they submit them to the store (which has the retry loops above) and handle failures by reporting them upward.
+
+---
+
+## Verdict
+
+### 1. Write retry — **implemented** (at the pager/queue-write layer, not at the HTTP client level)
+
+Write retry exists at every layer of the write path inside `weftdb`:
+
+| Layer | Retry present? | Where | Details |
+|-------|---------------|-------|---------|
+| Pager transaction (`BEGIN CONCURRENT`, `BEGIN IMMEDIATE`) | Yes | `connection.rs:70-89`, `:151-166` | 100 attempts, exponential backoff with jitter, ~30s budget |
+| Queue write transaction | Yes | `inputs.rs:127-143` | `retry_queue_write` — 10 attempts, MVCC-conflict-only, ~3s budget |
+| Dictionary registration | Yes | `inputs.rs:144-150` | `retry_once_if_transient` — 1 retry, 10–50ms random delay |
+| Index transaction (segment index) | Yes | `index_txn.rs:18-20` | Per-caller `MAX_RETRIES` with backoff |
+| HTTP ingest (client-side retry) | **No** | `weft-server/src/ingest.rs` | Server returns `Retry-After`; client is expected to replay with idempotency key |
+| Orchestration task retry | **No** | `weft-orchestration/src` | Zero retry/backoff sites |
+
+The Python SDK explicitly documents that writes are never retried by the client (`client.py:153-154`). Every other write-side retry lives inside `weftdb`'s own pager, queue, and index transaction layers. The roadmap's "write retry" clause is **satisfied** at the library/database layer.
+
+### 2. Size-tiered write selector — **absent**
+
+No mechanism selects a different write path, encoding, frame target, or concurrency limit based on batch size, segment size, or series cardinality.
+
+| Check point | Evidence |
+|------------|----------|
+| Four HTTP ingest routes | Each calls its own inner handler (ingest.rs:888, 1087, 1263, 1365); all four build the same `IngestTarget`; no tier exists |
+| `SegmentStore::ingest` | Single entry point at `weftdb/src/types/segment_store/seal.rs:658`; no size-tier dispatch |
+| Frame target | `MAX_ENCODED_FRAME_BYTES = 128 MiB` (`weftdb/src/types/ingest.rs:53`), no per-tier override |
+| Chunking | `chunk_ingest_rows` (`segment_store.rs:1200`) splits by timestamp boundaries when encoded > frame target, not by batch size or series count |
+| Compaction | `reconcile_overlaps`, `squash_aspect_to_target_rows` — no per-size strategy |
+| Server-level ceilings | `IngestConfig.body_bytes`, `inflight_bytes`, `rows`, `decoded_bytes`, `body_timeout_secs` — same limits for every batch; no small-batch fast path |
+| Env overrides | None of the `WEFT_SEGMENT_*` or `WEFT_INGEST_*` env vars selects a size class |
+| Public-surface note | Issue #238 freezes any new public API item. A size-tiered selector that adds fields to `SegmentStoreOptions` (a `#[non_exhaustive]` struct) would be additive under the freeze. |
+
+**Verdict: genuinely missing.** The roadmap line cannot be ticked for this clause.
+
+### 3. Interpolation window extension — **partially bounded (two caps), but no adaptive extension**
+
+| Property | Current state |
+|----------|--------------|
+| Output grid cap | `WEFT_MAX_INTERPOLATE_POINTS` (default 10,000,000), checked **before** the read at `stored_interpolate.rs:178-190` via `interpolator.run_f64(&[], &[], from, to)` — `422 result_too_large` with `limit` |
+| Knot cap | `MAX_KNOTS = 4 << 20` (~4M), checked inside `stored_window_capped` at `interpolate_range.rs:243-246` — `422 result_too_large` with `limit` |
+| Margin validation | None — no bounds check on the `margin` field at `stored_interpolate.rs:174`. Neither `SegmentStoreOptions` nor `ReadLimits` carry an interpolation-specific knot bound |
+| Adaptive/density-based extension | Absent — no mechanism widens the margin when stored density is low |
+| Retry on `TooManyRows` or `NoSample` | Absent — `StoredWindowError` variants at `interpolate_range.rs:190-214` have no retry trigger |
+| Public-surface note | `SegmentStore::interpolate_range` and `interpolate_range_f64` are `pub` methods, frozen under issue #238 |
+
+The current behaviour: **no density-adaptive extension, and the read is bounded by two caps that fire after the rows are fetched**:
+
+1. The output grid is sized and capped by `InterpolateConfig::max_output_points` (`WEFT_MAX_INTERPOLATE_POINTS`, default 10M) — checked **before** any stored rows are read at `stored_interpolate.rs:178-190`. This prevents allocating an oversized output.
+2. The stored knot count is capped by `MAX_KNOTS` (4M) — checked **during** the read inside `stored_window_capped` at `interpolate_range.rs:243-246`. This prevents allocating an oversized knot buffer.
+
+The residual exposure: the database scan that fetches the rows for the window happens *before* the `TooManyRows` check. If the window covers many sparse pages, the I/O cost is paid before the refusal. A true "extension" mechanism would adapt the margin to match the available density, avoiding both the scan cost and the error.
+
+**Verdict: the two caps exist (output before read, knots during read), but no adaptive extension. Not tickable for the "extension" clause.**
+
+---
+
+## Follow-up issues
+
+| Issue | Title | Labels |
+|-------|-------|--------|
+| — | Size-tiered write selector | `enhancement`, `roadmap` |
+| — | Interpolation window extension (density-adaptive margin) | `enhancement`, `roadmap` |
+
+Neither issue touches the public API surface in a breaking way — `SegmentStoreOptions` is `#[non_exhaustive]` and could carry new fields.

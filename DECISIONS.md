@@ -10884,3 +10884,22 @@ Why not a dedicated subcommand: the pattern was already established (flags → m
 **Impact.** Without this fix, the fan-out ladder cannot be measured — the binary exits with a usage error. The fix enables the TAG-12B ladder run.
 
 **Basis.** Every line number was read from the committed source at `weft-bench/src/main.rs`. The fix was verified by building and running `weft-bench --fan-out` which produced all four rungs (1, 10, 100, 1000 series) with correct output-count gates.
+
+## 2026-12-02 — B-resilience evidence audit (docs/research/write-retry-audit.md)
+
+**Slice:** B-RES-AUDIT (docs-only). Branch: `loop/bres-audit` at `c385f67`.
+
+**Files changed:**
+- `docs/research/write-retry-audit.md` — new audit document with site table and three verdicts
+- `docs/research/resilience-gap-inventory.md` — erratum on line 127 and section 2.4 (second cap `WEFT_MAX_INTERPOLATE_POINTS` was missing from description)
+- `ROADMAP.md:213` — annotated with audit date and per-clause status; box left unticked
+- `DECISIONS.md` — this entry
+
+**Verdict:**
+1. Write retry: **implemented** at pager, queue-write, and index-transaction layers inside weftdb; absent at the HTTP client level (Python SDK explicitly does not retry writes).
+2. Size-tiered write selector: **absent**. Every write path uses the same frame target and concurrency regardless of batch size or cardinality.
+3. Interpolation window extension: **partially bounded** (two caps — output-grid `WEFT_MAX_INTERPOLATE_POINTS` before any read, and knot `MAX_KNOTS` during the read) but no adaptive/density-based extension exists.
+
+**Follow-up issues filed:** (two enhancement/roadmap issues for the absent clauses).
+**Note:** The `[non_exhaustive]` issue applies: `SegmentStoreOptions` can carry new additive fields under the #238 freeze. No library API changes proposed.
+
