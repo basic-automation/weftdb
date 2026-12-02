@@ -1,7 +1,8 @@
 //! Pipeline persistence implementation for Database.
 
+use std::time::SystemTime;
+
 use anyhow::Result;
-use chrono::Utc;
 
 use crate::{
 	database::traits::{
@@ -20,7 +21,7 @@ impl PipelineInputs for Database {
 			let conn = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
 			drop(db);
 
-			let now = Utc::now().timestamp_millis();
+			let now = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX);
 			let spline_str = serde_json::to_string(&config.spline_method).map_err(|e| Error::DatabaseError(format!("Failed to serialize spline method: {e}")))?;
 			let batch_size_i64 = i64::try_from(config.batch_size).map_err(|e| Error::DatabaseError(format!("Batch size too large: {e}")))?;
 
@@ -96,7 +97,7 @@ impl PipelineInputs for Database {
 				let last_run_millis: Option<i64> = row.get(0).ok();
 				let run_count: i64 = row.get(1).map_err(|e| Error::DatabaseError(format!("Failed to get run_count for audit: {e}")))?;
 				let version: i64 = row.get(2).map_err(|e| Error::DatabaseError(format!("Failed to get version for audit: {e}")))?;
-				let deleted_at = Utc::now().timestamp_millis();
+				let deleted_at = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX);
 
 				let audit_sql = "INSERT INTO pipeline_delete_audit (deleted_at, last_run, run_count, version) VALUES (?, ?, ?, ?)";
 				conn.as_ref().execute(audit_sql, turso::params![deleted_at, last_run_millis, run_count, version]).await.map_err(|e| Error::DatabaseError(format!("Failed to insert pipeline delete audit: {e}")))?;
@@ -129,7 +130,7 @@ impl PipelineInputs for Database {
 			let conn = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
 			drop(db);
 
-			let now = Utc::now().timestamp_millis();
+			let now = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX);
 
 			// Check if already exists (application-level guard for a friendly error message;
 			// the unique index is the store-level enforcement)
@@ -185,7 +186,7 @@ impl PipelineInputs for Database {
 			let conn = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
 			drop(db);
 
-			let now = Utc::now().timestamp_millis();
+			let now = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX);
 			let detector_type_str = serde_json::to_string(metadata.detector_type()).map_err(|e| Error::DatabaseError(format!("Failed to serialize detector type: {e}")))?;
 
 			// Delete existing then insert (simpler than upsert for text primary key in MVCC)

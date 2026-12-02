@@ -1,4 +1,4 @@
-use std::{collections::HashMap, fmt::Display, str::FromStr};
+use std::{collections::HashMap, fmt::Display, str::FromStr, time::SystemTime};
 
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
@@ -2003,18 +2003,23 @@ impl Aspect {
 	/// - No compression config is set for this aspect
 	/// - Database operations fail
 	/// - Compression algorithm fails
+	///
+	/// # Panics
+	/// Panics if the system clock reads before the Unix epoch.
 	#[instrument(skip(self, database, progress_callback))]
 	pub async fn compress_with_progress(&mut self, database: &Database, progress_callback: Option<crate::compression::ProgressCallback>) -> Result<crate::compression::DetailedCompressionSummary> {
 		use crate::{
 			compression::{size, CompressionPhase, CompressionProgress, CompressionSummary, DetailedCompressionSummary, TierCompressionResult}, database::traits::Outputs
 		};
 
-		let started_at = chrono::Utc::now();
+		let now_ms = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX);
+		let started_at = chrono::DateTime::from_timestamp_millis(now_ms).unwrap_or_default();
 		let config = self.compression_config().cloned().ok_or_else(|| anyhow::anyhow!("No compression config set for this aspect"))?;
 
 		if !config.enabled {
 			tracing::info!("Compression is disabled for this aspect");
-			return Ok(DetailedCompressionSummary { summary: CompressionSummary::default(), tier_results: Vec::new(), started_at, completed_at: chrono::Utc::now(), total_duration_ms: 0 });
+			let completed_at = chrono::DateTime::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default();
+			return Ok(DetailedCompressionSummary { summary: CompressionSummary::default(), tier_results: Vec::new(), started_at, completed_at, total_duration_ms: 0 });
 		}
 
 		// Refuse when the aspect is seal-backed: compress reads from the seal
@@ -2026,7 +2031,9 @@ impl Aspect {
 
 		// Report initialization
 		if let Some(ref cb) = progress_callback {
-			cb(CompressionProgress { phase: CompressionPhase::Initializing, current_tier: 0, total_tiers: 0, aggressiveness: 0.0, time_range_start: chrono::Utc::now(), time_range_end: chrono::Utc::now() });
+			let progress_now_ms = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX);
+			let progress_now = chrono::DateTime::from_timestamp_millis(progress_now_ms).unwrap_or_default();
+			cb(CompressionProgress { phase: CompressionPhase::Initializing, current_tier: 0, total_tiers: 0, aggressiveness: 0.0, time_range_start: progress_now, time_range_end: progress_now });
 		}
 
 		let mut summary = CompressionSummary::default();
@@ -2059,7 +2066,9 @@ impl Aspect {
 
 		// Report finalizing
 		if let Some(ref cb) = progress_callback {
-			cb(CompressionProgress { phase: CompressionPhase::Finalizing, current_tier: 0, total_tiers: 0, aggressiveness: 0.0, time_range_start: chrono::Utc::now(), time_range_end: chrono::Utc::now() });
+			let progress_now2_ms = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX);
+			let progress_now2 = chrono::DateTime::from_timestamp_millis(progress_now2_ms).unwrap_or_default();
+			cb(CompressionProgress { phase: CompressionPhase::Finalizing, current_tier: 0, total_tiers: 0, aggressiveness: 0.0, time_range_start: progress_now2, time_range_end: progress_now2 });
 		}
 
 		// Calculate totals
@@ -2069,7 +2078,8 @@ impl Aspect {
 		let final_count = database.get_measurements_count(&self.id).await?;
 		summary.final_size_bytes = size::SizeEstimate::from_count(final_count).best_estimate();
 
-		let completed_at = chrono::Utc::now();
+		let completed_ms = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX);
+		let completed_at = chrono::DateTime::from_timestamp_millis(completed_ms).unwrap_or_default();
 		let total_duration_ms = (completed_at - started_at).num_milliseconds().max(0).cast_unsigned();
 
 		// Report complete
@@ -2104,7 +2114,7 @@ impl Aspect {
 	async fn compress_time_based_with_progress(&self, database: &Database, time_config: &crate::compression::TimeBasedCompressionConfig, config: &CompressionConfig, progress_callback: Option<crate::compression::ProgressCallback>) -> Result<(Vec<crate::compression::CompressionResult>, Vec<crate::compression::TierCompressionResult>)> {
 		use crate::compression::{calculate_tier_aggressiveness, CompressionPhase, CompressionProgress, TierCompressionResult};
 
-		let now = chrono::Utc::now();
+		let now = chrono::DateTime::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default();
 		let pure_cutoff = now - time_config.pure_duration;
 
 		// Get the earliest measurement timestamp
@@ -2437,6 +2447,9 @@ impl Aspect {
 	/// * `region_end` - End of the dirty region
 	/// * `reason` - Why the region was marked dirty
 	///
+	/// # Panics
+	/// Panics if the system clock reads before the Unix epoch.
+	///
 	/// # Errors
 	/// Returns an error if database operations fail
 	#[instrument(skip(self))]
@@ -2444,10 +2457,10 @@ impl Aspect {
 		let db = self.measurements().await?;
 		let conn = Database::begin_concurrent(&db, &self.measurements_path, None).await?;
 
-		let now = chrono::Utc::now();
+		let now_ms = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX);
 
 		// Insert the dirty region
-		conn.as_ref().execute("INSERT INTO dirty_regions (region_start, region_end, marked_at, reason) VALUES (?, ?, ?, ?)", turso::params![region_start.timestamp_millis(), region_end.timestamp_millis(), now.timestamp_millis(), reason.to_string(),]).await?;
+		conn.as_ref().execute("INSERT INTO dirty_regions (region_start, region_end, marked_at, reason) VALUES (?, ?, ?, ?)", turso::params![region_start.timestamp_millis(), region_end.timestamp_millis(), now_ms, reason.to_string(),]).await?;
 
 		// Update dirty_regions_count in compression_state
 		conn.as_ref().execute("UPDATE compression_state SET dirty_regions_count = (SELECT COUNT(*) FROM dirty_regions) WHERE id = 1", turso::params![]).await?;

@@ -120,12 +120,11 @@
 //! what it could not read.
 
 use std::{
-	collections::HashMap, num::NonZeroUsize, path::{Path, PathBuf}, str::FromStr, sync::LazyLock
+	collections::HashMap, num::NonZeroUsize, path::{Path, PathBuf}, str::FromStr, sync::LazyLock, time::SystemTime
 };
 
 use anyhow::{bail, Context, Result};
 use bigdecimal::BigDecimal;
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use thiserror::Error as ThisError;
 use turso::{Builder, Value};
@@ -1113,6 +1112,9 @@ async fn write_import_record(store: &SegmentStore, record: &ImportRecord) -> Res
 /// refuses on [`AspectNotEmpty`](RowsModeError::AspectNotEmpty), naming the aspect it
 /// stopped on, rather than writing the tree's rows a second time. Freeing them is FRE-01's
 /// rollback boundary, which is why no half-write is cleaned up here.
+///
+/// # Panics
+/// Panics if the system clock reads before the Unix epoch.
 pub async fn import_into(store: &SegmentStore, tree: &Path, subject: &str, rows_per_segment: NonZeroUsize) -> Result<ImportRecord> {
 	let rows_per_segment = rows_per_segment.get();
 	if store.subject() != subject {
@@ -1176,7 +1178,8 @@ pub async fn import_into(store: &SegmentStore, tree: &Path, subject: &str, rows_
 	// The record speaks for this scope: it lists what stayed in the tree under this
 	// subject's directory, and the tree-level files, and not another subject's series.
 	let not_carried = legacy.not_carried.iter().filter(|entry| entry.path.split_once('/').is_none_or(|(head, _)| head == subject)).cloned().collect();
-	let record = ImportRecord { source: tree.display().to_string(), database: legacy.database.clone(), subject: subject.to_string(), timestamp_unit: TIMESTAMP_UNIT.to_string(), rows_per_segment, aspects: imported, not_carried, imported_at: Utc::now().to_rfc3339() };
+	let imported_at_ms = i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX);
+	let record = ImportRecord { source: tree.display().to_string(), database: legacy.database.clone(), subject: subject.to_string(), timestamp_unit: TIMESTAMP_UNIT.to_string(), rows_per_segment, aspects: imported, not_carried, imported_at: chrono::DateTime::from_timestamp_millis(imported_at_ms).unwrap_or_default().to_rfc3339() };
 	write_import_record(store, &record).await?;
 	Ok(record)
 }
