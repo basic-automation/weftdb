@@ -1378,7 +1378,7 @@ mod tests {
 		// Seal old rows from 1970 — well outside a 10-second TTL under any wall clock.
 		store.seal("price", &schema, &[60, 70, 79], &["1".parse().unwrap(), "2".parse().unwrap(), "3".parse().unwrap()]).await.unwrap();
 		// Seal recent rows 3—1 seconds ago — inside the 10-second TTL.
-		let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+		let now_s = i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()).expect("seconds since the epoch fit in i64");
 		store.seal("price", &schema, &[now_s - 3, now_s - 2, now_s - 1], &["4".parse().unwrap(), "5".parse().unwrap(), "6".parse().unwrap()]).await.unwrap();
 		let router = app_with_state(AppState::new().with_store(store.clone()));
 		let response = router.oneshot(Request::builder().method("POST").uri("/api/v1/storage/price/expire").body(Body::empty()).unwrap()).await.unwrap();
@@ -1411,7 +1411,10 @@ mod tests {
 		let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
 		assert_eq!(body["rows_expired"], 0, "{body}");
 		assert_eq!(body["segments_dropped"], 0, "{body}");
-		assert!(body["aspects_cleaned"].as_array().map_or(true, |a| a.is_empty()), "no TTL, no aspect is reported as cleaned: {body}");
+		let cleaned = body["aspects_cleaned"].as_array().cloned().unwrap_or_default();
+		assert!(cleaned.is_empty(), "no TTL, no aspect is reported as cleaned: {body}");
+		drop(store);
+		dir.close().unwrap();
 	}
 
 	/// B-REST-1 (#878): the expire endpoint is refused when the memory budget
@@ -1437,12 +1440,14 @@ mod tests {
 	async fn expire_aspect_endpoint_undeclared_aspect_is_not_found() {
 		let dir = TempDir::new().unwrap();
 		let store = store_with_declared_f64(&dir, "price").await;
-		let router = app_with_state(AppState::new().with_store(store));
+		let router = app_with_state(AppState::new().with_store(store.clone()));
 		let response = router.oneshot(Request::builder().method("POST").uri("/api/v1/storage/nope/expire").body(Body::empty()).unwrap()).await.unwrap();
 		let status = response.status();
 		assert_eq!(status, StatusCode::NOT_FOUND);
 		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
 		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
 		assert_eq!(json["code"], "aspect_not_found", "body: {json}");
+		drop(store);
+		dir.close().unwrap();
 	}
 }
