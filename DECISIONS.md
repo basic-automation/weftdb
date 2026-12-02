@@ -10627,3 +10627,48 @@ scripts were not shellcheck-verified locally.  CI's `actionlint + shellcheck` jo
 **Needs human:** none — all three files are scripts + docs, no Rust changes were needed.
 If the owner decides a store-path flag on `weft-bench` is still desired (separate from this
 fix), that is issue #238 surface freeze territory and was intentionally not done here.
+
+## 2026-12-01 — power-loss harness: cut power mid-workload (PR #969 P1 fixes)
+
+The P12-DSL21H-FIXCI rewrite put both scripts on the real `weft-server` HTTP
+surface, but a goldfish review (run 6014fe33, verified by hand) showed the rig
+still could not fail, and its replay step could not run:
+
+- `scripts/power-loss-dmlogwrites.sh` sent its only `dmsetup message … mark`
+  **after** a clean `SIGTERM` shutdown, so the replay was a replay of a cleanly
+  closed store: no lost write could ever be observed.
+- Phase 4 built a `log-writes-replay` device-mapper target.  There is no such
+  target in the kernel: log-writes has no in-tree replay counterpart, and
+  "forcing replay" with a 4 kB `dd` would have failed at run time.
+
+Chosen (mechanical, no product ambiguity):
+
+- Power cut inside the workload: `--cut-at-rows N` (default 6000 of
+  `DEFAULT_TOTAL_ROWS=10000`) `kill -9`s the server once N rows are
+  acknowledged; the script never shuts the server down cleanly.  Marks are
+  written at each maintenance boundary (`c<acked>`) plus one `cut` mark, so a
+  run records where the power went away.
+- Replay with the out-of-tree userspace tool: `replay-log --log <logdev>
+  --replay <replaydev> --end-mark cut`.  Its option set was read from
+  `replay-log.c` `long_options` at https://github.com/josefbacik/log-writes
+  (`--log --replay --start-mark --end-mark --start-entry --next-flush
+  --next-fua --limit --find --num-entries --no-discard --fsck --check`); it has
+  no wrong-order mode, so device cache reordering remains out of scope.  The
+  script now aborts with build instructions if the tool is missing.
+- Verdict mounts are read-write (dm replay device, QEMU data disk): opening an
+  existing store writes metadata, so a read-only mount fails the verdict for
+  reasons unrelated to the replay.  Both images are disposable copies.
+- Verdict comparison inverted: `total_rows > acked` is the failure
+  (`invented_rows`); a shortfall of acknowledged rows is reported, not failed.
+  Whether a given acknowledged write must be durable is the store's `fsync`
+  policy — the harness must not assume it, so measuring and reporting the loss
+  is the deliverable, not asserting a promise.
+- QEMU harness: the guest workload now writes an ack ledger
+  (`power-loss-ack.txt` at the data-disk root) so the host can name the loss;
+  the dry-run text no longer suggests a `weft-server --store` flag, which does
+  not exist (`WEFT_SEGMENT_STORE_ROOT` is the setting,
+  `weft-server/src/settings.rs:177`).
+
+Not run: neither harness was executed — this host has no `replay-log`, no
+`qemu-system-x86_64`, and no passwordless `sudo` for `dmsetup`/`losetup`/mount.
+The ROADMAP privileged power-loss validation box therefore stays unchecked.

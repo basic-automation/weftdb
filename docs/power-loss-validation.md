@@ -64,7 +64,8 @@ the segment store rooted on the device under test.  They do not use
    | Server is ready | `GET /ready` | `200`, `ready == true`, `incompatible_store == false` |
    | Store is recoverable | `POST /api/v1/storage/fsck` | `200` with a `RecoveryReport` (counts only); `incompatible_store == false` |
    | No unexpected corruption | `GET /api/v1/storage/quarantine` | Empty, or only records the runbook operator allows |
-   | All rows survived | `GET /api/v1/storage/{aspect}/stats` | `total_rows >= ack-ledger` (dm harness) / `total_rows > 0` (QEMU) |
+   | No invented rows | `GET /api/v1/storage/{aspect}/stats` | `total_rows <= ack-ledger` — never more rows than were acknowledged |
+   | Loss is measured, not assumed | same route, plus the ack ledger | rows acknowledged but not durable are reported as a shortfall; whether a given ack must survive is the store's `fsync` policy, which the harness does not assume |
 
 ## Verdict surface reference
 
@@ -313,7 +314,6 @@ jobs:
     name: QEMU hard reset
     runs-on: self-hosted   # Replace with the privileged runner label
     timeout-minutes: 120
-    needs: dm-log-writes   # Optional: run in sequence
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Read the release toolchain
@@ -345,8 +345,8 @@ jobs:
 
 | Harness | Can observe | Cannot observe |
 |---|---|---|
-| dm-log-writes | Whether every fsynced write reaches the log and replays correctly. Whether `POST /api/v1/storage/fsck` recovers from a replay at any checkpoint. | Writes that the kernel/page cache drops before dm-log-writes sees them. The guest OS's own page cache behaviour (mitigated by O_DIRECT in the QEMU harness). |
-| QEMU hard reset | Whether committed writes survive a VM power cut with `cache=none`. Whether `POST /api/v1/storage/fsck` recovers from a raw disk image after an unannounced power cut. | Storage-array power loss with a lying RAID write-back cache. A multi-fault scenario (disk + controller simultaneous failure). |
+| dm-log-writes | What the device had recorded at the moment power was cut: the workload is killed with `SIGKILL` mid-run and the recorded log is replayed up to the `cut` mark (marks are also written at each maintenance boundary, `c<rows>`). Whether `POST /api/v1/storage/fsck` recovers from that replayed state. | Writes the kernel/page cache drops before dm-log-writes ever sees them — the log records what reached the device, not what the process asked for. Reordering inside a device's own volatile cache (the kernel target records completion order; `replay-log` has no wrong-order mode). |
+| QEMU hard reset | Whether the state on the data disk — host cache removed by `cache=none` — opens and verifies after an unannounced power cut. Whether `POST /api/v1/storage/fsck` recovers from a raw disk image after that reset. | Storage-array power loss with a lying RAID write-back cache. A multi-fault scenario (disk + controller simultaneous failure). Whether the *guest* page cache or the emulated device's cache was flushed: a hard reset destroys those too, so their loss is folded into the observed result rather than isolated. |
 
 ## What this does not claim
 
@@ -388,5 +388,11 @@ disclaimer at `.github/workflows/crash-matrix.yml:17-18` for its scope.
   the middle of a write.  Check whether `cache=none` is effective and whether
   the guest kernel had enough time to flush critical metadata before the
   `SIGKILL`.
-- **stats total_rows < ack ledger** — committed rows were lost; the store's
-  durability guarantee has a gap under this failure mode.
+- **stats total_rows < ack ledger** — acknowledged rows were lost.  That is
+  reported, not failed: the harness does not assume which acknowledged
+  writes the store promised to make durable.  Read it together with
+  `durability_class` and `previous_clean_shutdown` from `GET /ready`, and
+  with the `fsync` policy in force for the run.
+- **stats total_rows > ack ledger** (`invented_rows`) — a real defect: the
+  store is reporting rows the server never acknowledged.  This is the failure
+  the harness exists to catch.

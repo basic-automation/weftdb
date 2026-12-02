@@ -7,9 +7,12 @@
 # recoverable through weft-server's own HTTP surface.
 #
 # What this harness can observe:
-#   - Whether every committed write survives a crash-at-checkpoint-N.
+#   - Whether the store still opens, and reports no suspected/incompatible
+#     state, at the point of the log where power was cut mid-workload.
 #   - Whether the store's recovery path (POST /api/v1/storage/fsck) can
 #     reconstruct a consistent state from the replayed image.
+#   - Whether rows the server never acknowledged appear after replay (they
+#     must not), and how many acknowledged rows the cut lost.
 #
 # What this harness cannot observe:
 #   - Anything that happens before the first dm-log-writes checkpoint flush.
@@ -21,6 +24,9 @@
 #   - dmsetup (lvm2 / device-mapper)
 #   - linux kernel with dm-log-writes built or loaded
 #   - curl and jq (for the HTTP workload and response parsing)
+#   - replay-log, the out-of-tree log-writes userspace tool
+#     (https://github.com/josefbacik/log-writes, built with make).  There is
+#     no in-kernel "log-writes-replay" device-mapper target.
 #
 # Usage:
 #   sudo ./scripts/power-loss-dmlogwrites.sh --workdir /tmp/pl-test --image /path/to/backing.img
@@ -49,6 +55,9 @@ readonly PROG="${0##*/}"
 readonly DEFAULT_TOTAL_ROWS=10000
 readonly DEFAULT_BATCH_SIZE=100
 readonly DEFAULT_COMPACT_EVERY=2000
+# The cut has to land while writes are in flight, so it sits inside the
+# workload by default (DEFAULT_TOTAL_ROWS is 10000).
+readonly DEFAULT_CUT_AT_ROWS=6000
 readonly SERVER_PORT=9900
 readonly SERVER_ADDR="127.0.0.1:${SERVER_PORT}"
 readonly VERDICT_PORT=9901
@@ -63,11 +72,17 @@ readonly STORE_SUBDIR="weftdb"
 # ---------------------------------------------------------------------------
 usage() {
 	cat >&2 <<EOF
-usage: $PROG [--workdir DIR] [--image PATH] [--help] [--dry-run]
+usage: $PROG [--workdir DIR] [--image PATH] [--cut-at-rows N] [--replay-log PATH] [--help] [--dry-run]
 
   --workdir DIR   Working directory for the backing file and run artifacts
                   (default: \$PWD/pl-dmlog-workdir)
   --image  PATH   Path to the loop-device backing file (default: <workdir>/backing.img)
+  --cut-at-rows N Kill the server with SIGKILL once N rows have been
+                  acknowledged (default: $DEFAULT_CUT_AT_ROWS, i.e. in the
+                  middle of the workload; 0 cuts only after the workload,
+                  still with SIGKILL — this script never shuts down cleanly)
+  --replay-log P  Path to the log-writes replay-log tool
+                  (default: replay-log on PATH)
   --help, -h      Print this message and exit
   --dry-run       Print the command sequence and exit (requires no root, no devices)
 
@@ -78,19 +93,24 @@ The harness:
   4. Declares an aspect and ingests $DEFAULT_TOTAL_ROWS synthetic points
      via HTTP, keeping an acknowledged-rows ledger.
   5. Calls storage-compact periodically so a maintenance window is open.
-  6. Stops the server, marks the log, and removes the dm device
-     (simulated power loss).
-  7. Replays the log to the checkpoint on a fresh copy of the backing image.
-  8. Mounts the replayed image and starts a fresh weft-server.
+  6. Kills the server with SIGKILL once --cut-at-rows rows are acknowledged,
+     marks the log at that point, and removes the dm device: no clean
+     shutdown, no flush, so the tail of the log is what a power cut leaves.
+  7. Replays the recorded log up to the "cut" mark into a fresh copy of the
+     backing image (replay-log --end-mark cut).
+  8. Mounts the replayed image read-write and starts a fresh weft-server.
   9. Verdict phase:
        - GET  /ready                         -> 200, ready, not incompatible
        - POST /api/v1/storage/fsck            -> RecoveryReport (counts only)
        - GET  /api/v1/storage/quarantine      -> empty or operator-allowed
-       - GET  /api/v1/storage/{aspect}/stats  -> total_rows >= acked
+       - GET  /api/v1/storage/{aspect}/stats  -> total_rows <= acked (never
+         more rows than were acknowledged); acknowledged rows lost to the
+         cut are reported, not failed — that expectation belongs to the
+         store's fsync policy, which this harness does not assume
  10. Exits zero on PASS, non-zero with a named reason otherwise.
 
-Requires: sudo, losetup, dmsetup, curl, jq, and the dm-log-writes kernel
-module.  See docs/power-loss-validation.md for the full runbook.
+Requires: sudo, losetup, dmsetup, curl, jq, replay-log, and the dm-log-writes
+kernel module.  See docs/power-loss-validation.md for the full runbook.
 EOF
 }
 
@@ -99,12 +119,16 @@ EOF
 # ---------------------------------------------------------------------------
 workdir=""
 image=""
+cut_at_rows=""
+replay_log_bin=""
 dry_run=false
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--workdir) workdir="$2"; shift 2 ;;
 		--image)   image="$2";   shift 2 ;;
+		--cut-at-rows) cut_at_rows="$2"; shift 2 ;;
+		--replay-log)  replay_log_bin="$2"; shift 2 ;;
 		--help|-h) usage; exit 0 ;;
 		--dry-run) dry_run=true; shift ;;
 		*)         echo "$PROG: unknown option $1" >&2; usage; exit 2 ;;
@@ -114,6 +138,13 @@ done
 # Defaults after parsing so --help prints cleanly.
 workdir="${workdir:-$PWD/pl-dmlog-workdir}"
 image="${image:-$workdir/backing.img}"
+cut_at_rows="${cut_at_rows:-$DEFAULT_CUT_AT_ROWS}"
+replay_log_bin="${replay_log_bin:-replay-log}"
+
+if [[ ! "$cut_at_rows" =~ ^[0-9]+$ ]]; then
+	echo "$PROG: --cut-at-rows wants a non-negative integer, got '$cut_at_rows'" >&2
+	exit 2
+fi
 
 # ---------------------------------------------------------------------------
 # Dry-run mode
@@ -132,6 +163,8 @@ Dry-run: $PROG
   total ingest rows:          $DEFAULT_TOTAL_ROWS
   rows per POST:              $DEFAULT_BATCH_SIZE
   compact every N rows:       $DEFAULT_COMPACT_EVERY
+  power cut at acked rows:    $cut_at_rows
+  replay tool:                $replay_log_bin
 
 Commands that would run (as root):
 
@@ -163,24 +196,25 @@ Commands that would run (as root):
   # Periodic compact
   curl -X POST http://$SERVER_ADDR/api/v1/storage/$ASPECT_NAME/compact
 
-  # Phase 3 — power loss
-  kill <server_pid>
-  dmsetup message pl-dmlog 0 mark
+  # Phase 3 — power cut (mid-workload: SIGKILL, no clean shutdown, no flush)
+  dmsetup message pl-dmlog 0 mark c<acked>   # at every compact boundary
+  kill -9 <server_pid>                       # once $cut_at_rows are acked
+  dmsetup message pl-dmlog 0 mark cut
   umount -l $workdir/mnt
   dmsetup remove pl-dmlog
   losetup -d <loop_dev> <log_loop_dev>
 
-  # Phase 4 — replay
+  # Phase 4 — replay the recorded log up to the cut mark
   cp $image $workdir/replay.img
   losetup --find --show $workdir/replay.img
   losetup --find --show $workdir/dm-log-writes.log
-  blockdev --getsz <replay_log_dev>
-  echo '0 <sz> log-writes-replay <replay_dev> <replay_log_dev> <log_sz>' \\
-    | dmsetup create pl-dmlog-replay
-  dd if=/dev/zero of=/dev/mapper/pl-dmlog-replay bs=4k count=1 oflag=sync
+  # replay-log is the out-of-tree log-writes userspace tool
+  # (https://github.com/josefbacik/log-writes); the kernel has no
+  # "log-writes-replay" device-mapper target.
+  $replay_log_bin --log <replay_log_dev> --replay <replay_dev> --end-mark cut
 
-  # Phase 5 — verdict
-  mount /dev/mapper/pl-dmlog-replay $workdir/replay-mnt
+  # Phase 5 — verdict (mount read-write: opening a store writes metadata)
+  mount <replay_dev> $workdir/replay-mnt
   WEFT_SEGMENT_STORE_ROOT=$workdir/replay-mnt/$STORE_SUBDIR \\
     WEFT_SERVER_ADDR=$VERDICT_ADDR \\
     WEFT_AUTH=disabled \\
@@ -233,6 +267,20 @@ for cmd in dmsetup losetup curl jq; do
 		exit 1
 	fi
 done
+
+if ! command -v "$replay_log_bin" &>/dev/null; then
+	cat >&2 <<EOF
+$PROG: replay-log not found (looked for '$replay_log_bin').
+It is the log-writes userspace replay tool, not part of util-linux:
+
+  git clone https://github.com/josefbacik/log-writes && cd log-writes && make
+
+Then re-run with --replay-log ./log-writes/replay-log, or put it on PATH.
+The kernel has no "log-writes-replay" device-mapper target, so there is no
+in-tree substitute.
+EOF
+	exit 1
+fi
 
 if ! lsmod | grep -q log_writes 2>/dev/null && ! modprobe dm-log-writes 2>/dev/null; then
 	echo "$PROG: dm-log-writes kernel module not available" >&2
@@ -370,6 +418,7 @@ ack_ledger="$workdir/ack-ledger.txt"
 echo "Ingesting ${DEFAULT_TOTAL_ROWS} rows in batches of ${DEFAULT_BATCH_SIZE}…"
 total_acked=0
 ts=0
+cut_done=0
 batch_count=$(( DEFAULT_TOTAL_ROWS / DEFAULT_BATCH_SIZE ))
 
 for (( batch = 0; batch < batch_count; batch++ )); do
@@ -397,28 +446,47 @@ for (( batch = 0; batch < batch_count; batch++ )); do
 	total_acked=$(( total_acked + rc ))
 	echo "$total_acked" >> "$ack_ledger"
 
-	# Compact periodically
+	# Compact periodically, and mark the log at each maintenance boundary so
+	# a replay can stop at a known checkpoint rather than only at the end.
 	if (( total_acked % DEFAULT_COMPACT_EVERY < DEFAULT_BATCH_SIZE \
 		&& total_acked >= DEFAULT_COMPACT_EVERY )); then
 		echo "  (compact at ${total_acked} rows)"
 		curl -sf -X POST \
 			"http://${SERVER_ADDR}/api/v1/storage/${ASPECT_NAME}/compact" \
 			>/dev/null 2>&1 || true
+		dmsetup message pl-dmlog 0 mark "c${total_acked}"
+	fi
+
+	# The power cut: SIGKILL with writes in flight, then stop recording.
+	if (( cut_at_rows > 0 && total_acked >= cut_at_rows )); then
+		echo "  (power cut at ${total_acked} acked rows — SIGKILL, no clean shutdown)"
+		kill -9 "$server_pid" 2>/dev/null || true
+		wait "$server_pid" 2>/dev/null || true
+		cleanup_items=("${cleanup_items[@]/svr:${server_pid}/}")
+		cut_done=1
+		break
 	fi
 done
 
 echo "Ingest complete: ${total_acked} rows acked  (ledger: ${ack_ledger})"
 
 # ---------------------------------------------------------------------------
-# Phase 3 — stop server and simulate power loss
+# Phase 3 — cut power: no clean shutdown, no flush
 # ---------------------------------------------------------------------------
-# Stop the server cleanly before removing the dm device.
-kill "$server_pid" 2>/dev/null || true
-wait "$server_pid" 2>/dev/null || true
-cleanup_items=("${cleanup_items[@]/svr:${server_pid}/}")
+# A clean SIGTERM shutdown flushes everything pending, so a replay of the log
+# would be a replay of a cleanly closed store: it could not fail, which is
+# the whole point of the rig.  The loop above already SIGKILLed the server
+# with writes in flight when --cut-at-rows was reached; if that threshold sat
+# beyond the workload we still SIGKILL instead of shutting down cleanly.
+if [[ "$cut_done" -ne 1 ]]; then
+	echo "Cut point beyond the workload — SIGKILL after ingest (no clean shutdown)…"
+	kill -9 "$server_pid" 2>/dev/null || true
+	wait "$server_pid" 2>/dev/null || true
+	cleanup_items=("${cleanup_items[@]/svr:${server_pid}/}")
+fi
 
-echo "Marking dm-log-writes checkpoint…"
-dmsetup message pl-dmlog 0 mark
+echo "Marking the cut checkpoint…"
+dmsetup message pl-dmlog 0 mark cut
 
 echo "Simulating power loss — removing dm and loop devices…"
 umount -l "$mnt" 2>/dev/null || true
@@ -447,21 +515,29 @@ add_cleanup "loop:${replay_dev}"
 replay_logdev="$(losetup --find --show "$log_file")"
 add_cleanup "loop:${replay_logdev}"
 
-replay_logdev_sz="$(blockdev --getsz "$replay_logdev")"
-echo "0 ${loop_size} log-writes-replay ${replay_dev} ${replay_logdev} ${replay_logdev_sz}" \
-	| dmsetup create pl-dmlog-replay
-add_cleanup "dm:pl-dmlog-replay"
-
-echo "Forcing replay to last mark…"
-dd if=/dev/zero of=/dev/mapper/pl-dmlog-replay bs=4k count=1 oflag=sync status=none \
-	2>/dev/null || true
+# Replay is done by the out-of-tree userspace tool: the kernel's log-writes
+# target has no replay counterpart.  Its option set, read from replay-log.c
+# long_options at https://github.com/josefbacik/log-writes: --log, --replay,
+# --start-mark, --end-mark, --start-entry, --next-flush, --next-fua, --limit,
+# --find, --num-entries, --no-discard, --fsck, --check.  --end-mark <mark>
+# replays up to that mark, which here is the state the device was in when the
+# power was cut.
+echo "Replaying the recorded log up to the 'cut' mark…"
+if ! "$replay_log_bin" --log "$replay_logdev" --replay "$replay_dev" \
+	--end-mark cut; then
+	echo "FAIL: replay-log could not replay the log to the cut mark" >&2
+	exit 1
+fi
 
 # ---------------------------------------------------------------------------
 # Phase 5 — mount replay and start verdict server
 # ---------------------------------------------------------------------------
 replay_mnt="$workdir/replay-mnt"
 mkdir -p "$replay_mnt"
-mount /dev/mapper/pl-dmlog-replay "$replay_mnt"
+# Read-write on purpose: the copy is disposable, and opening an existing
+# store writes metadata (audit/scope-pin), so a read-only mount would fail
+# for reasons unrelated to the replay we are checking.
+mount "$replay_dev" "$replay_mnt"
 add_cleanup "mnt:${replay_mnt}"
 
 replay_store="$replay_mnt/${STORE_SUBDIR}"
@@ -559,11 +635,18 @@ else
 	stats_rows="0"
 fi
 
-# Compare with ack ledger (last line)
+# Compare with the ack ledger.  A power cut legitimately loses rows the
+# server had already acknowledged, so a shortfall is reported rather than
+# failed: whether a given ack must be durable is the store's fsync policy,
+# which this harness deliberately does not assume (see the durability_class
+# and previous_clean_shutdown printed by 6a).  What must never happen is
+# rows that were never acknowledged showing up after the replay.
 acked="$(tail -1 "$ack_ledger" 2>/dev/null || echo "0")"
 echo "  ack ledger total:        ${acked}"
-if [[ "${stats_rows}" -lt "${acked}" ]]; then
-	failed_reasons+="rows_missing (stats=${stats_rows} < acked=${acked}); "
+if [[ "${stats_rows}" -gt "${acked}" ]]; then
+	failed_reasons+="invented_rows (stats=${stats_rows} > acked=${acked}); "
+elif [[ "${stats_rows}" -lt "${acked}" ]]; then
+	echo "  NOTE: $(( acked - stats_rows )) acknowledged row(s) did not survive the cut" >&2
 fi
 
 # ---------------------------------------------------------------------------

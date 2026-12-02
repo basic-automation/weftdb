@@ -88,7 +88,8 @@ The harness:
      ingests rows via HTTP, then powers off.
   4. The harness detects the guest has gone down (SIGKILL safe-fallback
      when a graceful stop is not observed).
-  5. Mounts the raw data disk read-only via loopback.
+  5. Mounts the raw data disk read-write via loopback (it is a disposable
+     copy, and opening an existing store writes metadata).
   6. Verdict phase:
        - starts a fresh weft-server against the data disk
        - GET  /ready                         -> 200, ready, not incompatible
@@ -161,15 +162,22 @@ Commands that would run (as root):
 
   # Inside the guest the workload script should:
   #   1. mkfs.ext4 /dev/vdb && mount /dev/vdb /mnt/store
-  #   2. weft-server --store /mnt/store/$STORE_SUBDIR ...
-  #   3. declare aspect, ingest rows via curl
+  #   2. start the server with the store on that disk.  There is no --store
+  #      flag: the setting is the WEFT_SEGMENT_STORE_ROOT environment
+  #      variable (weft-server/src/settings.rs:177)
+  #        WEFT_SEGMENT_STORE_ROOT=/mnt/store/$STORE_SUBDIR \\
+  #        WEFT_SERVER_ADDR=0.0.0.0:$SERVER_ADDR WEFT_AUTH=disabled \\
+  #        weft-server &
+  #   3. declare aspect, ingest rows via curl, appending each acknowledged
+  #      row count to /mnt/store/power-loss-ack.txt (the harness compares
+  #      stats with that ledger after the reset)
   #   4. touch /tmp/workload-done
 
   # Harness waits for workload completion, then SIGKILL QEMU
 
   # Verdict phase:
   losetup --find --show $workdir/data-disk.raw
-  mount -o ro <loop_dev> $workdir/data-replay
+  mount <loop_dev> $workdir/data-replay   # read-write: disposable copy
   WEFT_SEGMENT_STORE_ROOT=$workdir/data-replay/$STORE_SUBDIR \\
     WEFT_SERVER_ADDR=$VERDICT_ADDR \\
     WEFT_AUTH=disabled \\
@@ -384,8 +392,11 @@ add_cleanup "loop:${data_loop}"
 data_mnt="$workdir/data-replay"
 mkdir -p "$data_mnt"
 
-echo "Mounting data disk read-only…"
-if ! mount -o ro "$data_loop" "$data_mnt" 2>/dev/null; then
+# Read-write on purpose: this is a disposable copy, and opening an existing
+# store writes metadata (audit log, scope-pin), so a read-only mount can fail
+# the verdict for reasons that have nothing to do with the reset we are testing.
+echo "Mounting data disk read-write (disposable copy)…"
+if ! mount "$data_loop" "$data_mnt" 2>/dev/null; then
 	echo "FAIL: data disk is not mountable after hard reset" >&2
 	exit 1
 fi
@@ -487,8 +498,31 @@ else
 	stats_rows="0"
 fi
 
-if [[ "${stats_rows}" -eq 0 ]]; then
-	failed_reasons+="no_rows_in_stats; "
+# The in-guest workload script appends every acknowledged row count to
+# power-loss-ack.txt at the root of the data disk (see the runbook).  With
+# that ledger the verdict can name the loss; without it all the harness can
+# say is whether anything survived at all.
+ack_file="$data_mnt/power-loss-ack.txt"
+if [[ -f "$ack_file" ]]; then
+	acked="$(tail -1 "$ack_file" 2>/dev/null || echo "0")"
+	echo "  ack ledger on disk:      ${acked}"
+	# A hard reset legitimately loses rows the server had already acknowledged
+	# (whether a given ack must be durable is the store's fsync policy, which
+	# this harness does not assume).  Rows that were never acknowledged must
+	# never show up.
+	if [[ "${stats_rows}" -gt "${acked}" ]]; then
+		failed_reasons+="invented_rows (stats=${stats_rows} > acked=${acked}); "
+	elif [[ "${stats_rows}" -lt "${acked}" ]]; then
+		echo "  NOTE: $(( acked - stats_rows )) acknowledged row(s) did not survive the reset" >&2
+	fi
+	if [[ "${acked}" -gt 0 && "${stats_rows}" -eq 0 ]]; then
+		failed_reasons+="all_acked_rows_lost (acked=${acked}); "
+	fi
+else
+	echo "  WARN: no power-loss-ack.txt ledger on the data disk; the durability check is limited to whether anything survived" >&2
+	if [[ "${stats_rows}" -eq 0 ]]; then
+		failed_reasons+="no_rows_in_stats; "
+	fi
 fi
 
 # ---------------------------------------------------------------------------
