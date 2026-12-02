@@ -10887,7 +10887,7 @@ Why not a dedicated subcommand: the pattern was already established (flags → m
 
 ## 2026-12-02 — B-resilience evidence audit (docs/research/write-retry-audit.md)
 
-**Slice:** B-RES-AUDIT (docs-only). Branch: `loop/bres-audit` at `c385f67`.
+**Slice:** B-RES-AUDIT (docs-only). Branch: `loop/bres-audit` rebased onto `3932230` (origin/main as of 2026-12-02).
 
 **Files changed:**
 - `docs/research/write-retry-audit.md` — new audit document with site table and three verdicts
@@ -10900,6 +10900,6 @@ Why not a dedicated subcommand: the pattern was already established (flags → m
 2. Size-tiered write selector: **absent**. Every write path uses the same frame target and concurrency regardless of batch size or cardinality.
 3. Interpolation window extension: **partially bounded** (two caps — output-grid `WEFT_MAX_INTERPOLATE_POINTS` before any read, and knot `MAX_KNOTS` during the read) but no adaptive/density-based extension exists.
 
-**Follow-up issues filed:** (two enhancement/roadmap issues for the absent clauses).
+**Follow-up issues filed:** [#984](https://github.com/basic-automation/weftdb/issues/984) (size-tiered write selector) and [#985](https://github.com/basic-automation/weftdb/issues/985) (interpolation window extension, density-adaptive margin), both `enhancement`+`roadmap`.
 **Note:** The `[non_exhaustive]` issue applies: `SegmentStoreOptions` can carry new additive fields under the #238 freeze. No library API changes proposed.
 

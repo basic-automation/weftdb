@@ -1,6 +1,6 @@
 # Audit: Write retry, size-tiered selector & interpolation window extension
 
-**Date:** 2026-12-02. **Branch:** `loop/bres-audit` at commit `c385f67` (origin/main).
+**Date:** 2026-12-02, citations re-verified 2026-12-02. **Branch:** `loop/bres-audit` at commit `3932230` (origin/main). Every cited line was read from `git show origin/main:<path>` and confirmed to match the original audit (the intervening commit #981 only touched `weft-bench/src/main.rs` and documentation files outside our citation set).
 **Scope:** ROADMAP.md:213 `B-resilience` — three clauses: write retry, size-tiered write selector, interpolation window extension. This audit covers all crates (`weftdb`, `weft-orchestration`, `weft-server`, SDKs).
 
 ---
@@ -31,7 +31,7 @@ $ git -C /mnt/deepmem/wt/bresaudit grep -n -i "backoff\|retry\|attempts" origin/
 
 ---
 
-## Site table: every retry/backoff site on origin/main
+## Site table: retry/backoff sites in weftdb (pager, queue, index, and MVCC layers) plus weft-server HTTP-level Retry-After sites
 
 | # | File | Line(s) | Enclosing function | What triggers a retry | Max attempts | Backoff shape | Jitter | Total budget | Bounded? | Error classes not retried |
 |---|------|---------|--------------------|----------------------|-------------|---------------|--------|-------------|----------|--------------------------|
@@ -39,12 +39,14 @@ $ git -C /mnt/deepmem/wt/bresaudit grep -n -i "backoff\|retry\|attempts" origin/
 | 2 | `weftdb/src/types/database/connection.rs` | 151-166 | `begin_immediate` | Turso transient error on `BEGIN IMMEDIATE` | 100 | Exponential (10ms × 2^attempt, capped at 500ms) | Yes, `0..base/2` | ~30 seconds | Yes | Non-transient Turso errors |
 | 3 | `weftdb/src/types/database/inputs.rs` | 127-143 | `retry_queue_write` | MVCC write-write conflict, `BusySnapshot`, stale snapshot (transient MVCC error) | 10 (`QUEUE_WRITE_ATTEMPTS`) | Doubling 20ms → 500ms (`queue_write_backoff`) | Yes, `0..=base/2` | ~3 seconds (comment at `:17`) | Yes | Non-transient errors, persistent schema errors |
 | 4 | `weftdb/src/types/database/inputs.rs` | 144-150 | `retry_once_if_transient` | Transient MVCC error (write-write conflict or stale snapshot) | 2 (once + retry) | Fixed random delay 10–50ms | Yes, random within range | 10–50ms | Yes | Non-transient errors |
-| 5 | `weftdb/src/types/database/outputs.rs` | 20 | — (constant) | MVCC errors during concurrent compression | 3 (`MVCC_RETRIES` → `MAX_MVCC_RETRIES`) | Exponential, base 50ms (`MVCC_RETRY_BASE_DELAY_MS`) | Not explicit | ~350ms (1 + 2 + 4 × 50ms) | Yes | Non-transient errors |
+| 5 | `weftdb/src/types/database/outputs.rs` | 18, 579-601, 604-630 | constants + `fetch_measurements_for_range`, `fetch_measurements_for_chunk` | MVCC errors during concurrent compression | 3 (`MAX_MVCC_RETRIES`) | Exponential, base 50ms (`MVCC_RETRY_BASE_DELAY_MS`) | Not explicit | ~350ms (1 + 2 + 4 × 50ms) | Yes | Non-transient errors |
 | 6 | `weftdb/src/types/index_txn.rs` | 18-20 | Module doc | MVCC conflict (`Busy`, `BusySnapshot`, write-write conflict) before COMMIT | Up to `MAX_RETRIES` (constant, with backoff per caller) | Backoff (exact shape depends on caller) | — | Caller-dependent | Yes | `Conflict` (precondition failed), `Definite`, `Ambiguous` (COMMIT error) |
 | 7 | `weftdb/src/types/error.rs` | 49 | `Error::TransientMvccError` variant | Marker variant tagged by the retry loop; errors without this tag never retry | — | — | — | — | — | All non-`TransientMvccError` variants |
 | 8 | `weftdb/src/types/aspect.rs` | 451 | `get_subject_name` | Read-only query — simple retry/backoff (no explicit transaction) | 1 (fall-through only) | None (no explicit retry loop visible; the comment describes a retry pattern on the query response) | — | — | N/A | Any error that the query returns permanently |
 | 9 | `weftdb/src/types/database/inputs.rs` | 2829-2844 | `enqueue_retrying` | MVCC write-write conflict with another write to the same queue entries | 10 (`QUEUE_WRITE_ATTEMPTS` via `retry_queue_write`) | Doubling 20ms → 500ms | Yes | ~3 seconds | Yes | Non-transient |
-| 10 | `weft-server/src` (various) | — | HTTP handlers | `503 overloaded`, `409 busy`, decode breaker, admission control | 1 (returns error to client) | None (client receives `Retry-After` header) | — | Per `Retry-After` value (operator-set or computed) | Yes | Semantic errors (not overload/busy) |
+| 10 | `weftdb/src/types/database/inputs.rs` | 3481–3510 | `delete_all_queue_entries` | MVCC write-write conflict during queue pruning | 10 (`QUEUE_WRITE_ATTEMPTS`) | Doubling 20ms → 500ms (`queue_write_backoff`) | Yes, random within range | ~3 seconds per chunk | Yes | Non-transient errors |
+| 11 | `weftdb/src/types/backup.rs` | 849 (doc comment only) | `restore` | Doc comment: `clear the root before retrying` after a partial restore | — | — | — | — | — | — |
+| 12 | `weft-server/src` (various) | — | HTTP handlers | `503 overloaded`, `409 busy`, decode breaker, admission control | 1 (returns error to client) | None (client receives `Retry-After` header) | — | Per `Retry-After` value (operator-set or computed) | Yes | Semantic errors (not overload/busy) |
 
 ### Sites 1–8 in detail
 
@@ -64,12 +66,13 @@ $ git -C /mnt/deepmem/wt/bresaudit grep -n -i "backoff\|retry\|attempts" origin/
 
 **Site 8** (`aspect.rs:451`): Comment "Read-only query with simple retry/backoff". The query itself has no explicit retry loop; the retry refers to the parent context which may re-issue the read on a fresh connection.
 
-### Sites found beyond the six listed in the brief
+### Sites found beyond the initial six-site list
 
-Three additional retry patterns not in the original six-site list:
+The original audit listed six sites. The comprehensive grep found the original six in `connection.rs`, `inputs.rs`, `error.rs`, and `aspect.rs`. Additional retry sites that were added to the table:
 - **`inputs.rs:2829-2844`** (`enqueue_retrying`): wraps `retry_queue_write` for queue entry enqueues with `QUEUE_WRITE_ATTEMPTS=10`.
-- **`inputs.rs:3475, 3504`** (`delete_all_queue_entries`): pruning unread queues — per-chunk deletes retry on MVCC conflict up to `QUEUE_WRITE_ATTEMPTS` times.
-- **`weftdb/src/types/backup.rs:849`**: doc comment about retrying after final fsync of `root`.
+- **`inputs.rs:3481-3510`** (`delete_all_queue_entries`): pruning unread queues — per-chunk deletes retry on MVCC conflict up to `QUEUE_WRITE_ATTEMPTS` times.
+- **`outputs.rs:579-601, 604-630`**: `fetch_measurements_for_range` and `fetch_measurements_for_chunk` both have explicit MVCC retry loops (MAX_MVCC_RETRIES=3, exponential backoff from 50ms), not just the constant definitions at line 18. The table was updated to cite the actual retry loops.
+- **`weftdb/src/types/backup.rs:849`**: doc comment about retrying after final fsync of `root`. Included for completeness (doc only, not a code retry).
 
 ### No retry in `weft-orchestration/src`
 
@@ -137,7 +140,7 @@ The residual exposure: the database scan that fetches the rows for the window ha
 
 | Issue | Title | Labels |
 |-------|-------|--------|
-| — | Size-tiered write selector | `enhancement`, `roadmap` |
-| — | Interpolation window extension (density-adaptive margin) | `enhancement`, `roadmap` |
+| [#984](https://github.com/basic-automation/weftdb/issues/984) | Size-tiered write selector | `enhancement`, `roadmap` |
+| [#985](https://github.com/basic-automation/weftdb/issues/985) | Interpolation window extension (density-adaptive margin) | `enhancement`, `roadmap` |
 
 Neither issue touches the public API surface in a breaking way — `SegmentStoreOptions` is `#[non_exhaustive]` and could carry new fields.
