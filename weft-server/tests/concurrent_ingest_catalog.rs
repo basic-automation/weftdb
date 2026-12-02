@@ -1,6 +1,10 @@
 #![recursion_limit = "1024"]
 #![forbid(clippy::pedantic, clippy::nursery, clippy::all)]
 #![allow(clippy::multiple_crate_versions)]
+// The test keeps its `SegmentStore` handle alive for the whole test (see the
+// comment in `concurrent_ingest_and_catalog_updates_under_mvcc`), so the
+// early-drop suggestion this lint makes is unwanted here.
+#![allow(clippy::significant_drop_tightening)]
 //! Concurrent ingest + catalog updates under MVCC: runs N concurrent ingest
 //! tasks writing to one aspect while another aspect is declared and a
 //! store-wide reconcile sweep runs. After all tasks finish, verifies that
