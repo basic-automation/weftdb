@@ -22,12 +22,14 @@ $ git -C /mnt/deepmem/wt/bresaudit grep -n -i "backoff\|retry\|attempts\|retriab
 ```
 $ git -C /mnt/deepmem/wt/bresaudit grep -n -i "backoff\|retry\|attempts" origin/main -- 'weft-server/src'
 ```
-57 hits, all HTTP-level: `Retry-After` headers from `ApiError`, admission-control overloads, decode-breaker retries. No write-side client retry loop lives in `weft-server/src` — the server delegates to the library's ingest path which terminates in `weftdb`.
+84 matching lines, all HTTP-level: `Retry-After` headers from `ApiError`, admission-control overloads, decode-breaker retries. No write-side client retry loop lives in `weft-server/src` — the server delegates to the library's ingest path which terminates in `weftdb`.
 
 ```
-$ git -C /mnt/deepmem/wt/bresaudit grep -n -i "backoff\|retry\|attempts" origin/main -- '*.py' :!sdk/typescript* :!sdk/python*
+$ git -C /mnt/deepmem/wt/bresaudit grep -n -i "backoff\|retry\|attempts" origin/main -- '*.py'
 ```
-1 hit: the Python SDK client retries read overloads (`Retry-After`) but explicitly **does not** retry writes (`client.py:153-154`: "Writes are never retried by the client").
+14 matching lines across 3 files — `clients/python/weftdb/client.py`, `clients/python/weftdb/errors.py`, `clients/python/tests/test_client.py`. An earlier version of this line claimed "1 hit" and excluded `:!sdk/typescript* :!sdk/python*`; both exclusion paths match nothing in this repository (there is no top-level `sdk/` — the SDKs live under `clients/`), so the grep's real output is what is quoted here.
+
+Substantive claim, unchanged and verified at `clients/python/weftdb/client.py:153-154`: the Python client retries read overloads with a `Retry-After` and explicitly **does not** retry writes.
 
 ---
 
