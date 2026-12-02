@@ -146,7 +146,6 @@ fn compression() -> CompressionConfig {
 
 struct Store {
 	db: Database,
-	dataset: DatasetId,
 	subjects: HashMap<&'static str, SubjectId>,
 	aspects: HashMap<String, AspectId>,
 }
@@ -157,7 +156,7 @@ impl Store {
 			Ok(db) => db,
 			Err(_) => Database::new(DB_NAME).await.context("creating weftdb database")?,
 		};
-		Ok(Self { db, dataset: DatasetId::new(), subjects: HashMap::new(), aspects: HashMap::new() })
+		Ok(Self { db, subjects: HashMap::new(), aspects: HashMap::new() })
 	}
 
 	async fn subject(&mut self, name: &'static str) -> Result<SubjectId> {
@@ -192,7 +191,9 @@ impl Store {
 		let t0 = Instant::now();
 		let id = self.aspect(subject, name).await?;
 		let v = BigDecimal::from_str(&format!("{value:.3}"))?;
-		let r = self.db.capture_measurement(&id, &self.dataset, &InputMeasurement::new(at, v)).await;
+		// Mint a fresh DatasetId per call: reusing one id would cause byte-identical
+		// payloads to be silently absorbed by the seal ledger (#803, #967).
+		let r = self.db.capture_measurement(&id, &DatasetId::new(), &InputMeasurement::new(at, v)).await;
 		add(0, t0);
 		r?;
 		Ok(())
