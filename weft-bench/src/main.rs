@@ -3078,7 +3078,7 @@ mod tests {
 	/// The `soak-run` subcommand parser returns `Command::SoakRun`; pull the seed
 	/// out of it. Kept separate from `expect_run`, which rejects that command.
 	fn soak_seed(args: &[&str]) -> u64 {
-		let full: Vec<&str> = ["soak-run"].into_iter().chain(args.iter().copied()).collect();
+		let full: Vec<&str> = std::iter::once("soak-run").chain(args.iter().copied()).collect();
 		match run_cli(&full).expect("soak-run args should parse") {
 			Command::SoakRun { seed, .. } => seed,
 			other => panic!("expected soak-run, got {other:?}"),
