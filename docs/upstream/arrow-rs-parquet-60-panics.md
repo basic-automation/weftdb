@@ -77,12 +77,20 @@ pub fn new(buffer: &'a [u8], offset: usize, len: usize) -> Self {
 ```
 
 `checked_add` returns `Option<usize>`, and `.expect()` panics if `offset + len`
-overflows a `usize`. The call chain from `parquet`'s definition-level decoder
-(`PackedDecoder::read` / `PackedDecoder::skip` at
-`parquet/src/arrow/record_reader/definition_levels.rs:438`, `:472`) constructs a
-`UnalignedBitChunk::new(self.data.as_ref(), offset, to_skip)` where the computed offset
-and length may exceed the available data, and the upstream `UnalignedBitChunk::new`
-defers to `BitChunks::new` on the overflow path.
+overflows a `usize`. The path that reaches it, checked against the 60.0.0 source,
+is the **skip** path of `parquet`'s definition-level decoder: `PackedDecoder::skip`
+at `parquet/src/arrow/record_reader/definition_levels.rs:472` constructs a
+`UnalignedBitChunk::new(self.data.as_ref(), offset, to_skip)` where the computed
+offset and length may exceed the available data, and `UnalignedBitChunk::new`
+delegates to `BitChunks::new`, which holds the two checks above.
+
+The sibling **read** path in the same file (`PackedDecoder::read`, `:438`) does
+**not** construct an `UnalignedBitChunk`: it calls
+`buffer.append_packed_range(offset..offset + to_read, self.data.as_ref())`, i.e.
+`BooleanBufferBuilder::append_packed_range`
+(`arrow-buffer/src/builder/boolean.rs:293`), which never reaches `BitChunks::new`.
+The mutation harness drives both paths, but only the skip path produces the panic
+this report files, so the read path is deliberately not attributed to it.
 
 ### How to regenerate the failing input
 
@@ -205,7 +213,7 @@ comments):
 // Read a valid Parquet, locate the footer, binary-patch column 0's
 // data_page_offset to a negative i64 value (e.g. byte 0x80 of a varint),
 // then open it with SerializedFileReader and read data.
-// Panics at metadata/mod.rs:1043 with the message above.
+// Panics at the assert! in metadata/mod.rs:1040-1043, message on :1042.
 ```
 
 ### What the decoder should do instead
@@ -232,11 +240,22 @@ comment (2026-11-08, "This still panics on 60.1.0"), the topic remains a feature
 request with no fix merged. **This is the same root cause but framed as a panic bug,
 not a feature gap.** No upstream PR addresses it.
 
-### Unconfirmed: exact line number on 60.2.0
+### Exact line numbers per tag
 
-The assertion line is `parquet/src/file/metadata/mod.rs:1043` on 60.0.0. The line
-number on 60.2.0 should be confirmed by reading the tag's file before posting —
-`gh api repos/apache/arrow-rs/contents/parquet/src/file/metadata/mod.rs?ref=60.2.0`.
+The assertion is `ColumnChunkMetadata::byte_range()`'s
+`assert!(col_start >= 0 && col_len >= 0, "column start and length should not be negative")`.
+Checked against each tag with
+`gh api "repos/apache/arrow-rs/contents/parquet/src/file/metadata/mod.rs?ref=<tag>" --jq .content | base64 -d`:
+
+| ref | message-string line |
+|---|---|
+| 60.0.0 | `metadata/mod.rs:1042` (the `assert!` spans `:1040-1043`) |
+| 60.1.0 | `:1045` |
+| 60.2.0 | `:1155` |
+| `main` as of 2026-12-01 | `:1155` |
+
+So the panic is still reachable on the current 60.x line and on `main`; only the
+line numbers move.
 
 ---
 
@@ -302,8 +321,10 @@ for batch in reader { … }
 ### What the decoder should do instead
 
 Return `Err(ParquetError::General("missing dictionary page for column"))` (or
-similar), not panic. The byte-array readers already handle this case correctly
-(`byte_array.rs:316`, `byte_array_dictionary.rs:472`).
+similar), not panic. The byte-array readers already handle this case, in 60.0.0 at
+`byte_array_dictionary.rs:409` (`.ok_or_else(|| general_err!("missing dictionary
+page for column"))?`), and in `byte_array.rs` on both entry points: `:319` in
+`ByteArrayDecoder::read` and `:338` in `ByteArrayDecoder::skip`.
 
 ### Severity
 
