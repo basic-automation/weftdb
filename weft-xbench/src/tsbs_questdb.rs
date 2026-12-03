@@ -370,6 +370,15 @@ fn decode(query: TsbsQuery, table: &Table) -> anyhow::Result<TsbsAnswer> {
 	}
 }
 
+/// Whether TSBS's `QuestDB` SQL for the query type `query` asks a question the other engines' SQL does not.
+///
+/// True for `cpu-max-all-*` and `groupby-orderby-limit` (see the module notes): their timings are
+/// not comparable with the other arms'.
+#[must_use]
+pub fn asks_another_question(query: &str) -> bool {
+	query.starts_with("cpu-max-all-") || query == "groupby-orderby-limit"
+}
+
 /// `instance` as TSBS writes it for `QuestDB`: both ends floored to the second.
 #[must_use]
 pub fn asked(instance: &QueryInstance) -> QueryInstance {
@@ -447,6 +456,12 @@ mod tests {
 		let rows = vec![HourMax { hour_ns: day(1, 23), max: vec![2] }, HourMax { hour_ns: day(0, 23), max: vec![1] }, HourMax { hour_ns: day(1, 0), max: vec![3] }];
 		let got = by_hour_of_day(rows);
 		assert_eq!(got.iter().map(|r| (r.hour_ns / HOUR_NS, r.max[0])).collect::<Vec<_>>(), [(0, 3), (23, 1), (23, 2)]);
+	}
+
+	#[test]
+	fn the_types_that_ask_another_question_are_named_by_their_tsbs_names() {
+		let differs: Vec<String> = TsbsQuery::ALL.iter().chain(&TsbsQuery::IF_ANSWERABLE).map(|q| q.name()).filter(|n| asks_another_question(n)).collect();
+		assert_eq!(differs, ["cpu-max-all-1", "cpu-max-all-8", "groupby-orderby-limit", "cpu-max-all-32-24"]);
 	}
 
 	#[test]

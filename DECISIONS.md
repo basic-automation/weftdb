@@ -11243,4 +11243,4 @@ identically on pristine origin/main files and is untouched by this change.
 - Rewriting them into the other engines' question (selecting the bucket start, adding `ORDER BY minute DESC`): that is no longer TSBS's QuestDB SQL, which is what this arm exists to time.
 - Keeping `GROUP BY` and failing the run: the query would be lost to a syntax change that does not alter its meaning.
 
-**Not done.** The report's `tsbs_queries` rows do not yet mark the two QuestDB types as a different question. Until they do, no timing from this arm is published, and `DECISIONS.md` plus the module notes are where the difference is recorded.
+**Marked in the report, not in the JSON.** The rendered TSBS table marks those `questdb` rows † and explains them (`tsbs_questdb::asks_another_question`). The JSON rows carry no flag, because adding one would change schema v9 for a fact that the arm and query names already determine. No timing from this arm is published yet.

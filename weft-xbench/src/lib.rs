@@ -703,8 +703,9 @@ pub struct XbenchReport {
 pub struct TsbsQueryResult {
 	/// The query type, as `tsbs_generate_queries --query-type` names it.
 	pub query: String,
-	/// The engine arm that answered: `weftdb-store`, `timescaledb` with `--timescale`, or
-	/// `clickhouse` with `--clickhouse`.
+	/// The engine arm that answered: `weftdb-store`, `timescaledb` with `--timescale`, `clickhouse`
+	/// with `--clickhouse`, or `questdb` with `--questdb` (whose `cpu-max-all-*` and
+	/// `groupby-orderby-limit` ask another question: [`tsbs_questdb::asks_another_question`]).
 	pub arm: String,
 	/// Hosts in the loaded data.
 	pub hosts: usize,

@@ -250,12 +250,17 @@ fn tsbs_queries_section(report: &XbenchReport, b: &mut Vec<Block>) {
 	} else {
 		b.push(Block::Para("TSBS's tag-grouped devops queries over the whole `--tsbs` file. `weftdb-store` holds one series per host and metric, tagged `hostname`; `timescaledb` holds the file in TSBS's own loader layout (a `tags` table and a `cpu` hypertable of `double precision` fields) and answers with the SQL `tsbs_generate_queries` writes for it, and `clickhouse` likewise in TSBS's `ClickHouse` layout and SQL, whose window ends are whole seconds; both also ask `sum` and `count` beside `double-groupby`'s `avg`. Each rep answers a different seeded instance (random hosts and window, drawn as `tsbs_generate_queries` draws them), and every arm answers the same instances (`clickhouse` with their ends floored to the second, and gated on that window). The gate compares every answer with an in-memory reference outside the timed span. A table of latencies is not a comparison claim: see the run's host, build and warmth before reading one. Latency in milliseconds.".into()));
 	}
+	let other_question = |q: &crate::TsbsQueryResult| q.arm == "questdb" && crate::tsbs_questdb::asks_another_question(&q.query);
+	if report.tsbs_queries.iter().any(other_question) {
+		b.push(Block::Para("`questdb` answers with the SQL `tsbs_generate_queries` writes for `QuestDB`, whose window ends are whole seconds, loaded over QWP into the table TSBS's `QuestDB` loader creates. Its rows marked † answer a **different question** from the other arms' rows of the same name, and are gated on that question: `cpu-max-all-*` returns each bucket's hour of the day, not its start, and `groupby-orderby-limit` has no `ORDER BY … DESC`, so it returns the earliest five minutes before the end, not the latest five. Their latencies must not be compared with the other arms'.".into()));
+	}
 	let rows = report
 		.tsbs_queries
 		.iter()
 		.map(|q| {
 			let gate = if q.passed { "PASS".to_string() } else { format!("FAIL ({} of {} instances)", q.mismatches, q.reps) };
-			vec![q.query.clone(), q.arm.clone(), q.hosts.to_string(), q.readings.to_string(), ci(&q.latency_ci.p50), ms(q.latency.p95_ns), q.reps.to_string(), q.answer_rows.to_string(), gate]
+			let query = if other_question(q) { format!("{} †", q.query) } else { q.query.clone() };
+			vec![query, q.arm.clone(), q.hosts.to_string(), q.readings.to_string(), ci(&q.latency_ci.p50), ms(q.latency.p95_ns), q.reps.to_string(), q.answer_rows.to_string(), gate]
 		})
 		.collect();
 	b.push(Block::Table(["query", "arm", "hosts", "readings", "p50 [CI]", "p95", "reps", "rows", "gate"].map(String::from).to_vec(), rows));
@@ -745,6 +750,12 @@ mod tests {
 		assert!(md.contains("## TSBS queries") && md.contains("| single-groupby-1-1-1 | weftdb-store | 10 | 604810 |"), "{md}");
 		assert!(md.contains(&format!("FAIL (2 of {} instances)", FAST.len())), "{md}");
 		assert!(md.contains("At least one result failed its correctness gate"), "a failed TSBS query flags the report: {md}");
+		assert!(!md.contains('†') && !md.contains("different question"), "no QuestDB arm, no caveat: {md}");
+		let questdb = |name: &str| crate::TsbsQueryResult { arm: "questdb".into(), ..query(name, 0) };
+		r.tsbs_queries = vec![query("groupby-orderby-limit", 0), questdb("groupby-orderby-limit"), questdb("cpu-max-all-8"), questdb("lastpoint")];
+		let md = to_markdown(&blocks(&r));
+		assert!(md.contains("| groupby-orderby-limit | weftdb-store |") && md.contains("| groupby-orderby-limit † | questdb |") && md.contains("| cpu-max-all-8 † | questdb |") && md.contains("| lastpoint | questdb |"), "{md}");
+		assert!(md.contains("answer a **different question**"), "{md}");
 	}
 
 	#[test]

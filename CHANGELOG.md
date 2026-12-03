@@ -34,7 +34,7 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
   reported as the `questdb` arm of `tsbs_queries`. `double-groupby` drops TSBS's `GROUP BY` line,
   which QuestDB 10.1.0 refuses beside `SAMPLE BY`. TSBS's QuestDB `cpu-max-all` returns the hour of
   the day and its `groupby-orderby-limit` the earliest five minutes, and each is gated against
-  that question, not the other engines'; those two timings are not comparable across arms. No
+  that question, not the other engines'; the rendered report marks those rows † and says so. No
   timing from this is published.
 
 ## [0.4.1] - 2026-11-30
