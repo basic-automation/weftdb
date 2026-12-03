@@ -11509,3 +11509,13 @@ Without this fix, the file/fd stays open (clones hold the `Arc`), but `pool.open
 - **P2, fixed.** Merging `origin/main` duplicated the #984/#985 entry: this branch's merge-base predates
   #993, so re-appending the branch's added lines restored a copy of an entry main already carries. The
   duplicate block is deleted and DECISIONS.md stays additions-only against main.
+
+## 2026-12-03 — CHRONO-1 Phase A round 2: the clock read goes, the chrono formatter stays (#889)
+
+**Context.** Phase A's issue text says "37 sites in weftdb (~25), weft-bench (~10), weft-orchestration (~2)" and "Risk: Low: pure mechanical replacement, no semantic change". A re-measure of `origin/main` `f85ddee` (every `.rs` under each crate's `src/`, minus `/tests/` paths and minus occurrences after a `#[cfg(test)]`/`mod tests` line) gives production clock reads of **weftdb 32, weft-bench 25, weft-orchestration 4 (three of them in doc comments or an example), weft-tui 1, weft-xbench 1, weft-server 0, weft-reduce 0** — 63 total, not 37.
+
+**Chosen for this slice: remove the chrono *clock read* and keep chrono as a *formatter*.** `Utc::now().to_rfc3339()` becomes `DateTime::<Utc>::from(std::time::SystemTime::now()).to_rfc3339()` at the 22 wall-clock-string sites, with `weft-bench/src/main.rs`'s 21 identical expressions collapsed into one crate-private `rfc3339_now()` helper. Byte-identical output is a hard requirement because `weft-bench/src/manifest.rs:458` puts `generated_at` through `to_rfc3339_opts(chrono::SecondsFormat::Secs, true)` and that string is inside the bench manifest the gate hashes.
+
+**Rejected:** switching the sites to `std::time::SystemTime` formatting with a hand-rolled RFC 3339 writer (re-implements a format the gates depend on) and dropping the chrono dependency here (that is Phase D #891, blocked by the #238 public-API freeze). `weft-bench/src/conformance.rs:856`'s `started_at` is the one site where `std::time::Instant` is arguably more correct (monotonic), left to its own judgement with the reasoning recorded in the PR body rather than decided silently.
+
+**Consequence:** the remaining 32 weftdb sites are a separate slice held until #998 (which edits `weftdb/src/types/database/mod.rs`) merges, so no two writers share a crate; `docs/research/chrono-inventory.md` and the issue census are corrected by the coordinator, not by this PR.

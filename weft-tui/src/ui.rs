@@ -1,3 +1,5 @@
+use std::time::SystemTime;
+
 use chrono::{DateTime, Datelike, Timelike, Utc};
 use ratatui::{
 	layout::{Constraint, Direction, Layout, Rect}, style::{Color, Modifier, Style}, widgets::{Block, Borders, Chart, Dataset, GraphType, List, ListItem, Paragraph}, Frame
@@ -829,7 +831,7 @@ fn format_duration_ms(ms: u64) -> String {
 
 /// Format a datetime as time ago string
 fn format_time_ago(dt: DateTime<Utc>) -> String {
-	let now = Utc::now();
+	let now = DateTime::<Utc>::from(SystemTime::now());
 	let duration = now.signed_duration_since(dt);
 
 	if duration.num_days() > 365 {
