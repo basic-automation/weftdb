@@ -542,9 +542,13 @@ pub struct SplitResponse {
 /// [`ApiError::bad_request`] when `segment` or `at` is absent or the aspect's name is
 /// not safe as a file name (declared before names were checked),
 /// [`ApiError::aspect_not_found`] when the aspect is undeclared,
-/// [`ApiError::not_found`] when the segment id does not exist in the aspect,
 /// [`ApiError::busy`] when another maintenance operation held the aspect for the
-/// whole wait, and [`ApiError::internal`] on a read/seal/control-plane failure.
+/// whole wait, and [`ApiError::internal`] both on a read/seal/control-plane failure
+/// and when the segment id does not exist in the aspect: the library reports that
+/// condition as an unstructured refusal rather than a typed error, so it maps the
+/// same way the out-of-order segment refusal does, and the same way every sibling
+/// maintenance route treats an id it cannot find. Typing it for a `404` is a
+/// follow-up, not this route.
 pub async fn split_segment(State(state): State<AppState>, Path(aspect): Path<String>, StrictQuery(params): StrictQuery<SplitParams>) -> Result<Json<SplitResponse>, ApiError> {
 	let store = state.store().cloned().ok_or_else(ApiError::unconfigured)?;
 	let budget = state.memory_budget().clone();
@@ -1536,6 +1540,10 @@ mod tests {
 		assert_eq!(vs, vec![Some(bd("1")), Some(bd("2")), Some(bd("3")), Some(bd("4")), Some(bd("5"))]);
 		// Two segments now.
 		assert_eq!(store.segment_count("price").await.unwrap(), 2);
+		// The body is exactly these three fields: nothing else leaks out of the handler.
+		let mut keys: Vec<String> = json.as_object().expect("an object response").keys().cloned().collect();
+		keys.sort();
+		assert_eq!(keys, vec!["aspect".to_string(), "split".to_string(), "suffix_id".to_string()], "the response shape: {json}");
 		drop(store);
 		dir.close().unwrap();
 	}
@@ -1619,6 +1627,30 @@ mod tests {
 		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
 		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
 		assert_eq!(json["code"], "aspect_not_found", "body: {json}");
+		drop(store);
+		dir.close().unwrap();
+	}
+
+	/// B-REST-2 (#879): a segment id the aspect does not have is refused, and refuses
+	/// without touching the store. The library's refusal is unstructured (`anyhow!`, not a
+	/// typed error), so `maintenance_error` → `classify_typed` finds nothing to map and the
+	/// caller gets `500 internal` — the same class the out-of-order case above lands in, and
+	/// the same thing every sibling maintenance route does for an id it cannot find. Typing
+	/// the condition so it can answer `404 not_found` is a follow-up outside this route's scope.
+	#[tokio::test]
+	async fn split_segment_endpoint_unknown_segment_is_refused() {
+		let dir = TempDir::new().unwrap();
+		let store = store_with_declared_f64(&dir, "price").await;
+		let d = store.seal("price", &AspectSchema::new(PhysicalType::F64, bd("0"), TimeUnit::Seconds), &[10_i64, 20, 30], &[bd("1"), bd("2"), bd("3")]).await.unwrap();
+		let router = app_with_state(AppState::new().with_store(store.clone()));
+		let uri = format!("/api/v1/storage/price/split?segment={}&at=25", d.id + 1000);
+		let response = router.oneshot(Request::builder().method("POST").uri(uri).body(Body::empty()).unwrap()).await.unwrap();
+		let status = response.status();
+		assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+		assert!(json["message"].as_str().unwrap_or("").contains("has no segment"), "body: {json}");
+		assert_eq!(store.segment_count("price").await.unwrap(), 1, "a refused split leaves the store untouched");
 		drop(store);
 		dir.close().unwrap();
 	}
