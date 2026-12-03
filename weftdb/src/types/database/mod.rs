@@ -2433,6 +2433,10 @@ mod idle_close_tests {
 
 	/// A cold open whose DDL never committed reports `was_new` again after an idle sweep, so
 	/// the caller retries the DDL; once it is marked as wireframed, a reopen does not.
+	/// The 2-second window (2.2 s sleeps, not the original 200/300 ms) is deliberate:
+	/// `sweep_one` waits on the process-wide `CONNECTION_DATABASES` async mutex, which other
+	/// tests hold across cold opens and a `yield_now();` 200 ms measured the scheduler, not
+	/// the invariant.
 	#[tokio::test]
 	async fn a_reopen_retries_ddl_until_it_is_marked_wireframed() -> anyhow::Result<()> {
 		let dir = tempfile::tempdir()?;
@@ -2441,15 +2445,15 @@ mod idle_close_tests {
 		assert!(was_new);
 		// The caller's DDL fails here: nothing is marked.
 		drop(db);
-		tokio::time::sleep(Duration::from_millis(300)).await;
-		assert!(sweep_one(&path, Duration::from_millis(200)).await);
+		tokio::time::sleep(Duration::from_millis(2200)).await;
+		assert!(sweep_one(&path, Duration::from_secs(2)).await);
 		assert!(std::path::Path::new(&path).exists());
 		let (db, was_new) = Database::get_or_create_turso_database(&path).await?;
 		assert!(was_new, "a file whose DDL never committed was reported as wireframed");
 		Database::mark_wireframed(&path);
 		drop(db);
-		tokio::time::sleep(Duration::from_millis(300)).await;
-		assert!(sweep_one(&path, Duration::from_millis(200)).await);
+		tokio::time::sleep(Duration::from_millis(2200)).await;
+		assert!(sweep_one(&path, Duration::from_secs(2)).await);
 		let (db, was_new) = Database::get_or_create_turso_database(&path).await?;
 		assert!(!was_new, "a wireframed file reran its DDL after an idle sweep");
 		drop(db);
@@ -2487,14 +2491,18 @@ mod idle_close_tests {
 
 	/// Reopening a swept file while an old clone is alive gives the same live database (no
 	/// second instance) with a working pool, and transactions on it reuse one connection.
+	/// The 2-second window (2.2 s sleeps, not the original 200/300 ms) is deliberate:
+	/// `sweep_one` waits on the process-wide `CONNECTION_DATABASES` async mutex, which other
+	/// tests hold across cold opens and a `yield_now();` 200 ms measured the scheduler, not
+	/// the invariant.
 	#[tokio::test]
 	async fn a_reopen_after_a_sweep_shares_the_live_database_and_pools_again() -> anyhow::Result<()> {
 		let dir = tempfile::tempdir()?;
 		let path = dir.path().join("reopen.db").to_string_lossy().to_string();
 		let old = open_with_table(&path).await?;
 		insert(&old, 1).await?;
-		tokio::time::sleep(Duration::from_millis(300)).await;
-		assert!(sweep_one(&path, Duration::from_millis(200)).await);
+		tokio::time::sleep(Duration::from_millis(2200)).await;
+		assert!(sweep_one(&path, Duration::from_secs(2)).await);
 
 		let (new, _) = Database::get_or_create_turso_database(&path).await?;
 		assert!(conn_pool::is_pooled(&new, conn_pool::Role::Legacy), "the reopen is not pooled");
