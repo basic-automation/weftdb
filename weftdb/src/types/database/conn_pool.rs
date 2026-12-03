@@ -238,7 +238,7 @@ pub fn unregister(db: &turso::Database, role: Role) {
 /// Undo one [`register`] of `role` on `db` only if `db` has not checked out a connection
 /// within `after` before `now`. Returns `true` when the registration was removed (or none
 /// existed) and `false` when a recent checkout kept the pool alive — refcounts untouched.
-pub(crate) fn unregister_if_idle(db: &turso::Database, role: Role, after: std::time::Duration, now: std::time::Instant) -> bool {
+pub fn unregister_if_idle(db: &turso::Database, role: Role, after: std::time::Duration, now: std::time::Instant) -> bool {
 	let within_ms = u64::try_from(after.as_millis()).unwrap_or(u64::MAX);
 	let now_ms = stamp(now);
 	let pool = {
