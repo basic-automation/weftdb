@@ -11259,3 +11259,30 @@ caller can inspect.
   unstructured library errors. A future improvement could add a typed `StoreError`
   variant for this condition.
 - An exhausted memory budget → `503 over_budget` with `Retry-After: 1`.
+
+## 2026-12-03 — B-REST split: an unknown segment id answers 500, not the 404 the issue proposed (#879, #997)
+
+**Context.** The review of PR #996 pushed back on the error table in the entry above,
+which lists only the undeclared-aspect `404` and the out-of-order `500`. A segment id
+that does not exist on a valid, populated aspect is a third case, and the issue text
+proposed a `404` for it.
+
+**Chosen: pin the `500` the code actually produces, and file #997 to type the condition
+for a `404` after the #238 freeze lifts.** `SegmentStore::split_segment_held` reports an
+unknown id as an unstructured refusal — `weftdb/src/types/segment_store/maint.rs:997`
+`anyhow!("aspect {aspect:?} has no segment {id}")` — so `maintenance_error`
+(`weft-server/src/maintain.rs:25-32`) falls through `classify_typed`
+(`weft-server/src/error.rs:966`) to `ApiError::internal`. There is no typed
+segment-not-found anywhere in the workspace (grep `UnknownSegment|NoSuchSegment|
+SegmentNotFound` is empty), and a transport-level pre-check is impossible:
+`weftdb::AspectMetadata` (`weftdb/src/types/metadata.rs:43-63`) carries counts and ranges,
+never segment ids, so asking the library would mean a new published method — a new public
+item, blocked by #238. Inventing a status here would make the route's documented contract
+diverge from every sibling maintenance route that takes a segment id
+(`squash`/`compact`/`force-compact`/`expire`), which answer the same way.
+
+**Consequences.** The handler doc now says the unknown-id case is `ApiError::internal` and
+names #997 as the way to a `404`; the test `split_segment_endpoint_unknown_segment_is_refused`
+pins status 500, the message containing "has no segment", and that the segment count is
+unchanged afterwards. The same shape already pins the out-of-order refusal. After the freeze,
+#997 decides the status for all of these routes at once rather than per route.

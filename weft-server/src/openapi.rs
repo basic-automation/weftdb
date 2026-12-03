@@ -1302,19 +1302,7 @@ fn add_maintenance_schemas(schemas: &mut Map<String, Value>) {
 			"required": ["aspect", "removed", "segment_count"]
 		}),
 	);
-	schemas.insert(
-		"SplitResponse".to_string(),
-		json!({
-			"type": "object",
-			"description": "Response body for `POST /api/v1/storage/{aspect}/split`.",
-			"properties": {
-				"aspect": { "type": "string", "description": "The aspect split." },
-				"split": { "type": "boolean", "description": "Whether the split produced a new segment (`true`) or was a no-op (`false`)." },
-				"suffix_id": { "type": "integer", "description": "The newly-carved suffix segment's id (absent when the split was a no-op).", "nullable": true }
-			},
-			"required": ["aspect", "split", "suffix_id"]
-		}),
-	);
+	add_split_schema(schemas);
 	schemas.insert(
 		"ExpireResponse".to_string(),
 		json!({
@@ -1333,6 +1321,26 @@ fn add_maintenance_schemas(schemas: &mut Map<String, Value>) {
 		}),
 	);
 }
+/// B-REST (#879): the `POST /api/v1/storage/{aspect}/split` response schema.
+///
+/// Split out of `add_maintenance_schemas` because that function is capped at 100 lines
+/// by `clippy::too_many_lines`, forbidden workspace-wide by `weft-server/src/lib.rs`.
+fn add_split_schema(schemas: &mut Map<String, Value>) {
+	schemas.insert(
+		"SplitResponse".to_string(),
+		json!({
+			"type": "object",
+			"description": "Response body for `POST /api/v1/storage/{aspect}/split`.",
+			"properties": {
+				"aspect": { "type": "string", "description": "The aspect split." },
+				"split": { "type": "boolean", "description": "Whether the split produced a new segment (`true`) or was a no-op (`false`)." },
+				"suffix_id": { "type": "integer", "description": "The newly-carved suffix segment's id (absent when the split was a no-op).", "nullable": true }
+			},
+			"required": ["aspect", "split", "suffix_id"]
+		}),
+	);
+}
+
 
 /// Maintenance and backup: recovery, quarantine, and purge outcomes.
 fn add_recovery_quarantine_schemas(schemas: &mut Map<String, Value>) {

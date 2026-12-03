@@ -1615,7 +1615,7 @@ mod tests {
 		dir.close().unwrap();
 	}
 
-	/// B-REST-2 (#879): an undeclared aspect → 404 aspect_not_found.
+	/// B-REST-2 (#879): an undeclared aspect → 404 `aspect_not_found`.
 	#[tokio::test]
 	async fn split_segment_endpoint_undeclared_aspect_is_not_found() {
 		let dir = TempDir::new().unwrap();
