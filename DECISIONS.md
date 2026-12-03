@@ -11226,6 +11226,105 @@ identically on pristine origin/main files and is untouched by this change.
 - **#984:** does a store-global `SegmentStoreOptions` frame-target ceiling (optionally skipping the pre-encode copy above target at `weftdb/src/types/segment_store/seal.rs:714`) count as #984, or does per-write tiering wait until #238 lifts? If the former, the issue title and `ROADMAP.md:214` wording should be reworded before any slice is briefed.
 - **#985:** should the empty-window fallback widen `margin` up to an index-pruned cap, or synthesise constant extrapolation from the nearest outside knot, and where is knot distance surfaced once #238 lifts — a response field or a header?
 
+## 2026-12-02 — SOA-17 calibration: Q1–Q4 decided by best guess (FLAGGED FOR MERGE REVIEW)
+
+**Context:** SOA-17 was blocked 2026-12-01 with four ungroundable questions
+(Q1 pre-grown store, Q2 frozen acceptance profiles, Q3 crash-soak.sh run
+shape + pass verdict, Q4 where the run executes). Justin delegated Q1 to
+best guess 2026-12-02 ~11:12 CST ("do what you think is best") and Q2–Q4
+to best guess 2026-12-02 ~23:15 CST ("keep working through the night...
+use your best judgement... unblock it"). This entry records all four
+decisions in full, so merge review can reverse any of them.
+
+**Q1 — the pre-grown store.** Grown on /mnt/weftbench with the repo's own
+growth curve: `weft-bench --ingest --ingest-growth 1M,10M,100M,1B` on the
+deterministic UCI household-power corpus tiled end to end, seed pinned to
+0x5EED (the repo's standard seed: crash-matrix.sh, soak.yml). It is the
+only growth procedure the repo defines (`weft-bench/src/ingest.rs`
+`run_ingest_growth`, #145), reproducible rather than depending on an
+unpinned file, and its 1B top checkpoint is the most production-like scale.
+The TSBS cpu-only.lp corpus stays the cross-engine comparison dataset, not
+the calibration store. The growth store itself lives in a temporary
+directory inside the run and is dropped when the growth phase ends, so the
+persistent provenance is the per-checkpoint BenchResult plus its schema-v24
+run manifest (`manifest::MANIFEST_SCHEMA_VERSION` = 24).
+
+**Correction to the queue note's wording (code is authoritative):** the
+queue note said "exact read-back of every row at each checkpoint". That is
+not what `run_ingest_growth` does. Per checkpoint it verifies (a) full
+accounting — `total_rows == checkpoint`, time range exactly the tiled
+window, zero unsorted and zero overlapping segments — and (b) an exact
+read-back of the first and last `GROWTH_VERIFY_ROWS` (65,536) rows, values
+finite, sha digest recorded. The profiles file and this entry state the
+windowed verification; the "every row" wording is not repeated anywhere in
+this slice.
+
+**Ingest batch size (salvage fix 2026-12-03):** the growth invocation seals
+in 65,536-row batches (`store.ingest_batch_rows`, frozen in the profiles
+file, overridable via `scripts/crash-soak.sh --ingest-batch` and recorded as
+an override in the verdict). The repo's own measured 1B growth
+(docs/reference.md) holds 3.2M rows/s at 65,536-row batches (15,616
+segments); the 1,024-row default degrades to ~40k rows/s near 400k segments,
+which would make the growth phase take hours and leave the store in a
+degraded regime. Reversible at merge review like the rest of this entry.
+
+**Q2 — the frozen acceptance profiles.** The SOA-4 workload model is frozen
+as `bench/profiles/soa-17-acceptance.json`, judged against the nightly
+soak's R1–R8 rules (`weft-bench/src/soak_report.rs`) and the metric
+tolerances in `weft-bench/src/soak_compare.rs`
+(`DEFAULT_METRIC_TOLERANCES`, verbatim in the file: counts 0.0; RPO/RTO,
+restore and upgrade durations 0.10). Changing any value in that file is a
+re-freeze, and `scripts/crash-soak.sh` reads its run parameters from it; a
+command-line override is recorded in the run verdict, never silently
+applied.
+
+**Q3 — run shape and pass verdict.** `scripts/crash-soak.sh` runs, in
+order: preconditions (HEAD descends from v1.0.0-beta.1, reference root
+exists with room, host quiesced), growth (phase 1), the D-S21 crash matrix
+via `scripts/crash-matrix.sh` (phase 2), the soak (`weft-bench soak-run`,
+36000 s / 36000 ticks / 120 ticks-per-window, ~10 h; phase 3), drift
+against a baseline soak report when one exists (phase 4), then the verdict
+and EVI-4 staging. PASS requires all four: (1) every growth checkpoint
+PASS with its manifest verified, (2) every crash-matrix cell green,
+(3) the soak run judges no evaluated rule Fail and R7 Pass, (4) metric
+drift within the frozen tolerances when a baseline exists. Two things the
+verdict deliberately does NOT require:
+
+1. The soak report's overall outcome. Its coverage is Insufficient by
+   construction: the stock `soak-run` runs no oracle, derived-read, or
+   backup lane while the coverage floors are 1, so `compute_overall_outcome`
+   fails every run on coverage before any rule is consulted. Requiring the
+   overall outcome would fail every calibration by construction. The verdict
+   reads the rules instead — and only R7 is evaluated by the stock driver,
+   so R1, R2, R3, R4, R5, R6, R8 come out NotEvaluated and are recorded as
+   caveats, never counted as passes.
+2. "Zero mismatches" from the soak report's R1/R4. Those rules are
+   NotEvaluated in the stock run, so their zero-mismatch evidence is taken
+   where mismatches are actually checked: the growth read-back and the
+   crash-matrix cell gates (each cell's reopened store holds every
+   acknowledged row exactly).
+
+**Q4 — where the run executes.** Justin's workstation, by him or his local
+agent, on /mnt/weftbench (decision 19 reference volume; his own routine
+runs already use /mnt/weftbench/tsbs/cpu-only.lp). This VM has no
+/mnt/weftbench and is not a quiesced host, so the ~10 h calibration cannot
+run here; salvage verified the script and the frozen profiles statically
+(shell syntax, JSON parse, every referenced path and command checked against
+main, --dry-run, and the absent-volume failure path), not the calibration —
+a live smoke run still needs a host with a built weft-bench and a reference
+volume. Cloud NVMe instance stays the fallback.
+
+**Not claimed by this slice:** the calibration run itself. This PR lands
+the frozen machinery (`scripts/crash-soak.sh`, the profiles file, this
+entry); the ~10 h run on /mnt/weftbench, its `bench-report` artifact, and
+the ROADMAP line flip that follows verification of that artifact are still
+to come — the line is deliberately left unticked here, because ticking it
+now would claim a calibration that has not run. The script also proves
+nothing about power loss: a kill soak cannot see a missing fsync, so the
+privileged power-loss validation (decision 20, issue #281) stays the owner
+task, exactly as `scripts/crash-matrix.sh` already states.
+
+
 
 
 ---
