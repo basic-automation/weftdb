@@ -166,7 +166,7 @@ Commands that would run (as root):
   #      flag: the setting is the WEFT_SEGMENT_STORE_ROOT environment
   #      variable (weft-server/src/settings.rs:177)
   #        WEFT_SEGMENT_STORE_ROOT=/mnt/store/$STORE_SUBDIR \\
-  #        WEFT_SERVER_ADDR=0.0.0.0:$SERVER_ADDR WEFT_AUTH=disabled \\
+  #        WEFT_SERVER_ADDR=0.0.0.0:8080 WEFT_AUTH=disabled \\
   #        weft-server &
   #   3. declare aspect, ingest rows via curl, appending each acknowledged
   #      row count to /mnt/store/power-loss-ack.txt (the harness compares
