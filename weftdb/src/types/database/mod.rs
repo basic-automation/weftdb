@@ -152,7 +152,7 @@ fn first_open_of(path: &str) -> bool {
 /// their databases and are not in this cache.
 fn sweep_idle(cache: &mut HashMap<String, turso::Database>, after: std::time::Duration, now: std::time::Instant) -> usize {
 	let mut last_used = LAST_USED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-	let idle: Vec<String> = cache
+	let candidates: Vec<String> = cache
 		.iter()
 		.filter(|(path, _)| !path.ends_with("metadata.db"))
 		.filter(|(path, _)| last_used.get(*path).is_none_or(|t| now.saturating_duration_since(*t) >= after))
@@ -164,19 +164,23 @@ fn sweep_idle(cache: &mut HashMap<String, turso::Database>, after: std::time::Du
 		.filter(|(_, db)| !conn_pool::used_within(db, conn_pool::Role::Legacy, after, now))
 		.map(|(path, _)| path.clone())
 		.collect();
-	for path in &idle {
-		if let Some(db) = cache.remove(path) {
-			conn_pool::unregister(&db, conn_pool::Role::Legacy);
+	let mut closed = 0usize;
+	for path in &candidates {
+		let Some(db) = cache.get(path) else { continue };
+		if !conn_pool::unregister_if_idle(db, conn_pool::Role::Legacy, after, std::time::Instant::now()) {
+			continue;
 		}
+		cache.remove(path);
 		mirror_remove(path);
 		last_used.remove(path);
+		closed += 1;
 	}
 	drop(last_used);
-	if !idle.is_empty() {
+	if closed > 0 {
 		release_freed_heap();
-		tracing::debug!(closed = idle.len(), open = cache.len(), "Closed idle database files");
+		tracing::debug!(closed = closed, open = cache.len(), "Closed idle database files");
 	}
-	idle.len()
+	closed
 }
 
 /// Hand freed heap pages back to the OS after closing files. glibc keeps a closed file's
@@ -2456,21 +2460,26 @@ mod idle_close_tests {
 	/// A file used only through a clone (never through the handle cache, as `DatabaseCache`
 	/// clones are) is busy, and the sweep must leave it and its pool alone. It used to be
 	/// swept on the first pass, and every later transaction opened a cold connection.
+	///
+	/// The 2-second window (2.2 s sleeps, not the original 200/300 ms) is deliberate:
+	/// `sweep_one` waits on the process-wide `CONNECTION_DATABASES` async mutex, which other
+	/// tests hold across cold opens and a `yield_now();` 200 ms measured the scheduler, not
+	/// the invariant.
 	#[tokio::test]
 	async fn a_file_used_through_a_clone_is_not_swept() -> anyhow::Result<()> {
 		let dir = tempfile::tempdir()?;
 		let path = dir.path().join("busy.db").to_string_lossy().to_string();
 		let clone = open_with_table(&path).await?;
-		tokio::time::sleep(Duration::from_millis(300)).await;
+		tokio::time::sleep(Duration::from_millis(2200)).await;
 		for x in 0..20 {
 			insert(&clone, x).await?;
 		}
-		assert!(!sweep_one(&path, Duration::from_millis(200)).await, "a busy file was swept");
+		assert!(!sweep_one(&path, Duration::from_secs(2)).await, "a busy file was swept");
 		assert!(conn_pool::is_pooled(&clone, conn_pool::Role::Legacy), "the busy file lost its pool");
 		assert_eq!(conn_pool::idle_count(&clone, conn_pool::Role::Legacy), Some(1), "transactions did not share one connection");
 
-		tokio::time::sleep(Duration::from_millis(300)).await;
-		assert!(sweep_one(&path, Duration::from_millis(200)).await, "a genuinely idle file was kept");
+		tokio::time::sleep(Duration::from_millis(2200)).await;
+		assert!(sweep_one(&path, Duration::from_secs(2)).await, "a genuinely idle file was kept");
 		assert!(!conn_pool::is_pooled(&clone, conn_pool::Role::Legacy));
 		super::clear_connection_cache_by_name(&path).await;
 		Ok(())
