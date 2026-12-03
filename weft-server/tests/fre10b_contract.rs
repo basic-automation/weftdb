@@ -232,7 +232,7 @@ fn the_fre10b_families_are_the_frozen_size() {
 	assert_eq!(family(Scope::Read).len(), 31, "read: version, 3 grafana, 27 storage reads");
 	assert_eq!(family(Scope::Ingest).len(), 4, "ingest: json, ilp, csv, parquet");
 	assert_eq!(family(Scope::Declare).len(), 1, "declare: POST /api/v1/storage/aspects");
-	assert_eq!(family(Scope::Maintain).len(), 10, "maintain: reconcile x2, squash, compact, fsck, expire, quarantine x4");
+	assert_eq!(family(Scope::Maintain).len(), 11, "maintain: reconcile x2, squash, compact, fsck, expire, quarantine x4, split (#879)");
 	assert_eq!(family(Scope::Backup).len(), 3, "backup: snapshot, restore drill and restore-into");
 }
 
@@ -311,6 +311,12 @@ fn family_request(entry: &RouteEntry, key: Option<&str>, parquet: &[u8]) -> Requ
 	if path == "/api/v1/storage/price/compact" {
 		return post_empty("/api/v1/storage/price/compact?target_rows=10", key);
 	}
+	// The split pass names a segment the seed does not have, so the request
+	// reaches the handler and is refused there: the contract asks only that
+	// the scope gate holds, and #997 will give the refusal a typed code.
+	if path == "/api/v1/storage/price/split" {
+		return post_empty("/api/v1/storage/price/split?segment=18446744073709551615&at=1", key);
+	}
 	if path == "/api/v1/storage/backup" {
 		return post_empty("/api/v1/storage/backup?label=fre10b-gate", key);
 	}
@@ -349,6 +355,10 @@ fn expected_pass_status(entry: &RouteEntry) -> StatusCode {
 	match entry.spec.operation_id {
 		"storage_aspect_declare" | "storage_ingest_points" | "storage_ingest_ilp" | "storage_ingest_csv" | "storage_ingest_parquet" => StatusCode::CREATED,
 		"storage_quarantine_release" | "storage_quarantine_purge" | "storage_restore_drill" | "storage_restore_into" => StatusCode::NOT_FOUND,
+		// The contract request above names a segment id the seed never has, and
+		// the library reports that as an unstructured error, so the answer at the
+		// gate is the opaque 500 the split decision pinned (#879, #997).
+		"storage_split_aspect" => StatusCode::INTERNAL_SERVER_ERROR,
 		_ => StatusCode::OK,
 	}
 }
@@ -398,7 +408,7 @@ async fn the_gate_holds_for_every_route_in_the_families() {
 	let (_dir, router) = secured_seeded_router().await;
 	let parquet = parquet_bytes();
 	let entries: Vec<RouteEntry> = [Scope::Read, Scope::Ingest, Scope::Declare, Scope::Maintain, Scope::Backup].iter().flat_map(|scope| family(*scope)).collect();
-	assert_eq!(entries.len(), 49, "the whole FRE-10b surface, enumerated from the registry");
+	assert_eq!(entries.len(), 50, "the whole FRE-10b surface, enumerated from the registry");
 	for entry in &entries {
 		check_route_gate(router.clone(), entry, &parquet).await;
 	}
@@ -1020,7 +1030,7 @@ async fn without_a_store_every_storage_and_operator_route_is_unconfigured() {
 	let router = app_with_state(AppState::new());
 	let parquet = parquet_bytes();
 	let entries: Vec<RouteEntry> = [Scope::Read, Scope::Ingest, Scope::Declare, Scope::Maintain, Scope::Backup].iter().flat_map(|scope| family(*scope)).collect();
-	assert_eq!(entries.len(), 49, "the whole FRE-10b surface, enumerated from the registry");
+	assert_eq!(entries.len(), 50, "the whole FRE-10b surface, enumerated from the registry");
 	for entry in &entries {
 		if entry.spec.operation_id == "get_version" || entry.spec.operation_id == "grafana_test" {
 			let (status, _headers, _body) = send(router.clone(), family_request(entry, None, &parquet)).await;
@@ -1052,7 +1062,7 @@ async fn refusals_carry_the_contract_codes() {
 	assert_eq!(body["segment_count"], 0, "{body}");
 	assert_eq!(body["time_range"], serde_json::Value::Null, "{body}");
 	assert_eq!(body["value_range"], serde_json::Value::Null, "{body}");
-	for uri in ["/api/v1/storage/nope/reconcile", "/api/v1/storage/nope/squash", "/api/v1/storage/nope/compact?target_rows=10", "/api/v1/storage/nope/expire"] {
+	for uri in ["/api/v1/storage/nope/reconcile", "/api/v1/storage/nope/squash", "/api/v1/storage/nope/compact?target_rows=10", "/api/v1/storage/nope/expire", "/api/v1/storage/nope/split?segment=0&at=1"] {
 		let (status, _headers, body) = send_json(router.clone(), post_empty(uri, None)).await;
 		assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {body}");
 		assert_eq!(body["code"], "aspect_not_found", "{uri}: {body}");
