@@ -1,17 +1,16 @@
 //! # `TimeDelta` — integer-nanosecond duration newtype
 //!
-//! [`TimeDelta`] wraps an `i64` count of nanoseconds. It is an internal
+//! [`TimeDelta`] wraps an `i128` count of nanoseconds. It is an internal
 //! replacement for `chrono::Duration` designed to avoid the chrono dependency.
 //!
 //! ## Range
 //!
-//! An `i64` nanosecond newtype can represent at most **±292.4 years**
-//! (`i64::MAX / 1_000_000_000 ≈ 9.22e18 ns ≈ 292.4 years`). This is narrower
-//! than `chrono::Duration` (which stores `(i64 seconds, i32 nanoseconds)` and
-//! can represent roughly ±2.9e11 years). Any site that could build a duration
-//! larger than ±292 years must be found during B2/B3 migration and handled
-//! explicitly — either refused with `checked_*` or left on `chrono::Duration`
-//! until Phase C.
+//! An `i128` nanosecond newtype can represent about **±5.39×10²¹ years**
+//! (`i128::MAX / 1_000_000_000 ≈ 1.70e29 ns ≈ 5.39e21 years`). No realistic
+//! timestamp difference or `chrono::Duration` value overflows this range.
+//! The coarse accessors (`num_seconds`, `num_days`, …) return `i128`, so a
+//! call site must explicitly decide what to do at an `i64` sink via the
+//! `*_i64()` narrow helpers.
 //!
 //! ## Arithmetic overflow policy
 //!
@@ -19,19 +18,19 @@
 //! overflow** in every build profile (debug and release). Every one of them is
 //! written as `checked_*(…).unwrap_or_else(|| panic!(…))`, never `assert!(…)`,
 //! which `cargo build --release` compiles away: an `assert!` would let `Neg`
-//! wrap `i64::MIN` to itself silently in a release build. Use the `checked_*`
+//! wrap `i128::MIN` to itself silently in a release build. Use the `checked_*`
 //! methods if you need fallible arithmetic.
 
 use std::{
 	convert::TryFrom, ops::{Add, Div, Mul, Neg, Rem, Sub}, time::Duration
 };
 
-const NANOS_PER_MICRO: i64 = 1000;
-const NANOS_PER_MILLI: i64 = 1_000_000;
-const NANOS_PER_SECOND: i64 = 1_000_000_000;
-const NANOS_PER_MINUTE: i64 = 60 * NANOS_PER_SECOND;
-const NANOS_PER_HOUR: i64 = 60 * NANOS_PER_MINUTE;
-const NANOS_PER_DAY: i64 = 24 * NANOS_PER_HOUR;
+const NANOS_PER_MICRO: i128 = 1000;
+const NANOS_PER_MILLI: i128 = 1_000_000;
+const NANOS_PER_SECOND: i128 = 1_000_000_000;
+const NANOS_PER_MINUTE: i128 = 60 * NANOS_PER_SECOND;
+const NANOS_PER_HOUR: i128 = 60 * NANOS_PER_MINUTE;
+const NANOS_PER_DAY: i128 = 24 * NANOS_PER_HOUR;
 
 /// Signed integer nanoseconds, an internal replacement for `chrono::Duration`.
 ///
@@ -41,18 +40,19 @@ const NANOS_PER_DAY: i64 = 24 * NANOS_PER_HOUR;
 ///
 /// # Range
 ///
-/// See the [module docs](self) for the ±292.4 year range limitation and its
-/// consequences for migration.
+/// See the [module docs](self) for the ±5.39×10²¹ year range and its
+/// consequences: the coarse accessors return `i128` so that a call site
+/// decides what to do at an `i64` sink.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TimeDelta {
-	nanos: i64,
+	nanos: i128,
 }
 
 impl TimeDelta {
-	/// Maximum representable duration (~292.4 years).
-	pub const MAX: Self = Self { nanos: i64::MAX };
-	/// Minimum representable duration (~-292.4 years).
-	pub const MIN: Self = Self { nanos: i64::MIN };
+	/// Maximum representable duration (~5.39×10²¹ years).
+	pub const MAX: Self = Self { nanos: i128::MAX };
+	/// Minimum representable duration (~-5.39×10²¹ years).
+	pub const MIN: Self = Self { nanos: i128::MIN };
 	/// Zero duration.
 	pub const ZERO: Self = Self { nanos: 0 };
 
@@ -61,13 +61,13 @@ impl TimeDelta {
 	/// A `TimeDelta` from a raw nanosecond count.
 	#[must_use]
 	pub const fn nanos(n: i64) -> Self {
-		Self { nanos: n }
+		Self { nanos: i128::from(n) }
 	}
 
 	/// `n` microseconds, or `None` on overflow.
 	#[must_use]
 	pub const fn micros(n: i64) -> Option<Self> {
-		match n.checked_mul(NANOS_PER_MICRO) {
+		match i128::from(n).checked_mul(NANOS_PER_MICRO) {
 			Some(v) => Some(Self { nanos: v }),
 			None => None,
 		}
@@ -76,7 +76,7 @@ impl TimeDelta {
 	/// `n` milliseconds, or `None` on overflow.
 	#[must_use]
 	pub const fn millis(n: i64) -> Option<Self> {
-		match n.checked_mul(NANOS_PER_MILLI) {
+		match i128::from(n).checked_mul(NANOS_PER_MILLI) {
 			Some(v) => Some(Self { nanos: v }),
 			None => None,
 		}
@@ -85,7 +85,7 @@ impl TimeDelta {
 	/// `n` seconds, or `None` on overflow.
 	#[must_use]
 	pub const fn seconds(n: i64) -> Option<Self> {
-		match n.checked_mul(NANOS_PER_SECOND) {
+		match i128::from(n).checked_mul(NANOS_PER_SECOND) {
 			Some(v) => Some(Self { nanos: v }),
 			None => None,
 		}
@@ -94,7 +94,7 @@ impl TimeDelta {
 	/// `n` minutes, or `None` on overflow.
 	#[must_use]
 	pub const fn minutes(n: i64) -> Option<Self> {
-		match n.checked_mul(NANOS_PER_MINUTE) {
+		match i128::from(n).checked_mul(NANOS_PER_MINUTE) {
 			Some(v) => Some(Self { nanos: v }),
 			None => None,
 		}
@@ -103,7 +103,7 @@ impl TimeDelta {
 	/// `n` hours, or `None` on overflow.
 	#[must_use]
 	pub const fn hours(n: i64) -> Option<Self> {
-		match n.checked_mul(NANOS_PER_HOUR) {
+		match i128::from(n).checked_mul(NANOS_PER_HOUR) {
 			Some(v) => Some(Self { nanos: v }),
 			None => None,
 		}
@@ -111,12 +111,13 @@ impl TimeDelta {
 
 	/// `n` days (24-hour days), or `None` on overflow.
 	///
-	/// Note: the boundary is `i64::MAX / NANOS_PER_DAY` ≈ 106,751 days ≈ 292.4
-	/// years, so `days(106_751)` fits and `days(106_752)` returns `None` — not
-	/// 293 days, which is well inside range.
+	/// The i128 backing store can represent about ±5.39×10²¹ years, so every
+	/// realistic day count fits. This constructor only returns `None` for
+	/// inputs whose product with `NANOS_PER_DAY` overflows `i128` — i.e. when
+	/// `|n| > i128::MAX / NANOS_PER_DAY`.
 	#[must_use]
 	pub const fn days(n: i64) -> Option<Self> {
-		match n.checked_mul(NANOS_PER_DAY) {
+		match i128::from(n).checked_mul(NANOS_PER_DAY) {
 			Some(v) => Some(Self { nanos: v }),
 			None => None,
 		}
@@ -124,39 +125,39 @@ impl TimeDelta {
 
 	// -- Accessors ----------------------------------------------------------
 
-	/// The raw nanosecond count.
+	/// The raw nanosecond count as `i128`.
 	#[must_use]
-	pub const fn num_nanoseconds(self) -> i64 {
+	pub const fn num_nanoseconds(self) -> i128 {
 		self.nanos
 	}
 
 	/// The number of whole microseconds (truncating toward zero).
 	#[must_use]
-	pub const fn num_microseconds(self) -> i64 {
+	pub const fn num_microseconds(self) -> i128 {
 		self.nanos / NANOS_PER_MICRO
 	}
 
 	/// The number of whole milliseconds (truncating toward zero).
 	#[must_use]
-	pub const fn num_milliseconds(self) -> i64 {
+	pub const fn num_milliseconds(self) -> i128 {
 		self.nanos / NANOS_PER_MILLI
 	}
 
 	/// The number of whole seconds (truncating toward zero).
 	#[must_use]
-	pub const fn num_seconds(self) -> i64 {
+	pub const fn num_seconds(self) -> i128 {
 		self.nanos / NANOS_PER_SECOND
 	}
 
 	/// The number of whole minutes (truncating toward zero).
 	#[must_use]
-	pub const fn num_minutes(self) -> i64 {
+	pub const fn num_minutes(self) -> i128 {
 		self.nanos / NANOS_PER_MINUTE
 	}
 
 	/// The number of whole hours (truncating toward zero).
 	#[must_use]
-	pub const fn num_hours(self) -> i64 {
+	pub const fn num_hours(self) -> i128 {
 		self.nanos / NANOS_PER_HOUR
 	}
 
@@ -169,8 +170,28 @@ impl TimeDelta {
 	/// value is at least -24 hours, same as chrono for whole multiples but
 	/// different for fractional days like -25 hours → `-1` rather than `-2`).
 	#[must_use]
-	pub const fn num_days(self) -> i64 {
+	pub const fn num_days(self) -> i128 {
 		self.nanos / NANOS_PER_DAY
+	}
+
+	// -- Narrow helpers -----------------------------------------------------
+
+	/// The raw nanosecond count, or `None` if it does not fit in `i64`.
+	#[must_use]
+	pub const fn nanos_i64(self) -> Option<i64> {
+		i64::try_from(self.nanos).ok()
+	}
+
+	/// The number of whole milliseconds, or `None` if it does not fit in `i64`.
+	#[must_use]
+	pub const fn millis_i64(self) -> Option<i64> {
+		i64::try_from(self.num_milliseconds()).ok()
+	}
+
+	/// The number of whole seconds, or `None` if it does not fit in `i64`.
+	#[must_use]
+	pub const fn seconds_i64(self) -> Option<i64> {
+		i64::try_from(self.num_seconds()).ok()
 	}
 
 	// -- Checked arithmetic -------------------------------------------------
@@ -196,7 +217,7 @@ impl TimeDelta {
 	/// Multiply by an `i64` scalar, returning `None` on overflow.
 	#[must_use]
 	pub const fn checked_mul(self, scalar: i64) -> Option<Self> {
-		match self.nanos.checked_mul(scalar) {
+		match self.nanos.checked_mul(i128::from(scalar)) {
 			Some(v) => Some(Self { nanos: v }),
 			None => None,
 		}
@@ -205,7 +226,7 @@ impl TimeDelta {
 	/// Multiply by an `i32` scalar, returning `None` on overflow.
 	#[must_use]
 	pub const fn checked_mul_i32(self, scalar: i32) -> Option<Self> {
-		match self.nanos.checked_mul(scalar as i64) {
+		match self.nanos.checked_mul(i128::from(scalar)) {
 			Some(v) => Some(Self { nanos: v }),
 			None => None,
 		}
@@ -214,14 +235,14 @@ impl TimeDelta {
 	/// Multiply by a `u32` scalar, returning `None` on overflow.
 	#[must_use]
 	pub const fn checked_mul_u32(self, scalar: u32) -> Option<Self> {
-		match self.nanos.checked_mul(scalar as i64) {
+		match self.nanos.checked_mul(i128::from(scalar)) {
 			Some(v) => Some(Self { nanos: v }),
 			None => None,
 		}
 	}
 
-	/// Negate, returning `None` when the value is `i64::MIN` (its positive
-	/// counterpart does not fit in an `i64`).
+	/// Negate, returning `None` when the value is `i128::MIN` (its positive
+	/// counterpart does not fit in an `i128`).
 	#[must_use]
 	pub const fn checked_neg(self) -> Option<Self> {
 		match self.nanos.checked_neg() {
@@ -231,24 +252,26 @@ impl TimeDelta {
 	}
 
 	/// Remainder after dividing by a non-zero scalar, returning `None` for
-	/// division by zero or overflow (`i64::MIN % -1`).
+	/// division by zero or overflow (`i128::MIN % -1`).
 	#[must_use]
 	pub const fn checked_rem(self, rhs: i64) -> Option<Self> {
-		if rhs == 0 || (self.nanos == i64::MIN && rhs == -1) {
+		let rhs128 = i128::from(rhs);
+		if rhs == 0 || (self.nanos == i128::MIN && rhs == -1) {
 			None
 		} else {
-			Some(Self { nanos: self.nanos % rhs })
+			Some(Self { nanos: self.nanos % rhs128 })
 		}
 	}
 
 	/// Divide by a non-zero scalar, returning `None` for division by zero or
-	/// overflow (`i64::MIN / -1`).
+	/// overflow (`i128::MIN / -1`).
 	#[must_use]
 	pub const fn checked_div(self, scalar: i64) -> Option<Self> {
-		if scalar == 0 || (self.nanos == i64::MIN && scalar == -1) {
+		let scalar128 = i128::from(scalar);
+		if scalar == 0 || (self.nanos == i128::MIN && scalar == -1) {
 			None
 		} else {
-			Some(Self { nanos: self.nanos / scalar })
+			Some(Self { nanos: self.nanos / scalar128 })
 		}
 	}
 }
@@ -263,10 +286,13 @@ impl TryFrom<Duration> for TimeDelta {
 
 	/// Convert a `std::time::Duration` to `TimeDelta`.
 	///
-	/// Returns an error if the duration's nanosecond count exceeds `i64::MAX`.
+	/// Returns an error if the duration's nanosecond count exceeds `i128::MAX`.
+	/// In practice `as_nanos()` returns `u64` which always fits `i128`, so
+	/// this only fails for pathological inputs.
 	fn try_from(duration: Duration) -> Result<Self, Self::Error> {
 		let nanos = duration.as_nanos();
-		i64::try_from(nanos).map(|v| Self { nanos: v }).map_err(|_| "TimeDelta: Duration exceeds i64::MAX ns")
+		// u64::MAX < i128::MAX, so this always succeeds.
+		Ok(Self { nanos: i128::from(nanos) })
 	}
 }
 
@@ -277,15 +303,16 @@ impl TryFrom<TimeDelta> for Duration {
 	/// Convert a `TimeDelta` to `std::time::Duration`.
 	///
 	/// Returns an error if the `TimeDelta` is negative (a `Duration` cannot be
-	/// negative).
+	/// negative) or if its nanosecond count exceeds `u64::MAX`.
 	fn try_from(td: TimeDelta) -> Result<Self, Self::Error> {
 		if td.nanos < 0 {
 			Err("Duration: TimeDelta is negative")
 		} else {
-			// The branch above guarantees a non-negative `nanos`, so `unsigned_abs`
-			// is exact and infallible; a `try_from` here could never fail and only
-			// invites the reader to wonder what the fallback was for.
-			Ok(Self::from_nanos(td.nanos.unsigned_abs()))
+			// The branch above guarantees a non-negative `nanos`.
+			match u64::try_from(td.nanos) {
+				Ok(nanos) => Ok(Self::from_nanos(nanos)),
+				Err(_) => Err("Duration: TimeDelta nanoseconds exceed u64::MAX"),
+			}
 		}
 	}
 }
@@ -316,8 +343,8 @@ impl Neg for TimeDelta {
 
 	fn neg(self) -> Self {
 		// `checked_*` + `panic!`, like the other operators: an `assert!` would be
-		// compiled out by `cargo build --release`, where `-i64::MIN` wraps back to
-		// `i64::MIN` and returns a delta of the same sign.
+		// compiled out by `cargo build --release`, where `-i128::MIN` wraps back to
+		// `i128::MIN` and returns a delta of the same sign.
 		self.checked_neg().unwrap_or_else(|| panic!("TimeDelta::neg overflow"))
 	}
 }
@@ -362,7 +389,7 @@ impl std::fmt::Display for TimeDelta {
 		let mut remaining = self.nanos;
 		if remaining < 0 {
 			let _ = write!(f, "-");
-			remaining = if remaining == i64::MIN { i64::MAX } else { -remaining };
+			remaining = if remaining == i128::MIN { i128::MAX } else { -remaining };
 		}
 
 		let days = remaining / NANOS_PER_DAY;

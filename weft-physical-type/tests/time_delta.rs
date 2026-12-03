@@ -1,8 +1,8 @@
 //! Tests for [`TimeDelta`] — integer-nanosecond duration newtype.
 //!
-//! Pins the ±292-year range, checked arithmetic, accessor truncation,
-//! ordering, `TryFrom<->std::time::Duration` round-trip, and overflow
-//! sensitivity.
+//! Pins the ±5×10²¹‑year range, checked arithmetic, accessor truncation,
+//! ordering, `TryFrom<->std::time::Duration` round-trip, overflow sensitivity,
+//! and the new `*_i64` narrow helpers.
 #![forbid(clippy::pedantic, clippy::nursery, clippy::all)]
 
 use std::{
@@ -12,34 +12,45 @@ use std::{
 use weft_physical_type::time_delta::TimeDelta;
 
 // ---------------------------------------------------------------------------
-// Range boundary: ±292 year limit
+// Range boundary: i128 nanosecond store (~5.39×10²¹ years)
 // ---------------------------------------------------------------------------
 
 #[test]
-fn range_day_292_is_representable() {
-	// 292 years of 365.25 days is a common mental model; the actual
-	// boundary is i64::MAX / NANOS_PER_DAY ≈ 106,752 days ≈ 292.4 years.
-	// 292 years of 365 days = 292 * 365 = 106,580 days — still representable.
-	// 293 years = 106,945 days — that's the first to overflow once multiplied
-	// by NANOS_PER_DAY. But here we just check 292.
-	let d = TimeDelta::days(292).expect("292 days must be representable");
-	assert_eq!(d.num_days(), 292);
+fn range_max_nanos_is_i128_max() {
+	assert_eq!(TimeDelta::MAX.num_nanoseconds(), i128::MAX);
 }
 
 #[test]
-fn range_day_293_overflows() {
-	// i64::MAX / NANOS_PER_DAY ≈ 106,751.99, so day 106,752 overflows.
-	assert!(TimeDelta::days(106_752).is_none(), "106,752 days should overflow i64 ns");
+fn range_min_nanos_is_i128_min() {
+	assert_eq!(TimeDelta::MIN.num_nanoseconds(), i128::MIN);
 }
 
 #[test]
-fn range_max_nanos_is_i64_max() {
-	assert_eq!(TimeDelta::MAX.num_nanoseconds(), i64::MAX);
+fn range_days_1_million_fits() {
+	// Before the i128 widening `from_days(1_000_000)` panicked. Now it fits
+	// trivially.
+	let d = TimeDelta::days(1_000_000).expect("1M days must be representable in i128 ns");
+	assert_eq!(d.num_days(), i128::from(1_000_000));
 }
 
 #[test]
-fn range_min_nanos_is_i64_min() {
-	assert_eq!(TimeDelta::MIN.num_nanoseconds(), i64::MIN);
+fn range_span_of_a_million_years() {
+	// A million years as 365‑day years (~365M days) is well inside i128 ns.
+	let days = 365_000_000_i128;
+	let td = TimeDelta::days(365_000_000).expect("365M days fits i128 ns");
+	match td.num_days() {
+		d if d == days => (),
+		_ => panic!("expected {days} days but got {td.num_days()}"),
+	}
+}
+
+#[test]
+fn range_utc_span_fits() {
+	// weftdb's DateTime<Utc> defends about ±262,000 years (~95M days), which
+	// must fit without overflow.
+	let days_in_262ky = 262_000 * 365;
+	let td = TimeDelta::days(days_in_262ky).expect("{days_in_262ky} days fits i128 ns");
+	assert_eq!(td.num_days(), i128::from(days_in_262ky));
 }
 
 // ---------------------------------------------------------------------------
@@ -49,87 +60,87 @@ fn range_min_nanos_is_i64_min() {
 #[test]
 fn nanos_round_trip() {
 	let v = TimeDelta::nanos(42);
-	assert_eq!(v.num_nanoseconds(), 42);
+	assert_eq!(v.num_nanoseconds(), i128::from(42));
 }
 
 #[test]
 fn micros_round_trip_positive() {
 	let v = TimeDelta::micros(7).expect("7 µs fits");
-	assert_eq!(v.num_nanoseconds(), 7_000);
-	assert_eq!(v.num_microseconds(), 7);
+	assert_eq!(v.num_nanoseconds(), i128::from(7_000));
+	assert_eq!(v.num_microseconds(), i128::from(7));
 }
 
 #[test]
 fn micros_round_trip_negative() {
 	// Negative values must round-trip losslessly.
 	let v = TimeDelta::micros(-7).expect("-7 µs fits");
-	assert_eq!(v.num_nanoseconds(), -7_000);
-	assert_eq!(v.num_microseconds(), -7);
+	assert_eq!(v.num_nanoseconds(), i128::from(-7_000));
+	assert_eq!(v.num_microseconds(), i128::from(-7));
 }
 
 #[test]
 fn millis_round_trip_positive() {
 	let v = TimeDelta::millis(1234).expect("1234 ms fits");
-	assert_eq!(v.num_nanoseconds(), 1_234_000_000);
-	assert_eq!(v.num_milliseconds(), 1234);
+	assert_eq!(v.num_nanoseconds(), i128::from(1_234_000_000));
+	assert_eq!(v.num_milliseconds(), i128::from(1234));
 }
 
 #[test]
 fn millis_round_trip_negative() {
 	let v = TimeDelta::millis(-5678).expect("-5678 ms fits");
-	assert_eq!(v.num_milliseconds(), -5678);
+	assert_eq!(v.num_milliseconds(), i128::from(-5678));
 }
 
 #[test]
 fn seconds_round_trip_positive() {
 	let v = TimeDelta::seconds(42).expect("42 s fits");
-	assert_eq!(v.num_nanoseconds(), 42_000_000_000);
-	assert_eq!(v.num_seconds(), 42);
+	assert_eq!(v.num_nanoseconds(), i128::from(42_000_000_000));
+	assert_eq!(v.num_seconds(), i128::from(42));
 }
 
 #[test]
 fn seconds_round_trip_negative() {
 	let v = TimeDelta::seconds(-42).expect("-42 s fits");
-	assert_eq!(v.num_seconds(), -42);
+	assert_eq!(v.num_seconds(), i128::from(-42));
 }
 
 #[test]
 fn minutes_round_trip_positive() {
 	let v = TimeDelta::minutes(5).expect("5 min fits");
-	assert_eq!(v.num_nanoseconds(), 5 * 60 * 1_000_000_000_i64);
-	assert_eq!(v.num_minutes(), 5);
+	assert_eq!(v.num_nanoseconds(), i128::from(5 * 60 * 1_000_000_000));
+	assert_eq!(v.num_minutes(), i128::from(5));
 }
 
 #[test]
 fn minutes_round_trip_negative() {
 	let v = TimeDelta::minutes(-5).expect("-5 min fits");
-	assert_eq!(v.num_minutes(), -5);
+	assert_eq!(v.num_minutes(), i128::from(-5));
 }
 
 #[test]
 fn hours_round_trip_positive() {
 	let v = TimeDelta::hours(3).expect("3 h fits");
-	assert_eq!(v.num_nanoseconds(), 3 * 3600 * 1_000_000_000_i64);
-	assert_eq!(v.num_hours(), 3);
+	assert_eq!(v.num_nanoseconds(), i128::from(3 * 3600 * 1_000_000_000));
+	assert_eq!(v.num_hours(), i128::from(3));
 }
 
 #[test]
 fn hours_round_trip_negative() {
 	let v = TimeDelta::hours(-3).expect("-3 h fits");
-	assert_eq!(v.num_hours(), -3);
+	assert_eq!(v.num_hours(), i128::from(-3));
 }
 
 #[test]
 fn days_round_trip_positive() {
 	let v = TimeDelta::days(100).expect("100 days fits");
-	assert_eq!(v.num_nanoseconds(), 100 * 86_400 * 1_000_000_000_i64);
-	assert_eq!(v.num_days(), 100);
+	assert_eq!(v.num_nanoseconds(), i128::from(100) * i128::from(86_400) * i128::from(1_000_000_000));
+	assert_eq!(v.num_days(), i128::from(100));
 }
 
 #[test]
 fn days_round_trip_negative() {
 	let v = TimeDelta::days(-100).expect("-100 days fits");
-	assert_eq!(v.num_days(), -100);
+	assert_eq!(v.num_days(), i128::from(-100));
 }
 
 // ---------------------------------------------------------------------------
@@ -139,21 +150,23 @@ fn days_round_trip_negative() {
 #[test]
 fn negative_truncation_toward_zero() {
 	// -36.5 hours = -(36.5 * 3600 * 1e9) ns.
-	// num_hours() divides i64 / NANOS_PER_HOUR, truncating toward zero.
-	let nanos = -(36 * NANOS_PER_HOUR + NANOS_PER_HOUR / 2);
+	// num_hours() divides i128 / NANOS_PER_HOUR, truncating toward zero.
+	// All values fit i64; compute in i64 to pass to nanos(i64).
+	let nanos = -(36_i64 * 3_600_000_000_000_i64 + 3_600_000_000_000_i64 / 2);
 	let td = TimeDelta::nanos(nanos);
+
 	// -36.5 hours → -36 hours (truncation toward zero).
 	// This differs from chrono::Duration::num_hours() which truncates toward
 	// minus infinity and would yield -37 hours.
-	assert_eq!(td.num_hours(), -36, "TimeDelta truncates toward zero (not toward -inf like chrono)");
+	assert_eq!(td.num_hours(), i128::from(-36), "TimeDelta truncates toward zero (not toward -inf like chrono)");
 
 	// Same for seconds: -(90.5 s) → -90 s.
 	let secs = TimeDelta::nanos(-90_500_000_000);
-	assert_eq!(secs.num_seconds(), -90, "num_seconds truncates toward zero");
+	assert_eq!(secs.num_seconds(), i128::from(-90), "num_seconds truncates toward zero");
 
 	// num_days() on negative partial day: -(12*3600+1)s → 0 days (not -1).
-	let partial = TimeDelta::nanos(-(12 * 3600 + 1) * 1_000_000_000_i64);
-	assert_eq!(partial.num_days(), 0, "num_days truncates toward zero for negative partial day");
+	let partial = TimeDelta::nanos(-(12_i64 * 3600_i64 + 1_i64) * 1_000_000_000_i64);
+	assert_eq!(partial.num_days(), i128::ZERO, "num_days truncates toward zero for negative partial day");
 }
 
 // ---------------------------------------------------------------------------
@@ -179,7 +192,7 @@ fn checked_add_ok() {
 	let a = TimeDelta::seconds(100).expect("100 s fits");
 	let b = TimeDelta::seconds(200).expect("200 s fits");
 	let c = a.checked_add(b).expect("100 + 200 s should fit");
-	assert_eq!(c.num_seconds(), 300);
+	assert_eq!(c.num_seconds(), i128::from(300));
 }
 
 #[test]
@@ -201,32 +214,35 @@ fn checked_sub_ok() {
 	let a = TimeDelta::seconds(100).expect("100 s fits");
 	let b = TimeDelta::seconds(200).expect("200 s fits");
 	let c = a.checked_sub(b).expect("100 - 200 s should fit");
-	assert_eq!(c.num_seconds(), -100);
+	assert_eq!(c.num_seconds(), i128::from(-100));
 }
 
 #[test]
 fn checked_mul_overflow() {
-	let a = TimeDelta::nanos(i64::MAX / 2 + 1);
-	assert!(a.checked_mul(2).is_none(), "(MAX/2+1) * 2 should overflow");
+	// Build a large TimeDelta via days(i64::MAX) which is well inside i128,
+	// then multiply by a scalar big enough to overflow i128.
+	let a = TimeDelta::days(i64::MAX).expect("i64::MAX days fits i128 ns");
+	// a.nanos ≈ 7.97e32; multiplying by 300_000 exceeds i128::MAX (~1.7e38).
+	assert!(a.checked_mul(300_000).is_none(), "MAX days × 300_000 should overflow i128");
 }
 
 #[test]
 fn checked_mul_ok() {
 	let a = TimeDelta::nanos(1_000_000_000); // 1 second
 	let b = a.checked_mul(5).expect("1s * 5 fits");
-	assert_eq!(b.num_nanoseconds(), 5_000_000_000);
+	assert_eq!(b.num_nanoseconds(), i128::from(5_000_000_000));
 }
 
 #[test]
 fn checked_mul_i32_overflow() {
-	let a = TimeDelta::nanos(i64::MAX);
-	assert!(a.checked_mul_i32(2).is_none(), "MAX * 2 i32 should overflow");
+	let a = TimeDelta::days(i64::MAX).expect("i64::MAX days fits i128 ns");
+	assert!(a.checked_mul_i32(300_000_i32).is_none(), "MAX days × 300_000 i32 should overflow i128");
 }
 
 #[test]
 fn checked_mul_u32_overflow() {
-	let a = TimeDelta::nanos(i64::MAX);
-	assert!(a.checked_mul_u32(2_u32).is_none(), "MAX * 2 u32 should overflow");
+	let a = TimeDelta::days(i64::MAX).expect("i64::MAX days fits i128 ns");
+	assert!(a.checked_mul_u32(300_000_u32).is_none(), "MAX days × 300_000 u32 should overflow i128");
 }
 
 #[test]
@@ -238,25 +254,31 @@ fn checked_div_by_zero() {
 #[test]
 fn checked_div_min_by_neg_one() {
 	let a = TimeDelta::MIN;
-	assert!(a.checked_div(-1).is_none(), "i64::MIN / -1 should overflow");
+	assert!(a.checked_div(-1).is_none(), "i128::MIN / -1 should overflow");
 }
 
 #[test]
 fn checked_div_ok() {
 	let a = TimeDelta::nanos(1000);
 	let b = a.checked_div(3).expect("1000 / 3 fits");
-	assert_eq!(b.num_nanoseconds(), 333);
+	assert_eq!(b.num_nanoseconds(), i128::from(333));
 }
 
 #[test]
 fn checked_neg_min_is_none() {
-	assert!(TimeDelta::MIN.checked_neg().is_none(), "-i64::MIN ns does not fit i64");
+	assert!(TimeDelta::MIN.checked_neg().is_none(), "-i128::MIN ns does not fit i128");
 }
 
 #[test]
 fn checked_neg_ok_and_zero() {
-	assert_eq!(TimeDelta::nanos(-2_500).checked_neg().map(TimeDelta::num_nanoseconds), Some(2_500));
-	assert_eq!(TimeDelta::ZERO.checked_neg().map(TimeDelta::num_nanoseconds), Some(0));
+	assert_eq!(
+		TimeDelta::nanos(-2_500).checked_neg().map(TimeDelta::num_nanoseconds),
+		Some(i128::from(2_500)),
+	);
+	assert_eq!(
+		TimeDelta::ZERO.checked_neg().map(TimeDelta::num_nanoseconds),
+		Some(i128::ZERO),
+	);
 }
 
 #[test]
@@ -266,14 +288,20 @@ fn checked_rem_zero_is_none() {
 
 #[test]
 fn checked_rem_min_by_neg_one_is_none() {
-	assert!(TimeDelta::MIN.checked_rem(-1).is_none(), "i64::MIN % -1 should overflow");
+	assert!(TimeDelta::MIN.checked_rem(-1).is_none(), "i128::MIN % -1 should overflow");
 }
 
 #[test]
 fn checked_rem_ok_truncates_toward_zero() {
 	// Matches Rust's `%` sign rule: the remainder takes the dividend's sign.
-	assert_eq!(TimeDelta::nanos(-7).checked_rem(4).map(TimeDelta::num_nanoseconds), Some(-3));
-	assert_eq!(TimeDelta::nanos(7).checked_rem(-4).map(TimeDelta::num_nanoseconds), Some(3));
+	assert_eq!(
+		TimeDelta::nanos(-7).checked_rem(4).map(TimeDelta::num_nanoseconds),
+		Some(i128::from(-3)),
+	);
+	assert_eq!(
+		TimeDelta::nanos(7).checked_rem(-4).map(TimeDelta::num_nanoseconds),
+		Some(i128::from(3)),
+	);
 }
 
 // ---------------------------------------------------------------------------
@@ -328,18 +356,19 @@ fn hash_equality() {
 fn try_from_duration_round_trip() {
 	let dur = Duration::from_secs(123);
 	let td = TimeDelta::try_from(dur).expect("123 s fits TimeDelta");
-	assert_eq!(td.num_seconds(), 123);
+	assert_eq!(td.num_seconds(), i128::from(123));
 
-	// And back
+	// And back — positive TimeDelta → Duration.
 	let dur_back = Duration::try_from(td).expect("positive TimeDelta converts");
-	assert_eq!(dur_back.as_nanos(), 123_000_000_000);
+	assert_eq!(dur_back.as_nanos(), 123_000_000_000_u128);
 }
 
 #[test]
 fn try_from_duration_max_nanos() {
 	let dur = Duration::from_nanos(u64::MAX);
-	// u64::MAX > i64::MAX, so this should fail.
-	assert!(TimeDelta::try_from(dur).is_err(), "u64::MAX ns should overflow i64");
+	// u64::MAX fits i128::MAX trivially (i128::MAX > u64::MAX).
+	let td = TimeDelta::try_from(dur).expect("u64::MAX ns fits i128");
+	assert!(td.num_nanoseconds() == i128::from(u64::MAX));
 }
 
 #[test]
@@ -358,6 +387,64 @@ fn negative_timedelta_refuses_duration_conversion() {
 #[test]
 fn min_timedelta_refuses_duration_conversion() {
 	assert!(Duration::try_from(TimeDelta::MIN).is_err(), "TimeDelta::MIN must not convert to std::time::Duration");
+}
+
+// ---------------------------------------------------------------------------
+// Narrow helpers: nanos_i64 / millis_i64 / seconds_i64
+// ---------------------------------------------------------------------------
+
+#[test]
+fn nanos_i64_inside_range() {
+	let td = TimeDelta::nanos(i64::MAX);
+	assert_eq!(td.nanos_i64(), Some(i64::MAX));
+}
+
+#[test]
+fn nanos_i64_too_large_returns_none() {
+	let one = TimeDelta::nanos(1);
+	let max_plus_1 = TimeDelta::nanos(i64::MAX).checked_add(one).expect("i64::MAX + 1 fits i128");
+	assert!(max_plus_1.nanos_i64().is_none(), "i64::MAX + 1 ns should overflow i64");
+}
+
+#[test]
+fn nanos_i64_negative() {
+	let td = TimeDelta::nanos(i64::MIN);
+	assert_eq!(td.nanos_i64(), Some(i64::MIN));
+}
+
+#[test]
+fn nanos_i64_below_min_returns_none() {
+	let one = TimeDelta::nanos(1);
+	let min_minus_1 = TimeDelta::nanos(i64::MIN).checked_sub(one).expect("i64::MIN - 1 fits i128");
+	assert!(min_minus_1.nanos_i64().is_none(), "i64::MIN - 1 ns should overflow i64");
+}
+
+#[test]
+fn millis_i64_inside_range() {
+	let td = TimeDelta::millis(9_223_372_203_685).expect("~9T ms fits i128");
+	// 9_223_372_203_685 ms is well within i64.
+	assert_eq!(td.millis_i64(), Some(9_223_372_203_685_i64));
+}
+
+#[test]
+fn millis_i64_overflow_returns_none() {
+	// ~1.07e11 days produces > i64::MAX milliseconds.
+	let td = TimeDelta::days(10_000_000_000).expect("10B days fits i128");
+	assert!(td.millis_i64().is_none(), "10B days overflows i64 ms");
+}
+
+#[test]
+fn seconds_i64_max_boundary() {
+	let td = TimeDelta::seconds(i64::MAX).expect("i64::MAX seconds fits i128 ns");
+	assert_eq!(td.seconds_i64(), Some(i64::MAX));
+}
+
+#[test]
+fn seconds_i64_overflow_returns_none() {
+	// i64::MAX + 1 seconds.
+	let one = TimeDelta::seconds(1).expect("1 s");
+	let max_plus_1 = TimeDelta::seconds(i64::MAX).expect("i64::MAX s").checked_add(one).expect("i64::MAX s + 1 s fits i128");
+	assert!(max_plus_1.seconds_i64().is_none(), "i64::MAX s + 1 s overflows i64 seconds");
 }
 
 // ---------------------------------------------------------------------------
@@ -384,13 +471,19 @@ fn display_negative() {
 
 #[test]
 fn display_max() {
+	// i128::MAX as nanoseconds: ~1.97e24 days, which is the new MAX.
 	let s = format!("{}", TimeDelta::MAX);
-	assert_eq!(s, "106751d 23h 47m 16s 854ms 775µs 807ns");
+	// Verified: i128::MAX = 1969226660422097589487121d + 13h 41m 55s 884ms 105µs 727ns.
+	assert_eq!(s, "1969226660422097589487121d 13h 41m 55s 884ms 105µs 727ns");
 }
 
 #[test]
 fn display_full_breakdown() {
-	let td = TimeDelta::nanos(2 * NANOS_PER_DAY + 3 * NANOS_PER_HOUR + 4 * NANOS_PER_MINUTE + 5 * NANOS_PER_SECOND + 6 * NANOS_PER_MILLI + 7 * NANOS_PER_MICRO + 8);
+	// Compute in i64 / u64 since the values are small, then pass to nanos(i64).
+	let ns = 2_i64 * 86_400_000_000_000_i64 + 3_i64 * 3_600_000_000_000_i64
+		+ 4_i64 * 60_000_000_000_i64 + 5_i64 * 1_000_000_000_i64
+		+ 6_i64 * 1_000_000_i64 + 7_i64 * 1000_i64 + 8_i64;
+	let td = TimeDelta::nanos(ns);
 	let s = format!("{td}");
 	assert_eq!(s, "2d 3h 4m 5s 6ms 7µs 8ns");
 }
@@ -428,11 +521,13 @@ fn neg_panics_on_min() {
 
 #[test]
 fn mul_panics_on_overflow() {
+	// Build a value whose nanos exceed i128::MAX / 2 via days + mul chain.
+	let big = TimeDelta::days(i64::MAX).expect("i64::MAX days fits i128 ns");
 	let panicked = catch_unwind(AssertUnwindSafe(|| {
-		let _ = TimeDelta::nanos(i64::MAX) * 2;
+		let _ = big * 300_000;
 	}))
 	.is_err();
-	assert!(panicked, "MAX * 2 must panic");
+	assert!(panicked, "MAX days × 300_000 must panic");
 }
 
 #[test]
@@ -495,16 +590,16 @@ fn neg_zero() {
 #[test]
 fn zero_is_default() {
 	assert_eq!(TimeDelta::ZERO, TimeDelta::default());
-	assert_eq!(TimeDelta::ZERO.num_nanoseconds(), 0);
+	assert_eq!(TimeDelta::ZERO.num_nanoseconds(), i128::ZERO);
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-const NANOS_PER_MICRO: i64 = 1000;
-const NANOS_PER_MILLI: i64 = 1_000_000;
-const NANOS_PER_SECOND: i64 = 1_000_000_000;
-const NANOS_PER_MINUTE: i64 = 60 * NANOS_PER_SECOND;
-const NANOS_PER_HOUR: i64 = 60 * NANOS_PER_MINUTE;
-const NANOS_PER_DAY: i64 = 24 * NANOS_PER_HOUR;
+const NANOS_PER_MICRO: i128 = 1000;
+const NANOS_PER_MILLI: i128 = 1_000_000;
+const NANOS_PER_SECOND: i128 = 1_000_000_000;
+const NANOS_PER_MINUTE: i128 = 60 * NANOS_PER_SECOND;
+const NANOS_PER_HOUR: i128 = 60 * NANOS_PER_MINUTE;
+const NANOS_PER_DAY: i128 = 24 * NANOS_PER_HOUR;
