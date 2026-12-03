@@ -577,14 +577,14 @@ pub struct Correctness {
 /// parallel sum's rounding order) still answers alike, one that differs within them does not.
 const DIGEST_DIGITS: usize = 12;
 
-/// SHA-256 of an interpolated grid, each value to [`DIGEST_DIGITS`] significant digits.
+/// SHA-256 of an interpolated grid, each value to `DIGEST_DIGITS` (12) significant digits.
 #[must_use]
 pub fn grid_digest(values: &[f64]) -> String {
 	ResultDigest::of(values.iter().enumerate().map(|(i, v)| (i, format!("{v:.*e}", DIGEST_DIGITS - 1))))
 }
 
 /// SHA-256 of downsample buckets: start, count, min and max exactly, the mean to
-/// [`DIGEST_DIGITS`] significant digits.
+/// `DIGEST_DIGITS` (12) significant digits.
 #[must_use]
 pub fn bucket_digest(rows: &[BucketRow]) -> String {
 	ResultDigest::of(rows.iter().map(|r| (r.start_ns, format!("{} {:e} {:e} {:.*e}", r.count, r.min, r.max, DIGEST_DIGITS - 1, r.avg))))
