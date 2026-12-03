@@ -5,9 +5,9 @@
 //! sensitivity.
 #![forbid(clippy::pedantic, clippy::nursery, clippy::all)]
 
-use std::convert::TryFrom;
-use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::time::Duration;
+use std::{
+	convert::TryFrom, panic::{catch_unwind, AssertUnwindSafe}, time::Duration
+};
 
 use weft_physical_type::time_delta::TimeDelta;
 
@@ -140,16 +140,12 @@ fn days_round_trip_negative() {
 fn negative_truncation_toward_zero() {
 	// -36.5 hours = -(36.5 * 3600 * 1e9) ns.
 	// num_hours() divides i64 / NANOS_PER_HOUR, truncating toward zero.
-	let nanos = -(36.5 * 3600.0 * 1_000_000_000.0) as i64;
+	let nanos = -(36 * NANOS_PER_HOUR + NANOS_PER_HOUR / 2);
 	let td = TimeDelta::nanos(nanos);
 	// -36.5 hours → -36 hours (truncation toward zero).
 	// This differs from chrono::Duration::num_hours() which truncates toward
 	// minus infinity and would yield -37 hours.
-	assert_eq!(
-		td.num_hours(),
-		-36,
-		"TimeDelta truncates toward zero (not toward -inf like chrono)"
-	);
+	assert_eq!(td.num_hours(), -36, "TimeDelta truncates toward zero (not toward -inf like chrono)");
 
 	// Same for seconds: -(90.5 s) → -90 s.
 	let secs = TimeDelta::nanos(-90_500_000_000);
@@ -328,18 +324,12 @@ fn try_from_duration_zero() {
 #[test]
 fn negative_timedelta_refuses_duration_conversion() {
 	let td = TimeDelta::seconds(-1).expect("-1 s fits TimeDelta");
-	assert!(
-		Duration::try_from(td).is_err(),
-		"negative TimeDelta must not convert to std::time::Duration"
-	);
+	assert!(Duration::try_from(td).is_err(), "negative TimeDelta must not convert to std::time::Duration");
 }
 
 #[test]
 fn min_timedelta_refuses_duration_conversion() {
-	assert!(
-		Duration::try_from(TimeDelta::MIN).is_err(),
-		"TimeDelta::MIN must not convert to std::time::Duration"
-	);
+	assert!(Duration::try_from(TimeDelta::MIN).is_err(), "TimeDelta::MIN must not convert to std::time::Duration");
 }
 
 // ---------------------------------------------------------------------------
@@ -358,14 +348,10 @@ fn display_sub_second() {
 
 #[test]
 fn display_negative() {
-	let td = TimeDelta::nanos(-(2 * 86_400_000_000_000 + 3600_000_000_000));
-	let s = format!("{}", td);
-	assert!(s.starts_with("-"), "negative durations display with minus prefix");
-	assert_eq!(
-		s,
-		"-2d 1h",
-		"explicit negative Display format"
-	);
+	let td = TimeDelta::nanos(-(2 * 86_400_000_000_000 + 3_600_000_000_000));
+	let s = format!("{td}");
+	assert!(s.starts_with('-'), "negative durations display with minus prefix");
+	assert_eq!(s, "-2d 1h", "explicit negative Display format");
 }
 
 #[test]
@@ -377,7 +363,7 @@ fn display_max() {
 #[test]
 fn display_full_breakdown() {
 	let td = TimeDelta::nanos(2 * NANOS_PER_DAY + 3 * NANOS_PER_HOUR + 4 * NANOS_PER_MINUTE + 5 * NANOS_PER_SECOND + 6 * NANOS_PER_MILLI + 7 * NANOS_PER_MICRO + 8);
-	let s = format!("{}", td);
+	let s = format!("{td}");
 	assert_eq!(s, "2d 3h 4m 5s 6ms 7µs 8ns");
 }
 
@@ -389,7 +375,8 @@ fn display_full_breakdown() {
 fn add_panics_on_overflow() {
 	let panicked = catch_unwind(AssertUnwindSafe(|| {
 		let _ = TimeDelta::MAX + TimeDelta::nanos(1);
-	})).is_err();
+	}))
+	.is_err();
 	assert!(panicked, "MAX + 1 ns must panic");
 }
 
@@ -397,7 +384,8 @@ fn add_panics_on_overflow() {
 fn sub_panics_on_overflow() {
 	let panicked = catch_unwind(AssertUnwindSafe(|| {
 		let _ = TimeDelta::MIN - TimeDelta::nanos(1);
-	})).is_err();
+	}))
+	.is_err();
 	assert!(panicked, "MIN - 1 ns must panic");
 }
 
@@ -405,7 +393,8 @@ fn sub_panics_on_overflow() {
 fn neg_panics_on_min() {
 	let panicked = catch_unwind(AssertUnwindSafe(|| {
 		let _ = -TimeDelta::MIN;
-	})).is_err();
+	}))
+	.is_err();
 	assert!(panicked, "-TimeDelta::MIN must panic");
 }
 
@@ -413,7 +402,8 @@ fn neg_panics_on_min() {
 fn mul_panics_on_overflow() {
 	let panicked = catch_unwind(AssertUnwindSafe(|| {
 		let _ = TimeDelta::nanos(i64::MAX) * 2;
-	})).is_err();
+	}))
+	.is_err();
 	assert!(panicked, "MAX * 2 must panic");
 }
 
@@ -421,7 +411,8 @@ fn mul_panics_on_overflow() {
 fn div_panics_on_zero() {
 	let panicked = catch_unwind(AssertUnwindSafe(|| {
 		let _ = TimeDelta::nanos(1) / 0;
-	})).is_err();
+	}))
+	.is_err();
 	assert!(panicked, "div by zero must panic");
 }
 
@@ -429,7 +420,8 @@ fn div_panics_on_zero() {
 fn div_panics_on_min_by_neg_one() {
 	let panicked = catch_unwind(AssertUnwindSafe(|| {
 		let _ = TimeDelta::MIN / (-1);
-	})).is_err();
+	}))
+	.is_err();
 	assert!(panicked, "MIN / -1 must panic");
 }
 
@@ -437,7 +429,8 @@ fn div_panics_on_min_by_neg_one() {
 fn rem_panics_on_zero() {
 	let panicked = catch_unwind(AssertUnwindSafe(|| {
 		let _ = TimeDelta::nanos(1) % 0;
-	})).is_err();
+	}))
+	.is_err();
 	assert!(panicked, "rem by zero must panic");
 }
 

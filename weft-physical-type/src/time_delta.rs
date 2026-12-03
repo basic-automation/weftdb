@@ -19,9 +19,9 @@
 //! overflow** in every build profile (debug and release). Use the `checked_*`
 //! methods if you need fallible arithmetic.
 
-use std::convert::TryFrom;
-use std::ops::{Add, Div, Mul, Neg, Rem, Sub};
-use std::time::Duration;
+use std::{
+	convert::TryFrom, ops::{Add, Div, Mul, Neg, Rem, Sub}, time::Duration
+};
 
 const NANOS_PER_MICRO: i64 = 1000;
 const NANOS_PER_MILLI: i64 = 1_000_000;
@@ -38,7 +38,7 @@ const NANOS_PER_DAY: i64 = 24 * NANOS_PER_HOUR;
 ///
 /// # Range
 ///
-/// See the [module docs](index) for the ±292.4 year range limitation and its
+/// See the [module docs](self) for the ±292.4 year range limitation and its
 /// consequences for migration.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TimeDelta {
@@ -46,14 +46,12 @@ pub struct TimeDelta {
 }
 
 impl TimeDelta {
-	/// Zero duration.
-	pub const ZERO: Self = Self { nanos: 0 };
-
 	/// Maximum representable duration (~292.4 years).
 	pub const MAX: Self = Self { nanos: i64::MAX };
-
 	/// Minimum representable duration (~-292.4 years).
 	pub const MIN: Self = Self { nanos: i64::MIN };
+	/// Zero duration.
+	pub const ZERO: Self = Self { nanos: 0 };
 
 	// -- Constructors -------------------------------------------------------
 
@@ -222,9 +220,7 @@ impl TimeDelta {
 	/// overflow (`i64::MIN / -1`).
 	#[must_use]
 	pub const fn checked_div(self, scalar: i64) -> Option<Self> {
-		if scalar == 0 {
-			None
-		} else if self.nanos == i64::MIN && scalar == -1 {
+		if scalar == 0 || (self.nanos == i64::MIN && scalar == -1) {
 			None
 		} else {
 			Some(Self { nanos: self.nanos / scalar })
@@ -245,10 +241,7 @@ impl TryFrom<Duration> for TimeDelta {
 	/// Returns an error if the duration's nanosecond count exceeds `i64::MAX`.
 	fn try_from(duration: Duration) -> Result<Self, Self::Error> {
 		let nanos = duration.as_nanos();
-		match i64::try_from(nanos) {
-			Ok(v) => Ok(Self { nanos: v }),
-			Err(_) => Err("TimeDelta: Duration exceeds i64::MAX ns"),
-		}
+		i64::try_from(nanos).map(|v| Self { nanos: v }).map_err(|_| "TimeDelta: Duration exceeds i64::MAX ns")
 	}
 }
 
@@ -279,10 +272,7 @@ impl Add<Self> for TimeDelta {
 	type Output = Self;
 
 	fn add(self, rhs: Self) -> Self {
-		match self.checked_add(rhs) {
-			Some(v) => v,
-			None => panic!("TimeDelta::add overflow"),
-		}
+		self.checked_add(rhs).unwrap_or_else(|| panic!("TimeDelta::add overflow"))
 	}
 }
 
@@ -290,10 +280,7 @@ impl Sub<Self> for TimeDelta {
 	type Output = Self;
 
 	fn sub(self, rhs: Self) -> Self {
-		match self.checked_sub(rhs) {
-			Some(v) => v,
-			None => panic!("TimeDelta::sub overflow"),
-		}
+		self.checked_sub(rhs).unwrap_or_else(|| panic!("TimeDelta::sub overflow"))
 	}
 }
 
@@ -310,10 +297,7 @@ impl Mul<i64> for TimeDelta {
 	type Output = Self;
 
 	fn mul(self, rhs: i64) -> Self {
-		match self.checked_mul(rhs) {
-			Some(v) => v,
-			None => panic!("TimeDelta::mul overflow"),
-		}
+		self.checked_mul(rhs).unwrap_or_else(|| panic!("TimeDelta::mul overflow"))
 	}
 }
 
@@ -321,10 +305,7 @@ impl Div<i64> for TimeDelta {
 	type Output = Self;
 
 	fn div(self, rhs: i64) -> Self {
-		match self.checked_div(rhs) {
-			Some(v) => v,
-			None => panic!("TimeDelta::div by zero or overflow"),
-		}
+		self.checked_div(rhs).unwrap_or_else(|| panic!("TimeDelta::div by zero or overflow"))
 	}
 }
 
@@ -372,25 +353,59 @@ impl std::fmt::Display for TimeDelta {
 
 		let mut started = false;
 		if days > 0 {
-			if started { let _ = write!(f, " {days}d"); } else { let _ = write!(f, "{days}d"); started = true; }
+			if started {
+				let _ = write!(f, " {days}d");
+			} else {
+				let _ = write!(f, "{days}d");
+				started = true;
+			}
 		}
 		if hours > 0 {
-			if started { let _ = write!(f, " {hours}h"); } else { let _ = write!(f, "{hours}h"); started = true; }
+			if started {
+				let _ = write!(f, " {hours}h");
+			} else {
+				let _ = write!(f, "{hours}h");
+				started = true;
+			}
 		}
 		if minutes > 0 {
-			if started { let _ = write!(f, " {minutes}m"); } else { let _ = write!(f, "{minutes}m"); started = true; }
+			if started {
+				let _ = write!(f, " {minutes}m");
+			} else {
+				let _ = write!(f, "{minutes}m");
+				started = true;
+			}
 		}
 		if seconds > 0 {
-			if started { let _ = write!(f, " {seconds}s"); } else { let _ = write!(f, "{seconds}s"); started = true; }
+			if started {
+				let _ = write!(f, " {seconds}s");
+			} else {
+				let _ = write!(f, "{seconds}s");
+				started = true;
+			}
 		}
 		if millis > 0 {
-			if started { let _ = write!(f, " {millis}ms"); } else { let _ = write!(f, "{millis}ms"); started = true; }
+			if started {
+				let _ = write!(f, " {millis}ms");
+			} else {
+				let _ = write!(f, "{millis}ms");
+				started = true;
+			}
 		}
 		if micros > 0 {
-			if started { let _ = write!(f, " {micros}µs"); } else { let _ = write!(f, "{micros}µs"); started = true; }
+			if started {
+				let _ = write!(f, " {micros}µs");
+			} else {
+				let _ = write!(f, "{micros}µs");
+				started = true;
+			}
 		}
 		if nanos > 0 {
-			if started { let _ = write!(f, " {nanos}ns"); } else { let _ = write!(f, "{nanos}ns"); }
+			if started {
+				let _ = write!(f, " {nanos}ns");
+			} else {
+				let _ = write!(f, "{nanos}ns");
+			}
 		}
 
 		Ok(())
