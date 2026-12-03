@@ -256,7 +256,7 @@ fn operation_tag(id: &str) -> &'static str {
 			"Ingest"
 		} else if id.starts_with("storage_aspect_declare") {
 			"Declare"
-		} else if id.contains("reconcile") || id.contains("quarantine") || id.contains("squash") || id.contains("compact") || id.contains("fsck") {
+		} else if id.contains("reconcile") || id.contains("quarantine") || id.contains("squash") || id.contains("compact") || id.contains("fsck") || id.contains("expire") {
 			"Maintenance"
 		} else if id.contains("backup") || id.contains("restore") {
 			"Backup"
@@ -355,6 +355,7 @@ fn annotation_for(operation_id: &str) -> Option<&'static OperationAnnotation> {
 		"storage_reconcile_aspect" => &OperationAnnotation { description: "Rewrite every out-of-order segment of one aspect into a time-sorted one, so afterward point lookups over the aspect binary-search.", query: RECONCILE_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("ReconcileResponse"), description: "The aspect, the sweep mode applied, whether the pass triggered, how many segments it rewrote, and the post-pass order-health counts." }] },
 		"storage_squash_aspect" => &OperationAnnotation { description: "Fold an aspect's segments into one.", query: SQUASH_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("SquashResponse"), description: "The aspect, whether the squash triggered, how many segments it removed, and the post-pass segment count." }] },
 		"storage_compact_aspect" => &OperationAnnotation { description: "Coalesce an aspect's segments toward ~`target_rows` rows per segment, leaving already-large segments untouched.", query: COMPACT_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("CompactResponse"), description: "The aspect, how many segments coalescing removed, and the post-pass segment count." }] },
+		"storage_expire_aspect" => &OperationAnnotation { description: "Run the store-wide expiry sweep and purge, removing wholly-expired segments and counting what remains. The named aspect is validated to exist and the sweep runs on every declared aspect; the response reports the outcome for all.", query: NO_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("ExpireResponse"), description: "The outcome for every aspect: which were cleaned, which were busy or failed, and the aggregate counts of expired rows, dropped segments, partial segments, and shadowed-but-kept segments." }] },
 		"storage_fsck" => &OperationAnnotation { description: "Run the recovery pass over the store and report what it found and did — counts only, never segment contents.", query: NO_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("RecoveryReport"), description: "What one recovery pass found and did: rows checked, quarantined, suspected, re-bound and adopted, orphans, and whether any suspect record's cause is a frame version this build predates." }] },
 		"storage_quarantine_list" => &OperationAnnotation { description: "List the quarantine records the recovery pass left, optionally restricted to one aspect.", query: QUARANTINE_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("QuarantineRecords"), description: "The quarantine records, each naming the aspect, segment id and generation, the quarantined file, its class and reason, its time span and series, and the row to put back on release." }] },
 		"storage_quarantine_purge_expired" => &OperationAnnotation { description: "Purge the quarantine records past their TTL.", query: NO_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("PurgeExpiredResponse"), description: "How many expired quarantine records were purged." }] },
@@ -1297,6 +1298,23 @@ fn add_maintenance_schemas(schemas: &mut Map<String, Value>) {
 			"required": ["aspect", "removed", "segment_count"]
 		}),
 	);
+	schemas.insert(
+		"ExpireResponse".to_string(),
+		json!({
+			"type": "object",
+			"description": "Response body for `POST /api/v1/storage/{aspect}/expire`.",
+			"properties": {
+				"aspects_cleaned": { "type": "array", "items": { "type": "string" }, "description": "Aspects whose expired rows were counted and their wholly-expired segments dropped." },
+				"busy": { "type": "array", "items": { "type": "string" }, "description": "Aspects that were busy (another maintenance operation held the lock)." },
+				"failed": { "type": "array", "items": { "$ref": "#/components/schemas/SweepFailure" }, "description": "Aspects whose sweep produced an error, each `{aspect, error}`." },
+				"rows_expired": { "type": "integer", "description": "Total rows counted as expired across all aspects." },
+				"segments_dropped": { "type": "integer", "description": "Total segments removed across all aspects." },
+				"partial_segments": { "type": "integer", "description": "Total segments holding both expired and live rows across all aspects." },
+				"shadowed_and_kept": { "type": "integer", "description": "Segments wholly expired but kept on disk because they overlapped a surviving segment of the same series." }
+			},
+			"required": ["aspects_cleaned", "busy", "failed", "rows_expired", "segments_dropped", "partial_segments", "shadowed_and_kept"]
+		}),
+	);
 }
 
 /// Maintenance and backup: recovery, quarantine, and purge outcomes.
@@ -2115,7 +2133,7 @@ mod tests {
 	/// here, and a POST listed here that gains a body fails here too.
 	#[test]
 	fn every_post_documents_its_body() {
-		let no_body_posts: &[&str] = &["storage_downsample_post", "storage_downsample_csv_post", "storage_downsample_arrow_post", "storage_downsample_parquet_post", "storage_reconcile_store", "storage_reconcile_aspect", "storage_squash_aspect", "storage_compact_aspect", "storage_fsck", "storage_quarantine_purge_expired", "storage_quarantine_release", "storage_quarantine_purge", "storage_backup", "storage_restore_drill", "storage_restore_into"];
+		let no_body_posts: &[&str] = &["storage_downsample_post", "storage_downsample_csv_post", "storage_downsample_arrow_post", "storage_downsample_parquet_post", "storage_reconcile_store", "storage_reconcile_aspect", "storage_squash_aspect", "storage_compact_aspect", "storage_expire_aspect", "storage_fsck", "storage_quarantine_purge_expired", "storage_quarantine_release", "storage_quarantine_purge", "storage_backup", "storage_restore_drill", "storage_restore_into"];
 		let document = generated();
 		let paths = document["paths"].as_object().expect("the document has a paths section");
 		for (path, item) in paths {

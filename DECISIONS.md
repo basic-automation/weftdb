@@ -10697,6 +10697,32 @@ still carries its own #872 wiring, choose which of the two lands; this loop will
 
 **Rejected.** Gating `avg` against the reference's rational with a tolerance (the 2026-11-27 entry rejects any tolerance), and loading into the interpolation arms' `knots` table, which is not what TSBS's generated SQL queries.
 
+## 2026-12-01 — Row-TTL expiry HTTP endpoint (B-REST-1, #878)
+
+**Requested.** `POST /api/v1/storage/{aspect}/expire` that runs the store-wide
+expired-row purge and reports what was dropped, mirroring the daemon's own
+`reconcile_tick_idle_sweep` / `reconcile_tick_purge_expired` tick.
+
+**Ambiguous.** The brief asked for an endpoint scoped to `{aspect}` while the
+library's `purge_expired` is always store-wide (it visits every declared
+aspect). The handler accepts the aspect for schema validation — returning
+`404` for an undeclared aspect — but then runs the full sweep and reports
+the results for every aspect. This matches the pattern of the store-wide
+`reconcile` endpoint.
+
+**Chosen.** One route in the `Maintain` scope (`POST
+/api/v1/storage/{aspect}/expire`, operation id `storage_expire_aspect`).
+Registered with `Audit::AttemptOutcome`, `AdmissionClass::Maintenance` and the
+`maintain` scope at `weft-server/src/routes.rs:969`. The handler calls
+`SegmentStore::purge_expired(now_ns)` (`weftdb/src/types/segment_store/
+maint.rs:82`, which is `pub`) and maps the returned `ExpirySweep` to
+`ExpireResponse`. The `weftdb` public surface is unchanged (issue #238).
+
+**Not covered.** No per-aspect expiry: the library only offers a store-wide
+purge, so the `{aspect}` in the path is only for schema-validation (404 for
+undeclared aspects). No asynchronous/polling pattern — the endpoint blocks
+until the sweep finishes, matching the other maintenance endpoints.
+
 ## 2026-12-01 — How `weft-xbench` asks ClickHouse TSBS's queries (TAG-12, #341)
 
 **Ambiguous.** TSBS's ClickHouse SQL does not mean on a current server what it meant when it was written, and it writes instants more coarsely than the drawn instances. Both had to be settled before its answers could be gated.
@@ -10870,6 +10896,59 @@ Why:
 - **Issues #889 and #791 are NOT closed by this PR.** #889 is the clock-read inventory this slice starts, #791 is the overarching chrono-migration tracker. Phase B (Duration newtype), Phase C (Instant newtype, semver-breaking, #890), and Phase D (chrono purge, #891) remain.
 
 **Rejected.** Touching test files (they stay on chrono to avoid scope creep and re-testing); touching other crates (out of scope).
+## 2026-12-01 — B-REST-1 (#878) hits the rc.1 OpenAPI baseline gate, and the two gates cannot both pass
+
+**Ambiguous.** `POST /api/v1/storage/{aspect}/expire` is additive, and `scripts/ci/check-openapi-breaking.py`
+exits 0 on it, but the `claims registry` job blocks it from two directions at once.
+`scripts/ci/test_check_openapi_breaking.py:114` asserts `compat/openapi/baseline/weftdb.json` is byte-identical to
+`compat/openapi/weftdb.json`, so an additive PR must copy the new spec onto the baseline; `scripts/ci/check-baseline-control.py`
+(run at `.github/workflows/ci.yml:208`) compares the baseline's sha256 against the **base ref's recorded digest** and exits 1
+whenever it differs, with no declaration mechanism in the code — the docstring's "bump with human review documented in the PR
+body" is aspirational. `compat/openapi/baseline/README.md:31-33` reserves baseline moves for "a human … in a PR that also bumps
+the version". PR #975 is the first route addition since the cut (`ecb0744`, FRE-18A, #839 is the only commit ever to touch the
+baseline; `41102d5` and `a76cfcf` predate it), so this contradiction has never been exercised before.
+
+**Chosen.** Follow `README.md` steps 3-4 in-PR — copy the regenerated spec onto the baseline and rewrite
+`weftdb.json.sha256` — and take **no version bump**: the baseline bump is a release act the owner owns, and the additive route
+should not smuggle one. The `claims registry` leg is therefore red by design (`check-baseline-control.py` exit 1: base digest
+`a5022e6108cc561752b767a3390529c3700e9e5b8ead0b44ae0ce10cddbb79fd`, local `f4da2d4c1273b71a66e51ab7c996318150eadb88ad53938af3a155c9465dd8a8`)
+and **PR #975 must not be merged** until the owner picks a resolution, filed as **#978**: either teach
+`check-baseline-control.py` to accept a classifier-verified declared non-breaking move, or make baseline moves an owner-only
+release step and say so next to the roadmap's endpoint items and the 1.0 surface freeze (#238). Not doing the alternative —
+editing the smoke test or the anti-tamper script to make a feature PR green — was rejected: those are the canaries that catch
+someone moving the baseline by accident, and loosening them from a feature branch is exactly the drift they exist to catch.
+
+**Resolved 2026-12-02:** #978 resolved by PR #990 (option a — check-baseline-control.py now accepts a classifier-verified non-breaking baseline move); the hold on this PR is lifted.
+
+## loop/mvcc-load — property test for concurrent ingest + catalog updates under MVCC (2026-12-01)
+
+**Branch:** loop/mvcc-load | **Base:** c385f67 (origin/main) | **PR:** #982
+
+**What was built.** A property test (`weft-server/tests/concurrent_ingest_catalog.rs`) that runs 8 concurrent
+ingest clients (25 rows each, one point per POST) against aspect `price`, while concurrently declaring a
+second aspect `temp` via `POST /api/v1/storage/aspects` and running a store-wide reconcile sweep via
+`POST /api/v1/storage/reconcile`. After all concurrent tasks join, verifies:
+- every acknowledged row is readable exactly once via `GET /api/v1/storage/price/points` (total acked ==
+  read-back total == read-back count)
+- the catalog lists both aspects exactly (GET /api/v1/storage/aspects has exactly 2 aspects, named price and temp)
+- no deadlock or crash
+
+**Key decisions.**
+- Acceptable concurrent outcomes: ingest returns 201 CREATED or 200 with `replayed=true`; declare returns
+  201 CREATED or 409 CONFLICT; reconcile returns 200 OK, 409 CONFLICT, or 503 SERVICE_UNAVAILABLE.
+- Used `multi_thread` tokio flavor with 2 worker threads so that the spawned tasks actually run concurrently.
+- Shared state via `Arc<AtomicU64>` for timestamp counter and `Arc<Mutex<Vec<(String, usize)>>>` for the
+  ack ledger.
+- Used runtime JSON string construction (format! + from_str) because `serde_json::json!` needs compile-time
+  literals.
+
+**Out of scope (not required for this slice).**
+- Repeating the test with 100+ clients or with very large row payloads.
+- Measuring latency or throughput.
+- The Phase 7 debrief.
+
+**Outcome.** PR #982 opened. 3/3 deterministic test runs pass. Full weft-server suite 630+ tests pass with
+no regression. Clippy clean.
 
 ## 2026-12-01 — CONNCACHE-873: per-path `turso::Database` singleton
 
@@ -10917,6 +10996,7 @@ connection). No public API was added or changed (issue #238 freeze).
 yields the same canonical handle (write through one visible through the other); different
 paths stay distinct; a reopened path after the last handle drops still works (no stale
 cache poisoning); the rows-mode read-only cache codepath is unaffected.
+
 
 ## 2026-12-02 — `--fan-out` rejected by CLI parser (TAG-12 fan-out ladder)
 
@@ -11046,7 +11126,7 @@ signature as well as the number.
 **Files changed:**
 - `docs/research/write-retry-audit.md` — new audit document with site table and three verdicts
 - `docs/research/resilience-gap-inventory.md` — erratum on line 127 and section 2.4 (second cap `WEFT_MAX_INTERPOLATE_POINTS` was missing from description)
-- `ROADMAP.md:213` — annotated with audit date and per-clause status; box left unticked
+- `ROADMAP.md:214` — annotated with audit date and per-clause status; box left unticked
 - `DECISIONS.md` — this entry
 
 **Verdict:**
@@ -11055,8 +11135,75 @@ signature as well as the number.
 3. Interpolation window extension: **partially bounded** (two caps — output-grid `WEFT_MAX_INTERPOLATE_POINTS` before any read, and knot `MAX_KNOTS` during the read) but no adaptive/density-based extension exists.
 
 **Follow-up issues filed:** [#984](https://github.com/basic-automation/weftdb/issues/984) (size-tiered write selector) and [#985](https://github.com/basic-automation/weftdb/issues/985) (interpolation window extension, density-adaptive margin), both `enhancement`+`roadmap`.
+**Re-merge 2026-12-02:** branch re-merged onto origin/main `636ce2a8` (after #975). ROADMAP conflict resolved by union: main's B-rest line (75 routes, #878 shipped) + branch's annotated B-resilience line; scope pointer corrected 213→214 as the line moved. Claims re-verified against `636ce2a8` — all anchors hold, no cited file changed since the branch base.
 **Note:** The `[non_exhaustive]` issue applies: `SegmentStoreOptions` can carry new additive fields under the #238 freeze. No library API changes proposed.
 
 
 
 
+
+## 2026-12-02 — #978: the baseline gate accepts classifier-verified non-breaking moves (option a)
+
+**Context.** Issue #978: the two claims-registry gates contradict each other
+on any route addition. `test_check_openapi_breaking.py:114`
+(`SmokeTest.test_committed_is_identical_to_baseline`) requires the baseline
+to be byte-identical to the committed spec, so a route-addition PR must copy
+the spec onto the baseline; `check-baseline-control.py` exited 1 whenever
+the baseline differed from the base ref's digest, with no override. PR #975
+(`POST /api/v1/storage/{aspect}/expire`, additive, classifier exit 0) was
+held on it. The #983 coordinator record (same file, 2026-12-02) filed the
+contradiction as #978 and parked #975 until resolved.
+
+**Chosen: option (a).** `check-baseline-control.py` now verifies a moved
+baseline instead of rejecting it outright, with two checks: (1) faithful
+copy — the local baseline must be byte-identical to the committed spec
+`compat/openapi/weftdb.json` (a silent edit or a stale copy still exits 1);
+(2) classifier-clean — `check-openapi-breaking.py` run with
+baseline=<base branch's baseline> and current=<local baseline> must exit 0
+(a breaking move still exits 1). Both checks must hold; either failing
+exits 1. The no-change path (exit 0) and the missing-file/API-failure path
+(exit 2) are unchanged. The base baseline is fetched with the same `gh api`
+pattern `_fetch_base_digest` already uses (content API, base64-decode, now
+factored as `_fetch_base_content`), and `--base-baseline` pairs with
+`--base-digest` for local probing. New `--current` (default
+`compat/openapi/weftdb.json`) and `--classifier` (default
+`scripts/ci/check-openapi-breaking.py`) flags exist for tests; the CI
+invocation (`.github/workflows/ci.yml:208`, `--digest-file` only) works
+unchanged under the defaults.
+
+**Rejected: option (b)** — keeping the gate absolute and making the
+baseline PR an owner-only release step. It would have blocked every endpoint
+addition behind a human release act and required the roadmap's B-rest items
+and the 1.0 surface-freeze plan (#238) to say so. The classifier already
+exists to draw exactly this line, and it already runs in the same job;
+option (a) uses it instead of duplicating its judgement in a human step.
+
+**Canary preserved.** The control still exits 1 on a baseline that moves
+without a matching spec copy, on a stale copy (baseline older than the
+committed spec), and on any breaking diff — the three cases the gate exists
+to catch. An unmoved baseline with a newer committed spec (a PR that
+regenerates the spec but forgets the copy) is still caught by the smoke
+test's byte-equality assertion (`test_check_openapi_breaking.py:114`),
+which remains true on every valid tree because the baseline is always a
+faithful copy of the committed spec. The smoke test's premise needed no
+rewording: the files never legitimately diverge on a committed tree under
+this design.
+
+**Also corrected.** The old docstring's exit-0 line ("bump with human review
+documented in the PR body") was aspirational and wrong: the script reads no
+PR body. The docstring and `compat/openapi/baseline/README.md` now describe
+the actual mechanism (two checks; breaking moves still need the
+version-bump path). `test_check_baseline_control.py` is already run in CI
+(claims job) — it was not a gap, so no workflow change was needed.
+
+**Verification.** `python3 -m unittest discover -s scripts/ci -p
+'test_check_baseline_control.py' -v` — 14 tests pass, including the five
+new move cases (non-breaking -> 0, breaking -> 1, silently edited -> 1,
+no change -> 0, stale copy -> 1). Simulated the real #975 case against its
+branch files (`loop/brest1-expire`, base digest
+`a5022e61...`): additive move exits 0 ("classifier-verified non-breaking
+baseline advance"), a breaking variant (one route removed) exits 1 with the
+finding relayed. Pre-existing note, not this slice:
+`test_check_openapi_breaking.py::test_unreadable_baseline_exits_2` fails
+when run as root (chmod 000 does not block root reads); it fails
+identically on pristine origin/main files and is untouched by this change.

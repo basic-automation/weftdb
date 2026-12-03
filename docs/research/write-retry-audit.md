@@ -1,7 +1,7 @@
 # Audit: Write retry, size-tiered selector & interpolation window extension
 
-**Date:** 2026-12-02, citations re-verified 2026-12-02. **Branch:** `loop/bres-audit` at commit `3932230` (origin/main). Every cited line was read from `git show origin/main:<path>` and confirmed to match the original audit (the intervening commit #981 only touched `weft-bench/src/main.rs` and documentation files outside our citation set).
-**Scope:** ROADMAP.md:213 `B-resilience` — three clauses: write retry, size-tiered write selector, interpolation window extension. This audit covers all crates (`weftdb`, `weft-orchestration`, `weft-server`, SDKs).
+**Date:** 2026-12-02, citations re-verified 2026-12-02. Re-verified again 2026-12-02 against origin/main `636ce2a8` during the re-merge (no cited file changed since the branch base `4ba9bae`; the B-resilience line sits at ROADMAP.md:214 in the merged tree). **Branch:** `loop/bres-audit` at commit `3932230` (origin/main). Every cited line was read from `git show origin/main:<path>` and confirmed to match the original audit (the intervening commit #981 only touched `weft-bench/src/main.rs` and documentation files outside our citation set).
+**Scope:** ROADMAP.md:214 `B-resilience` — three clauses: write retry, size-tiered write selector, interpolation window extension. This audit covers all crates (`weftdb`, `weft-orchestration`, `weft-server`, SDKs).
 
 ---
 
