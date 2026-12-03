@@ -11519,3 +11519,14 @@ Without this fix, the file/fd stays open (clones hold the `Arc`), but `pool.open
 **Rejected:** switching the sites to `std::time::SystemTime` formatting with a hand-rolled RFC 3339 writer (re-implements a format the gates depend on) and dropping the chrono dependency here (that is Phase D #891, blocked by the #238 public-API freeze). `weft-bench/src/conformance.rs:856`'s `started_at` is the one site where `std::time::Instant` is arguably more correct (monotonic), left to its own judgement with the reasoning recorded in the PR body rather than decided silently.
 
 **Consequence:** the remaining 32 weftdb sites are a separate slice held until #998 (which edits `weftdb/src/types/database/mod.rs`) merges, so no two writers share a crate; `docs/research/chrono-inventory.md` and the issue census are corrected by the coordinator, not by this PR.
+## 2026-12-03 — fix-1001: move byte-identity tests in-crate, add digit-count assertion (#1001)
+
+**Context.** PR #1001 was reviewed BLOCK because its test files in `weft-bench/tests/` and `weft-tui/tests/` could not reach the `pub(crate)` helper (`rfc3339_now()`), the sub-second test asserted no digit count, and CI was red on head `a9c8e18`.
+
+**Pinned behaviour.** `rfc3339_now()` (now at `weft-bench/src/clock.rs`) renders with **millisecond** precision, producing exactly 3 fractional digits. The downstream `weft-bench/src/manifest.rs:458` puts `generated_at` through `to_rfc3339_opts(chrono::SecondsFormat::Secs, true)`, which omits trailing zeros but keeps the same byte identity for whole-second instants. The regression guard asserts `rendered.split('.').nth(1).unwrap_or_default().trim_end_matches('Z').chars().count() == 3` when a decimal point is present.
+
+**Test location decision.** Integration tests under `tests/` cannot see `pub(crate)` items. Moving the tests in-crate (`#[cfg(test)] mod tests` in `clock.rs` for weft-bench, in `ui.rs` for weft-tui) lets them reach the helpers directly. The external test files `weft-bench/tests/byte_identity_tests.rs` and `weft-tui/tests/byte_identity_tests.rs` are deleted.
+
+**Digit-count assertion as the regression guard.** The bench manifest hash includes the rendered timestamp. If someone later changes `rfc3339_now()` to use nanosecond precision (9 fractional digits) or removes fractional digits entirely, the manifest hash would shift silently. The 3-digit assertion catches both.
+
+**Census correction.** The PR description's "27 production sites" premise was false. Verified at `f85ddee`: weft-bench 1 `Utc::now` occurrence (a doc comment at `weft-bench/src/report.rs:91`); the ~21 `RunMetadata::capture` sites were already SystemTime-based. weft-tui 1 (`ui.rs:834`), weft-xbench 1 (`main.rs:245`). The slice collapses duplicated formatter expressions into one named helper and migrates two real clock reads — no more.

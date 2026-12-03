@@ -32,7 +32,6 @@ use std::{
 	path::{Path, PathBuf}, process::ExitCode, time::SystemTime
 };
 
-use chrono::Utc;
 use splimes::{Resolution, Spline};
 use weft_bench::{
 	engine, load_csv_corpus, load_uci_corpus, manifest::{Problem, RunManifest}, report::{default_filename, default_html_filename}, run_analytics_pipeline, run_compressed_query, run_compression, run_compression_on, run_downsample, run_downsample_on, run_fan_out, run_gap_fill, run_gap_fill_on, run_ingest_growth, run_ingest_on, run_ingest_online, run_point_lookup, run_point_lookup_on, run_profile, run_range_fetch, run_range_fetch_on, run_sparse, scale::ScalePreset, sparse::{SparseParams, SparseProfile}, Aggregation, AnalyticsParams, BaselineLinearAdapter, BenchReport, BenchResult, CalibrationStatus, CompressedQueryParams, CompressionParams, CompressionProfile, CorpusRun, DownsampleParams, DownsampleProfile, EngineMetadata, FanOutParams, ForwardFillAdapter, GapFillParams, GapFillProfile, IngestProfile, InterpolationProfile, LookupMode, OnlineParams, PointLookupParams, PointLookupProfile, RangeFetchParams, RangeFetchProfile, RunMetadata, SignalShape, StoredWeftAdapter, SyntheticParams, TimestampPrecision, ValueShape, WeftAdapter, DEFAULT_INGEST_BATCH_ROWS, DEFAULT_UCI_COLUMN
@@ -41,12 +40,8 @@ use weft_bench::{
 /// Program name used in usage / error output.
 const PROG: &str = "weft-bench";
 
-/// RFC 3339 string from the wall clock, byte-identical to `Utc::now().to_rfc3339()`.
-/// Uses `SystemTime::now()` for the clock read but keeps chrono as the formatter
-/// so serialised output is unchanged (Phase A of the chrono migration).
-pub(crate) fn rfc3339_now() -> String {
-	chrono::DateTime::<Utc>::from_timestamp_millis(i64::try_from(SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).expect("clock before epoch").as_millis()).unwrap_or(i64::MAX)).unwrap_or_default().to_rfc3339()
-}
+mod clock;
+use crate::clock::rfc3339_now;
 
 fn main() -> ExitCode {
 	let args: Vec<String> = std::env::args().skip(1).collect();
