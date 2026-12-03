@@ -11207,3 +11207,36 @@ finding relayed. Pre-existing note, not this slice:
 `test_check_openapi_breaking.py::test_unreadable_baseline_exits_2` fails
 when run as root (chmod 000 does not block root reads); it fails
 identically on pristine origin/main files and is untouched by this change.
+
+
+---
+
+## 2026-12-02 — BREST-SPLIT (#879)
+
+### Query parameter names
+
+The issue proposed `POST /api/v1/storage/{aspect}/split?segment=<id>&at=<boundary>`.
+This matches what `SegmentStore::split_segment(aspect, id, boundary)` expects. The
+boundary parameter is called `at`, not `boundary`, because the proposal names it `at`
+and it reads more naturally in the URL — `?segment=3&at=35` means "split segment 3
+at timestamp 35". No deviation from the issue's proposal.
+
+### Response shape — no-op case
+
+When the boundary falls entirely before or after the segment's rows, the library
+returns `Ok(None)`. The handler returns `200 OK` with `split: false` and `suffix_id:
+null` (absent in OpenAPI schema). This is consistent with how the squash and compact
+endpoints report a pass that did nothing: they still return `200` with fields the
+caller can inspect.
+
+### Error mapping
+
+- A missing or undeclared aspect → `404 aspect_not_found`, matching the reconcile,
+  squash, compact, expire surfaces.
+- Missing required query params (`segment`, `at`) → `400 bad_request`.
+- An out-of-order segment → `500 internal` (the library returns an unstructured
+  `anyhow::Error` that falls through `maintenance_error` → `classify_typed` with no
+  match → `ApiError::internal`). This matches how sibling maintenance routes handle
+  unstructured library errors. A future improvement could add a typed `StoreError`
+  variant for this condition.
+- An exhausted memory budget → `503 over_budget` with `Retry-After: 1`.
