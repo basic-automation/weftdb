@@ -238,12 +238,7 @@ pub fn unregister(db: &turso::Database, role: Role) {
 /// Undo one [`register`] of `role` on `db` only if `db` has not checked out a connection
 /// within `after` before `now`. Returns `true` when the registration was removed (or none
 /// existed) and `false` when a recent checkout kept the pool alive — refcounts untouched.
-pub(crate) fn unregister_if_idle(
-	db: &turso::Database,
-	role: Role,
-	after: std::time::Duration,
-	now: std::time::Instant,
-) -> bool {
+pub fn unregister_if_idle(db: &turso::Database, role: Role, after: std::time::Duration, now: std::time::Instant) -> bool {
 	let within_ms = u64::try_from(after.as_millis()).unwrap_or(u64::MAX);
 	let now_ms = stamp(now);
 	let pool = {
@@ -453,22 +448,19 @@ mod tests {
 		assert!(is_pooled(&db, Role::Legacy), "pool exists after two registrations");
 
 		// Stamp a recent checkout so the 5-second window covers it.
-		let (_conn, _) = checkout(&db, Role::Legacy).await.expect("checkout stamps last_checkout");
-		drop(_conn);
+		let (conn, _) = checkout(&db, Role::Legacy).await.expect("checkout stamps last_checkout");
+		drop(conn);
 
 		// Still recent => unregister_if_idle must return false and leave refcount intact.
-		assert!(!unregister_if_idle(&db, Role::Legacy, std::time::Duration::from_secs(5), std::time::Instant::now()),
-			"a checkout just happened, should not be idle");
+		assert!(!unregister_if_idle(&db, Role::Legacy, std::time::Duration::from_secs(5), std::time::Instant::now()), "a checkout just happened, should not be idle");
 		assert!(is_pooled(&db, Role::Legacy), "pool should still exist after a recent checkout");
 
 		// With Duration::ZERO even the recent checkout is past the threshold => decrements.
-		assert!(unregister_if_idle(&db, Role::Legacy, std::time::Duration::ZERO, std::time::Instant::now()),
-			"Duration::ZERO should make it idle");
+		assert!(unregister_if_idle(&db, Role::Legacy, std::time::Duration::ZERO, std::time::Instant::now()), "Duration::ZERO should make it idle");
 		assert!(is_pooled(&db, Role::Legacy), "still pooled after first decrement (refcount was 2)");
 
 		// Second call with Duration::ZERO removes the pool (refcount hits 0).
-		assert!(unregister_if_idle(&db, Role::Legacy, std::time::Duration::ZERO, std::time::Instant::now()),
-			"second decrement removes the pool");
+		assert!(unregister_if_idle(&db, Role::Legacy, std::time::Duration::ZERO, std::time::Instant::now()), "second decrement removes the pool");
 		assert!(!is_pooled(&db, Role::Legacy), "pool should be gone after both registrations removed");
 
 		drop(db);
