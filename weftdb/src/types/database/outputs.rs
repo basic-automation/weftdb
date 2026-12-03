@@ -2193,7 +2193,7 @@ mod tests {
 
 		/// A save leaves the list a fresh read would build in the cache, so the pipeline's
 		/// next read (every run saves, then reads) does not scan the whole file again. Saved
-		/// patterns replace their stored copies and move after the patterns kept.
+		/// patterns replace their stored copies in place; new ones follow the stored ones.
 		#[tokio::test]
 		#[serial_test::serial]
 		async fn a_save_caches_the_list_a_fresh_read_builds() -> anyhow::Result<()> {
@@ -2225,16 +2225,15 @@ mod tests {
 			assert_eq!(&*cached, &*fresh, "the cached list differs from what the file holds");
 			assert_eq!(fresh.len(), 5);
 
-			// Saving the whole list again with one pattern changed rewrites only that one:
-			// the others keep their rows, so it alone moves to the end of the file.
+			// Saving the whole list again with one pattern changed writes only that one, in
+			// place: every pattern keeps its place in the file.
 			let changed = Pattern::new(fresh[0].id(), fresh[0].occurrences().iter().cloned().chain(std::iter::once(Occurrence::new(aspect_id, splimes::Resolution::Seconds, 3, DatabaseInfo::new("t".to_string(), "t".to_string()), fresh[0].id(), now, now))).collect(), Vec::new());
 			let resaved: Vec<Pattern> = std::iter::once(changed.clone()).chain(fresh[1..].iter().cloned()).collect();
 			db.replace_dictionary_patterns(&aspect_id, "d", &resaved).await?;
 			let cached = db.cache.lock().await.get::<std::sync::Arc<[Pattern]>>(&key).await.expect("the save dropped the list");
 			*db.cache.lock().await = crate::DatabaseCache::new();
 			let reread = db.dictionary_patterns_shared(&aspect_id, "d").await?;
-			let expected: Vec<Pattern> = fresh[1..].iter().cloned().chain(std::iter::once(changed)).collect();
-			assert_eq!(&*reread, expected.as_slice(), "an unchanged pattern was written again");
+			assert_eq!(&*reread, resaved.as_slice(), "a pattern was lost, duplicated or moved");
 			assert_eq!(&*cached, &*reread);
 
 			// Each pattern table is indexed on its pattern id, so that a save's deletes and a
@@ -2281,6 +2280,179 @@ mod tests {
 			let read = db.dictionary_patterns_shared(&aspect_id, "d").await?;
 			assert_eq!(&*read, saved.as_slice(), "a pattern was stored twice or lost");
 			drop(read);
+			db.close().await?;
+			drop(db);
+			Ok(())
+		}
+
+		/// A dictionary saved, closed, and opened again cold (no list cached, no connection
+		/// kept), so the save compares with the file alone.
+		async fn reopened(db: Database, name: &str) -> anyhow::Result<Database> {
+			db.close().await?;
+			drop(db);
+			crate::clear_connection_cache_by_name(name).await;
+			Database::existing(name).await
+		}
+
+		/// A dictionary file with one aspect and an empty dictionary "d".
+		async fn dictionary(prefix: &str) -> anyhow::Result<(Database, String, crate::AspectId)> {
+			crate::types::database::config::use_temp_data_dir();
+			let name = format!("{prefix}_{}", uuid::Uuid::new_v4().simple());
+			let db = Database::new(&name).await?;
+			let subject = db.observe_subject("s").await?;
+			let aspect = db.track_aspect(&subject.id(), "a", &splimes::Resolution::Seconds, None).await?;
+			let aspect_id = aspect.id();
+			aspect.new_dictionary("d", "", &DictionaryConstraints::default()).await?;
+			drop(aspect);
+			Ok((db, name, aspect_id))
+		}
+
+		/// A pattern with `occurrences` occurrences (one second apart from `from`) and
+		/// `relatives` relatives.
+		fn shaped(aspect_id: crate::AspectId, id: PatternID, from: i64, occurrences: i64, relatives: i64) -> Pattern {
+			use bigdecimal::BigDecimal;
+			let at = |s: i64| chrono::DateTime::from_timestamp(1_700_000_000 + s, 0).expect("valid time");
+			let occurrences = (from..from + occurrences).map(|k| Occurrence::new(aspect_id, splimes::Resolution::Seconds, 3, DatabaseInfo::new("t".to_string(), "t".to_string()), id, at(k), at(k + 3))).collect();
+			let relatives = (0..relatives).map(|k| crate::Relative::new(crate::MeasurementVector::new(BigDecimal::from(k), BigDecimal::from(k * 7 % 11)), BigDecimal::from(2), BigDecimal::from(3))).collect();
+			Pattern::new(id, occurrences, relatives)
+		}
+
+		fn new_id() -> PatternID {
+			PatternID::from_uuid(uuid::Uuid::new_v4())
+		}
+
+		async fn table_rows(db: &Database, aspect_id: &crate::AspectId, sql: &str) -> anyhow::Result<i64> {
+			let file = db.get_dictionary_db(aspect_id, "d").await?;
+			let conn = file.connect()?;
+			let mut rows = conn.query(sql, ()).await?;
+			let n = rows.next().await?.and_then(|r| r.get_value(0).ok()).and_then(|v| v.as_integer().copied()).unwrap_or(-1);
+			drop((rows, conn, file));
+			Ok(n)
+		}
+
+		/// A cold re-save (nothing cached) of grown, unchanged, reshaped and new patterns
+		/// round-trips exactly: stored patterns keep their place, grown occurrence lists and
+		/// changed relatives are kept, new patterns follow, and nothing is stored twice.
+		#[tokio::test]
+		#[serial_test::serial]
+		async fn a_cold_resave_writes_what_changed_in_place() -> anyhow::Result<()> {
+			let (mut db, name, aspect_id) = dictionary("dictionary_cold_resave").await?;
+			let first: Vec<Pattern> = (0..6).map(|n| shaped(aspect_id, new_id(), n * 100, 3, 5)).collect();
+			db.replace_dictionary_patterns(&aspect_id, "d", &first).await?;
+
+			db = reopened(db, &name).await?;
+			let mut second = first.clone();
+			second[1] = shaped(aspect_id, first[1].id(), 100, 7, 5); // grown log
+			second[2] = shaped(aspect_id, first[2].id(), 200, 3, 8); // more relatives
+			second[3] = shaped(aspect_id, first[3].id(), 300, 3, 2); // fewer relatives
+			second[4] = shaped(aspect_id, first[4].id(), 999, 3, 5); // same count, another log
+			second[5] = shaped(aspect_id, first[5].id(), 500, 0, 5); // log emptied
+			second.push(shaped(aspect_id, new_id(), 900, 2, 5));
+			second.push(shaped(aspect_id, new_id(), 950, 1, 5));
+			db.replace_dictionary_patterns(&aspect_id, "d", &second).await?;
+
+			db = reopened(db, &name).await?;
+			let read = db.dictionary_patterns_shared(&aspect_id, "d").await?;
+			assert_eq!(&*read, second.as_slice(), "the cold re-save did not round-trip");
+			drop(read);
+			assert_eq!(table_rows(&db, &aspect_id, "SELECT COUNT(*) FROM patterns").await?, 8);
+			assert_eq!(table_rows(&db, &aspect_id, "SELECT COUNT(*) FROM pattern_occurrence_blobs").await?, 7);
+			assert_eq!(table_rows(&db, &aspect_id, "SELECT COUNT(*) FROM pattern_relatives").await?, second.iter().map(|p| i64::try_from(p.relatives().len()).unwrap()).sum::<i64>());
+
+			// Saving the same list again writes nothing and changes nothing.
+			db.replace_dictionary_patterns(&aspect_id, "d", &second).await?;
+			db = reopened(db, &name).await?;
+			let read = db.dictionary_patterns_shared(&aspect_id, "d").await?;
+			assert_eq!(&*read, second.as_slice());
+			drop(read);
+
+			// An id saved twice is stored once, as its first copy.
+			let twice = vec![shaped(aspect_id, first[0].id(), 0, 4, 5), shaped(aspect_id, first[0].id(), 0, 9, 5)];
+			drop(first);
+			db.replace_dictionary_patterns(&aspect_id, "d", &twice).await?;
+			let read = db.dictionary_patterns_shared(&aspect_id, "d").await?;
+			assert_eq!(read[0], twice[0]);
+			assert_eq!(read.len(), second.len());
+			drop(read);
+			db.close().await?;
+			drop(db);
+			Ok(())
+		}
+
+		/// A pattern whose occurrences are legacy per-occurrence rows moves them into one
+		/// list when it is saved, without counting any twice; a pattern stored twice (two
+		/// `patterns` rows) is written again once.
+		#[tokio::test]
+		#[serial_test::serial]
+		async fn a_save_migrates_legacy_rows_and_mends_duplicates() -> anyhow::Result<()> {
+			let (mut db, name, aspect_id) = dictionary("dictionary_legacy_resave").await?;
+			let saved: Vec<Pattern> = (0..3).map(|n| shaped(aspect_id, new_id(), n * 100, 4, 3)).collect();
+			db.replace_dictionary_patterns(&aspect_id, "d", &saved).await?;
+			{
+				// Pattern 0's list goes back to legacy rows; pattern 1 gets a second row.
+				let file = db.get_dictionary_db(&aspect_id, "d").await?;
+				let conn = file.connect()?;
+				let id = saved[0].id().to_string();
+				conn.execute("DELETE FROM pattern_occurrence_blobs WHERE pattern_id = ?", turso::params![id.clone()]).await?;
+				for o in saved[0].occurrences() {
+					conn.execute("INSERT INTO pattern_occurrences (pattern_id, occurrence_index, aspect_id, resolution, size, database_info, beginning_timestamp, end_timestamp) VALUES (?, 0, ?, ?, ?, ?, ?, ?)", turso::params![id.clone(), aspect_id.to_string(), o.resolution().to_string(), i64::try_from(o.size())?, serde_json::to_string(o.database_info())?, o.beginning().timestamp_millis(), o.end().timestamp_millis()]).await?;
+				}
+				let dup = saved[1].id().to_string();
+				conn.execute("INSERT INTO patterns SELECT * FROM patterns WHERE id = ?", turso::params![dup]).await?;
+				drop((conn, file));
+			}
+			db = reopened(db, &name).await?;
+			let read = db.dictionary_patterns_shared(&aspect_id, "d").await?;
+			assert_eq!(read[0], saved[0], "the legacy rows did not load as the list");
+			assert_eq!(table_rows(&db, &aspect_id, "SELECT COUNT(*) FROM patterns").await?, 4);
+			assert_eq!(table_rows(&db, &aspect_id, "SELECT COUNT(*) FROM pattern_occurrences").await?, 4);
+			// Cold again: a cached list would vouch for pattern 1 and keep it from the save.
+			db = reopened(db, &name).await?;
+			drop(read);
+
+			let mut grown = saved.clone();
+			grown[0] = shaped(aspect_id, saved[0].id(), 0, 6, 3);
+			drop(saved);
+			db.replace_dictionary_patterns(&aspect_id, "d", &grown).await?;
+			db = reopened(db, &name).await?;
+			let read = db.dictionary_patterns_shared(&aspect_id, "d").await?;
+			// Pattern 1 was written again, so its row now follows the others.
+			let expected = vec![grown[0].clone(), grown[2].clone(), grown[1].clone()];
+			assert_eq!(&*read, expected.as_slice());
+			drop(read);
+			assert_eq!(table_rows(&db, &aspect_id, "SELECT COUNT(*) FROM pattern_occurrences").await?, 0, "legacy rows were left behind");
+			assert_eq!(table_rows(&db, &aspect_id, "SELECT COUNT(*) FROM patterns").await?, 3);
+			assert_eq!(table_rows(&db, &aspect_id, "SELECT COUNT(*) FROM pattern_occurrence_blobs").await?, 3);
+			db.close().await?;
+			drop(db);
+			Ok(())
+		}
+
+		/// A cold re-save of a dictionary of 600 patterns of 20 relatives, a few grown, costs
+		/// about what saving it the first time did, not the square of its size.
+		#[tokio::test]
+		#[serial_test::serial]
+		async fn a_cold_resave_scales_with_what_changed() -> anyhow::Result<()> {
+			let (mut db, name, aspect_id) = dictionary("dictionary_resave_scale").await?;
+			let mut saved: Vec<Pattern> = (0..600).map(|n| shaped(aspect_id, new_id(), n * 10, 2, 20)).collect();
+			let started = std::time::Instant::now();
+			db.replace_dictionary_patterns(&aspect_id, "d", &saved).await?;
+			let first = started.elapsed();
+
+			db = reopened(db, &name).await?;
+			for p in saved.iter_mut().step_by(3) {
+				*p = shaped(aspect_id, p.id(), 0, 3, 20);
+			}
+			saved.extend((0..50).map(|n| shaped(aspect_id, new_id(), 10_000 + n, 1, 20)));
+			let started = std::time::Instant::now();
+			db.replace_dictionary_patterns(&aspect_id, "d", &saved).await?;
+			let resave = started.elapsed();
+			assert!(resave < std::cmp::max(std::time::Duration::from_secs(5), first * 10), "re-save took {resave:?}, the first save {first:?}");
+
+			db = reopened(db, &name).await?;
+			let read = db.dictionary_patterns_shared(&aspect_id, "d").await?;
+			assert_eq!(&*read, saved.as_slice());
+			drop((read, saved));
 			db.close().await?;
 			drop(db);
 			Ok(())
