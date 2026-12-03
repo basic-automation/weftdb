@@ -11400,3 +11400,37 @@ unchanged afterwards. The same shape already pins the out-of-order refusal. Afte
 - Lesson: asserting on a library error's prose through an opaque envelope tests nothing, and a
   locally-passing claim must be re-checked against the envelope the server actually builds — the
   envelope's shape is documented at the top of `weft-server/src/error.rs`.
+## 2026-12-03 — chrono census: the clock-read counts in this repo's own notes were unreproducible, and two of my corrections were wrong too
+
+**Ambiguous.** `docs/research/chrono-inventory.md` §3.2 listed 37 clock reads ("weftdb (25), weft-bench (10)"),
+issue #889 repeats that figure, and while briefing the CHRONO-1A slice I twice posted corrections on #889 with
+numbers I had not actually measured (first "weftdb 32, weft-bench 25, orchestration 4, total 63", then
+"weft-server 0"). None of the three figures could be reproduced by any command.
+
+**Chosen: publish only numbers a named command prints, and print the command inside the document.** The new
+§3.3.1 gives `grep -rn --include='*.rs' 'Utc::now' <crate> | wc -l` per crate and location-based columns
+(`src/` versus `tests/`/`benches/`/`examples/`) instead of a production/test split. Measured at `f85ddee`: **51**
+occurrences in tracked `.rs` files, **32** of them under a `src/` tree — weftdb 24 (9 in `src/`),
+weft-orchestration 16 (12), weft-server 8 (8), weft-bench 1, weft-xbench 1, weft-tui 1, and zero in weft-reduce,
+weft-client, weft-line-protocol, weft-physical-type.
+
+**Why the earlier counts kept drifting.** weft-server's eight reads never look like calls: they pass `Utc::now`
+as a **function reference** into `map_or_else` / `unwrap_or_else` — `weft-server/src/downsample.rs:242,243,674,675`
+and `weft-server/src/interpolate.rs:441,442,884,885`, e.g.
+`let start = start.unwrap_or_else(|| points.first().map_or_else(Utc::now, |p| p.timestamp));` — so a grep for
+`Utc::now()` with parentheses reports that crate as zero. That is exactly how my "weft-server 0" correction got
+itself produced.
+
+**Rejected:** a python classifier that tried to separate production from test code by looking for a `#[cfg(test)]`
+marker above each hit. It mis-split weftdb and weft-orchestration in both directions, and a reader cannot check
+it. Location columns are reproducible; a production/test claim is not.
+
+**Follow-ups the corrected census forces.** (a) A planned CHRONO-1A3 — "19 `Utc::now().timestamp_millis()` sites
+in `weftdb/src/types/database/inputs.rs` and `pipeline.rs`" — is a **phantom slice**: those two files contain no
+`Utc::now` at all, because the 2026-12-01 CHRONO-1 entry above already converted 12 weftdb production sites, four
+of them in `pipeline.rs`. Cancelled before any worker was briefed on it. (b) `weft-bench`'s ~21
+`RunMetadata::capture(…)` sites already read `SystemTime` (`weft-bench/src/main.rs:210,236,262,…`), so what is
+left in that crate is collapsing the duplicated `DateTime::<Utc>::from_timestamp_millis(…)` expression, not
+migrating clocks. (c) `weft-xbench/Cargo.toml:23` declares `chrono = { version = "0.4", features = ["serde"] }`
+**directly** while every other crate uses `chrono = { workspace = true, … }`, so Phase D (#891) has to edit that
+manifest too or the purge leaves a privately pinned chrono behind.
