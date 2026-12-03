@@ -11468,6 +11468,7 @@ manifest too or the purge leaves a privately pinned chrono behind.
 
 **Lesson.** A lane whose legs have never gone green on the pinned toolchain is not "failing only on flaky legs": reproduce locally with `+1.99.0` (and `+nightly fmt`) on the crate the lane touches before calling a rebase finished. Reading CI logs also needs `gh api --allow-escape-sequences …/logs`, because `gh run view --log` silently drops ANSI-coloured lines.
 ## 2026-12-03 — IDLE-992: re-verify connection-pool recency under the pool lock when sweeping idle files (PR #[TOBEFILLED])
+## 2026-12-03 — IDLE-992: re-verify connection-pool recency under the pool lock when sweeping idle files (PR #998)
 
 ### Symptom
 `a_file_used_through_a_clone_is_not_swept` fails ~1/702 lib tests on `windows-latest` (run 46980162743, attempt 1) with `assert!(..., "a busy file was swept")`.
