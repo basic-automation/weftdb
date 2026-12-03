@@ -1,6 +1,10 @@
 #![recursion_limit = "1024"]
 #![forbid(clippy::pedantic, clippy::nursery, clippy::all)]
 #![allow(clippy::multiple_crate_versions)]
+// The test keeps its `SegmentStore` handle alive for the whole test (see the
+// comment in `concurrent_ingest_and_catalog_updates_under_mvcc`), so the
+// early-drop suggestion this lint makes is unwanted here.
+#![allow(clippy::significant_drop_tightening)]
 //! Concurrent ingest + catalog updates under MVCC: runs N concurrent ingest
 //! tasks writing to one aspect while another aspect is declared and a
 //! store-wide reconcile sweep runs. After all tasks finish, verifies that
@@ -98,7 +102,7 @@ async fn ingest_with_retry(router: &Router, uri: &str, body: &serde_json::Value)
 		if attempt + 1 == INGEST_ATTEMPTS {
 			break;
 		}
-		let wait_ms = headers.get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok()).map_or(50, |secs| secs.saturating_mul(1000).max(10));
+		let wait_ms = headers.headers.get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok()).map_or(50, |secs| secs.saturating_mul(1000).max(10));
 		tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
 	}
 	(false, status, response_body)
@@ -108,7 +112,11 @@ async fn ingest_with_retry(router: &Router, uri: &str, body: &serde_json::Value)
 async fn concurrent_ingest_and_catalog_updates_under_mvcc() {
 	let dir = tempfile::TempDir::new().expect("tempdir");
 	let store = Arc::new(SegmentStore::open(dir.path()).await.expect("opens the store"));
-	drop(dir);
+	// `dir` must stay alive for the whole test: dropping it deletes the store
+	// root, and the first seal then fails creating its frame file under the
+	// deleted `segments/` directory (the control-plane databases stay usable
+	// through their open handles, so `declare` below would still succeed and
+	// only the seal fails, with a bare 500).
 	store.declare("price", &schema()).await.expect("declares the price aspect");
 	let router = app_with_state(AppState::new().with_store(Arc::clone(&store)));
 	// `store` is deliberately kept alive for the whole test: the router holds its own
