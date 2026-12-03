@@ -16,7 +16,10 @@
 //! ## Arithmetic overflow policy
 //!
 //! The operator impls (`Add`, `Sub`, `Neg`, `Mul`, `Div`, `Rem`) **panic on
-//! overflow** in every build profile (debug and release). Use the `checked_*`
+//! overflow** in every build profile (debug and release). Every one of them is
+//! written as `checked_*(…).unwrap_or_else(|| panic!(…))`, never `assert!(…)`,
+//! which `cargo build --release` compiles away: an `assert!` would let `Neg`
+//! wrap `i64::MIN` to itself silently in a release build. Use the `checked_*`
 //! methods if you need fallible arithmetic.
 
 use std::{
@@ -108,8 +111,9 @@ impl TimeDelta {
 
 	/// `n` days (24-hour days), or `None` on overflow.
 	///
-	/// Note: 292 days fits comfortably, 293 days at `i64::MAX / NANOS_PER_DAY`
-	/// overflows and returns `None`.
+	/// Note: the boundary is `i64::MAX / NANOS_PER_DAY` ≈ 106,751 days ≈ 292.4
+	/// years, so `days(106_751)` fits and `days(106_752)` returns `None` — not
+	/// 293 days, which is well inside range.
 	#[must_use]
 	pub const fn days(n: i64) -> Option<Self> {
 		match n.checked_mul(NANOS_PER_DAY) {
@@ -216,6 +220,27 @@ impl TimeDelta {
 		}
 	}
 
+	/// Negate, returning `None` when the value is `i64::MIN` (its positive
+	/// counterpart does not fit in an `i64`).
+	#[must_use]
+	pub const fn checked_neg(self) -> Option<Self> {
+		match self.nanos.checked_neg() {
+			Some(v) => Some(Self { nanos: v }),
+			None => None,
+		}
+	}
+
+	/// Remainder after dividing by a non-zero scalar, returning `None` for
+	/// division by zero or overflow (`i64::MIN % -1`).
+	#[must_use]
+	pub const fn checked_rem(self, rhs: i64) -> Option<Self> {
+		if rhs == 0 || (self.nanos == i64::MIN && rhs == -1) {
+			None
+		} else {
+			Some(Self { nanos: self.nanos % rhs })
+		}
+	}
+
 	/// Divide by a non-zero scalar, returning `None` for division by zero or
 	/// overflow (`i64::MIN / -1`).
 	#[must_use]
@@ -257,8 +282,10 @@ impl TryFrom<TimeDelta> for Duration {
 		if td.nanos < 0 {
 			Err("Duration: TimeDelta is negative")
 		} else {
-			let u = u64::try_from(td.nanos).unwrap_or(u64::MAX);
-			Ok(Self::from_nanos(u))
+			// The branch above guarantees a non-negative `nanos`, so `unsigned_abs`
+			// is exact and infallible; a `try_from` here could never fail and only
+			// invites the reader to wonder what the fallback was for.
+			Ok(Self::from_nanos(td.nanos.unsigned_abs()))
 		}
 	}
 }
@@ -288,8 +315,10 @@ impl Neg for TimeDelta {
 	type Output = Self;
 
 	fn neg(self) -> Self {
-		assert!(self.nanos != i64::MIN, "TimeDelta::neg overflow");
-		Self { nanos: -self.nanos }
+		// `checked_*` + `panic!`, like the other operators: an `assert!` would be
+		// compiled out by `cargo build --release`, where `-i64::MIN` wraps back to
+		// `i64::MIN` and returns a delta of the same sign.
+		self.checked_neg().unwrap_or_else(|| panic!("TimeDelta::neg overflow"))
 	}
 }
 
@@ -313,8 +342,7 @@ impl Rem<i64> for TimeDelta {
 	type Output = Self;
 
 	fn rem(self, rhs: i64) -> Self {
-		assert!(rhs != 0, "TimeDelta::rem by zero");
-		Self { nanos: self.nanos % rhs }
+		self.checked_rem(rhs).unwrap_or_else(|| panic!("TimeDelta::rem by zero or overflow"))
 	}
 }
 

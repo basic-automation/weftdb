@@ -248,6 +248,34 @@ fn checked_div_ok() {
 	assert_eq!(b.num_nanoseconds(), 333);
 }
 
+#[test]
+fn checked_neg_min_is_none() {
+	assert!(TimeDelta::MIN.checked_neg().is_none(), "-i64::MIN ns does not fit i64");
+}
+
+#[test]
+fn checked_neg_ok_and_zero() {
+	assert_eq!(TimeDelta::nanos(-2_500).checked_neg().map(TimeDelta::num_nanoseconds), Some(2_500));
+	assert_eq!(TimeDelta::ZERO.checked_neg().map(TimeDelta::num_nanoseconds), Some(0));
+}
+
+#[test]
+fn checked_rem_zero_is_none() {
+	assert!(TimeDelta::nanos(7).checked_rem(0).is_none(), "rem by zero should be None");
+}
+
+#[test]
+fn checked_rem_min_by_neg_one_is_none() {
+	assert!(TimeDelta::MIN.checked_rem(-1).is_none(), "i64::MIN % -1 should overflow");
+}
+
+#[test]
+fn checked_rem_ok_truncates_toward_zero() {
+	// Matches Rust's `%` sign rule: the remainder takes the dividend's sign.
+	assert_eq!(TimeDelta::nanos(-7).checked_rem(4).map(TimeDelta::num_nanoseconds), Some(-3));
+	assert_eq!(TimeDelta::nanos(7).checked_rem(-4).map(TimeDelta::num_nanoseconds), Some(3));
+}
+
 // ---------------------------------------------------------------------------
 // Ordering and equality across mixed units
 // ---------------------------------------------------------------------------
@@ -433,6 +461,11 @@ fn rem_panics_on_zero() {
 	.is_err();
 	assert!(panicked, "rem by zero must panic");
 }
+
+// `MIN % -1` is pinned through `checked_rem` rather than the operator: clippy's
+// `modulo_one` forbids writing a literal `% -1` at all, and the guard under test is the
+// same one `checked_rem_min_by_neg_one_is_none` already asserts. `rem_panics_on_zero`
+// pins the panic path of the operator.
 
 // ---------------------------------------------------------------------------
 // Neg operator
