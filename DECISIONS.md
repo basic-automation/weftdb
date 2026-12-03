@@ -11286,3 +11286,18 @@ names #997 as the way to a `404`; the test `split_segment_endpoint_unknown_segme
 pins status 500, the message containing "has no segment", and that the segment count is
 unchanged afterwards. The same shape already pins the out-of-order refusal. After the freeze,
 #997 decides the status for all of these routes at once rather than per route.
+
+### Correction (same day, CI proved the test wrong)
+- The entry above says the test pins "the message containing `has no segment`". It cannot: the
+  500 envelope is `{error, code, details?, limit?, request_id?, committed?}` and
+  `ApiError::internal` deliberately sends the fixed sentence
+  `"the server could not complete the request"` while keeping the library's cause text for the log
+  only — `error::tests::a_server_error_sends_a_sentence_and_keeps_the_cause_for_the_log` asserts
+  exactly that the cause does **not** reach the body. `json["message"]` is not a key the server
+  ever emits, so those assertions panicked on every runner.
+- What the two refusal tests now pin: `500`, `code == "internal"`, `error` equal to the fixed
+  sentence, and `segment_count` unchanged. The cause wording is not contractual; #997 decides the
+  typed shape (and therefore a stable message) after the #238 freeze.
+- Lesson: asserting on a library error's prose through an opaque envelope tests nothing, and a
+  locally-passing claim must be re-checked against the envelope the server actually builds — the
+  envelope's shape is documented at the top of `weft-server/src/error.rs`.

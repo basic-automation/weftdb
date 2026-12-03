@@ -1341,7 +1341,6 @@ fn add_split_schema(schemas: &mut Map<String, Value>) {
 	);
 }
 
-
 /// Maintenance and backup: recovery, quarantine, and purge outcomes.
 fn add_recovery_quarantine_schemas(schemas: &mut Map<String, Value>) {
 	schemas.insert(

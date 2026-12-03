@@ -1649,7 +1649,13 @@ mod tests {
 		assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
 		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
 		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-		assert!(json["message"].as_str().unwrap_or("").contains("has no segment"), "body: {json}");
+		// The 500 envelope is deliberately opaque: `ApiError::internal` sends the fixed
+		// sentence and keeps the library's cause text for the log only (see
+		// error::tests::a_server_error_sends_a_sentence_and_keeps_the_cause_for_the_log),
+		// so this asserts the code and the sentence, never the cause wording — the cause is
+		// unstructured anyhow text and #997 will decide its typed shape after the freeze.
+		assert_eq!(json["code"], "internal", "body: {json}");
+		assert_eq!(json["error"], "the server could not complete the request", "body: {json}");
 		assert_eq!(store.segment_count("price").await.unwrap(), 1, "a refused split leaves the store untouched");
 		drop(store);
 		dir.close().unwrap();
@@ -1692,7 +1698,9 @@ mod tests {
 		assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
 		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
 		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-		assert!(json["message"].as_str().unwrap_or("").contains("out of order"), "body: {json}");
+		// Same opaque 500 envelope as the unknown-segment case: code and sentence, not cause text.
+		assert_eq!(json["code"], "internal", "body: {json}");
+		assert_eq!(json["error"], "the server could not complete the request", "body: {json}");
 		assert_eq!(store.segment_count("price").await.unwrap(), 1, "a rejected split leaves the store untouched");
 		drop(store);
 		dir.close().unwrap();
