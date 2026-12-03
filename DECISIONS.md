@@ -11469,6 +11469,7 @@ manifest too or the purge leaves a privately pinned chrono behind.
 **Lesson.** A lane whose legs have never gone green on the pinned toolchain is not "failing only on flaky legs": reproduce locally with `+1.99.0` (and `+nightly fmt`) on the crate the lane touches before calling a rebase finished. Reading CI logs also needs `gh api --allow-escape-sequences …/logs`, because `gh run view --log` silently drops ANSI-coloured lines.
 ## 2026-12-03 — IDLE-992: re-verify connection-pool recency under the pool lock when sweeping idle files (PR #[TOBEFILLED])
 ## 2026-12-03 — IDLE-992: re-verify connection-pool recency under the pool lock when sweeping idle files (PR #998)
+## 2026-12-02 — #992: the idle sweep closed a file that had just been used, and the test window measured the scheduler
 
 ### Symptom
 `a_file_used_through_a_clone_is_not_swept` fails ~1/702 lib tests on `windows-latest` (run 46980162743, attempt 1) with `assert!(..., "a busy file was swept")`.
@@ -11493,3 +11494,19 @@ manifest too or the purge leaves a privately pinned chrono behind.
 
 ### Production consequence
 Without this fix, the file/fd stays open (clones hold the `Arc`), but `pool.open` goes false and `pool.idle` is cleared (`conn_pool.rs:234-235`), so every later transaction opens a cold connection, loses its 2 MiB page cache, and re-triggers Turso 0.8.1's per-dropped-connection MVCC leak described at `conn_pool.rs:4-10`.
+
+### Review follow-up (2026-12-03, goldfish review of #998)
+
+- **P0, fixed.** The declaration was `pub fn unregister_if_idle`, not the `pub(crate)` this entry
+  records. `mod conn_pool` is `pub(crate)` (`weftdb/src/types/database/mod.rs:287`) and the function is
+  not re-exported, so nothing reached a downstream crate — but the #238 freeze forbids new `pub`
+  declarations regardless of module visibility, and the claim above was false until this commit.
+- **P1, closed at the other end.** The sweep's re-check under the `POOLS` lock bounded the race but did
+  not end it: `checkout` cloned the pool `Arc` under that lock and stamped `last_checkout` **after**
+  releasing it, so a checkout that already held a pool reference was still invisible to a sweep that won
+  the lock first. The stamp now happens inside the guard, so no checkout can hold a pool reference
+  without having stamped in a critical section the sweep excludes. Ordering stays `Release` on the store
+  and `Acquire` on the sweep's load.
+- **P2, fixed.** Merging `origin/main` duplicated the #984/#985 entry: this branch's merge-base predates
+  #993, so re-appending the branch's added lines restored a copy of an entry main already carries. The
+  duplicate block is deleted and DECISIONS.md stays additions-only against main.

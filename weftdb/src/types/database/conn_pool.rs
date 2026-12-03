@@ -238,7 +238,7 @@ pub fn unregister(db: &turso::Database, role: Role) {
 /// Undo one [`register`] of `role` on `db` only if `db` has not checked out a connection
 /// within `after` before `now`. Returns `true` when the registration was removed (or none
 /// existed) and `false` when a recent checkout kept the pool alive — refcounts untouched.
-pub fn unregister_if_idle(db: &turso::Database, role: Role, after: std::time::Duration, now: std::time::Instant) -> bool {
+pub(crate) fn unregister_if_idle(db: &turso::Database, role: Role, after: std::time::Duration, now: std::time::Instant) -> bool {
 	let within_ms = u64::try_from(after.as_millis()).unwrap_or(u64::MAX);
 	let now_ms = stamp(now);
 	let pool = {
@@ -272,9 +272,16 @@ pub fn unregister_if_idle(db: &turso::Database, role: Role, after: std::time::Du
 /// A new connection gets the page cache its pool was registered with, or [`CONN_CACHE_KIB`]
 /// when `db` is not pooled.
 pub async fn checkout(db: &turso::Database, role: Role) -> turso::Result<(turso::Connection, Option<Arc<Pool>>)> {
-	let pool = POOLS.lock().unwrap_or_else(PoisonError::into_inner).get(&(identity(db), role)).map(|(_, pool)| pool.clone());
+	// The stamp goes in while the registry lock is still held. A sweep re-checks
+	// `last_checkout` under that same lock, so stamping after the lock was released left a
+	// window in which a checkout that had already cloned the pool was invisible to the sweep
+	// it raced: the sweep saw a stale stamp, closed the pool, and the caller got a cold
+	// connection anyway.
+	let pool = POOLS.lock().unwrap_or_else(PoisonError::into_inner).get(&(identity(db), role)).map(|(_, pool)| {
+		pool.last_checkout.store(stamp(std::time::Instant::now()), std::sync::atomic::Ordering::Release);
+		pool.clone()
+	});
 	let Some(pool) = pool else { return Ok((connect(db, *CONN_CACHE_KIB).await?, None)) };
-	pool.last_checkout.store(stamp(std::time::Instant::now()), std::sync::atomic::Ordering::Release);
 	let idle = pool.idle.lock().unwrap_or_else(PoisonError::into_inner).pop();
 	let conn = match idle {
 		Some(conn) => conn,
