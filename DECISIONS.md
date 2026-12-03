@@ -11119,6 +11119,27 @@ Rule, restated because it has now bitten twice: every line number written into D
 from `git show origin/main:<path>` (or the branch's committed blob) at the time of writing, never
 from memory and never from the vendored `patches/**` tree, and a citation names the enclosing
 signature as well as the number.
+## 2026-12-02 — B-resilience evidence audit (docs/research/write-retry-audit.md)
+
+**Slice:** B-RES-AUDIT (docs-only). Branch: `loop/bres-audit` rebased onto `3932230` (origin/main as of 2026-12-02).
+
+**Files changed:**
+- `docs/research/write-retry-audit.md` — new audit document with site table and three verdicts
+- `docs/research/resilience-gap-inventory.md` — erratum on line 127 and section 2.4 (second cap `WEFT_MAX_INTERPOLATE_POINTS` was missing from description)
+- `ROADMAP.md:214` — annotated with audit date and per-clause status; box left unticked
+- `DECISIONS.md` — this entry
+
+**Verdict:**
+1. Write retry: **implemented** at pager, queue-write, and index-transaction layers inside weftdb; absent at the HTTP client level (Python SDK explicitly does not retry writes).
+2. Size-tiered write selector: **absent**. Every write path uses the same frame target and concurrency regardless of batch size or cardinality.
+3. Interpolation window extension: **partially bounded** (two caps — output-grid `WEFT_MAX_INTERPOLATE_POINTS` before any read, and knot `MAX_KNOTS` during the read) but no adaptive/density-based extension exists.
+
+**Follow-up issues filed:** [#984](https://github.com/basic-automation/weftdb/issues/984) (size-tiered write selector) and [#985](https://github.com/basic-automation/weftdb/issues/985) (interpolation window extension, density-adaptive margin), both `enhancement`+`roadmap`.
+**Re-merge 2026-12-02:** branch re-merged onto origin/main `636ce2a8` (after #975). ROADMAP conflict resolved by union: main's B-rest line (75 routes, #878 shipped) + branch's annotated B-resilience line; scope pointer corrected 213→214 as the line moved. Claims re-verified against `636ce2a8` — all anchors hold, no cited file changed since the branch base.
+**Note:** The `[non_exhaustive]` issue applies: `SegmentStoreOptions` can carry new additive fields under the #238 freeze. No library API changes proposed.
+
+
+
 
 
 ## 2026-12-02 — #978: the baseline gate accepts classifier-verified non-breaking moves (option a)
