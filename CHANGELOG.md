@@ -28,6 +28,25 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
   current default, its `double-groupby` returns one row per host (timescale/tsbs#278). No timing
   from this is published.
 
+## [0.4.2] - 2026-12-03
+
+weftdb only; the other crates are unchanged.
+
+### Fixed
+
+- **Saving a large pattern dictionary no longer pins a core for hours (weftdb 0.4.2).**
+  `replace_dictionary_patterns` deleted every pattern it wrote and inserted it again in one
+  MVCC transaction. With the `pattern_id` indexes 0.4.0 added, Turso's index insert walks
+  every entry the same transaction deleted, so a save cost grew with the square of the
+  dictionary: re-saving 2,000 patterns of 20 relatives took 328 s, and on the Fan Control
+  store (dictionaries up to 286 MB) one thread stayed at 100% CPU while memory grew. The
+  in-memory list that let a save skip unchanged patterns is not kept for dictionaries over
+  the cache's 256 MB budget, so every save rewrote everything. A save now compares each
+  pattern with what the file holds: new patterns are inserted, changed rows are updated in
+  place, unchanged rows are left alone, and legacy `pattern_occurrences` rows are folded into
+  one blob. The same re-save takes 0.05 s; on a copy of the Fan Control store the daemon
+  settles at 2-3% of one core and flat memory.
+
 ## [0.4.1] - 2026-11-30
 
 weftdb only; the other crates are unchanged.
