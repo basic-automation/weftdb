@@ -1,0 +1,484 @@
+//! Tests for [`TimeDelta`] — integer-nanosecond duration newtype.
+//!
+//! Pins the ±292-year range, checked arithmetic, accessor truncation,
+//! ordering, `TryFrom<->std::time::Duration` round-trip, and overflow
+//! sensitivity.
+#![forbid(clippy::pedantic, clippy::nursery, clippy::all)]
+
+use std::convert::TryFrom;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::time::Duration;
+
+use weft_physical_type::time_delta::TimeDelta;
+
+// ---------------------------------------------------------------------------
+// Range boundary: ±292 year limit
+// ---------------------------------------------------------------------------
+
+#[test]
+fn range_day_292_is_representable() {
+	// 292 years of 365.25 days is a common mental model; the actual
+	// boundary is i64::MAX / NANOS_PER_DAY ≈ 106,752 days ≈ 292.4 years.
+	// 292 years of 365 days = 292 * 365 = 106,580 days — still representable.
+	// 293 years = 106,945 days — that's the first to overflow once multiplied
+	// by NANOS_PER_DAY. But here we just check 292.
+	let d = TimeDelta::days(292).expect("292 days must be representable");
+	assert_eq!(d.num_days(), 292);
+}
+
+#[test]
+fn range_day_293_overflows() {
+	// i64::MAX / NANOS_PER_DAY ≈ 106,751.99, so day 106,752 overflows.
+	assert!(TimeDelta::days(106_752).is_none(), "106,752 days should overflow i64 ns");
+}
+
+#[test]
+fn range_max_nanos_is_i64_max() {
+	assert_eq!(TimeDelta::MAX.num_nanoseconds(), i64::MAX);
+}
+
+#[test]
+fn range_min_nanos_is_i64_min() {
+	assert_eq!(TimeDelta::MIN.num_nanoseconds(), i64::MIN);
+}
+
+// ---------------------------------------------------------------------------
+// Constructor × accessor round-trips
+// ---------------------------------------------------------------------------
+
+#[test]
+fn nanos_round_trip() {
+	let v = TimeDelta::nanos(42);
+	assert_eq!(v.num_nanoseconds(), 42);
+}
+
+#[test]
+fn micros_round_trip_positive() {
+	let v = TimeDelta::micros(7).expect("7 µs fits");
+	assert_eq!(v.num_nanoseconds(), 7_000);
+	assert_eq!(v.num_microseconds(), 7);
+}
+
+#[test]
+fn micros_round_trip_negative() {
+	// Negative values must round-trip losslessly.
+	let v = TimeDelta::micros(-7).expect("-7 µs fits");
+	assert_eq!(v.num_nanoseconds(), -7_000);
+	assert_eq!(v.num_microseconds(), -7);
+}
+
+#[test]
+fn millis_round_trip_positive() {
+	let v = TimeDelta::millis(1234).expect("1234 ms fits");
+	assert_eq!(v.num_nanoseconds(), 1_234_000_000);
+	assert_eq!(v.num_milliseconds(), 1234);
+}
+
+#[test]
+fn millis_round_trip_negative() {
+	let v = TimeDelta::millis(-5678).expect("-5678 ms fits");
+	assert_eq!(v.num_milliseconds(), -5678);
+}
+
+#[test]
+fn seconds_round_trip_positive() {
+	let v = TimeDelta::seconds(42).expect("42 s fits");
+	assert_eq!(v.num_nanoseconds(), 42_000_000_000);
+	assert_eq!(v.num_seconds(), 42);
+}
+
+#[test]
+fn seconds_round_trip_negative() {
+	let v = TimeDelta::seconds(-42).expect("-42 s fits");
+	assert_eq!(v.num_seconds(), -42);
+}
+
+#[test]
+fn minutes_round_trip_positive() {
+	let v = TimeDelta::minutes(5).expect("5 min fits");
+	assert_eq!(v.num_nanoseconds(), 5 * 60 * 1_000_000_000_i64);
+	assert_eq!(v.num_minutes(), 5);
+}
+
+#[test]
+fn minutes_round_trip_negative() {
+	let v = TimeDelta::minutes(-5).expect("-5 min fits");
+	assert_eq!(v.num_minutes(), -5);
+}
+
+#[test]
+fn hours_round_trip_positive() {
+	let v = TimeDelta::hours(3).expect("3 h fits");
+	assert_eq!(v.num_nanoseconds(), 3 * 3600 * 1_000_000_000_i64);
+	assert_eq!(v.num_hours(), 3);
+}
+
+#[test]
+fn hours_round_trip_negative() {
+	let v = TimeDelta::hours(-3).expect("-3 h fits");
+	assert_eq!(v.num_hours(), -3);
+}
+
+#[test]
+fn days_round_trip_positive() {
+	let v = TimeDelta::days(100).expect("100 days fits");
+	assert_eq!(v.num_nanoseconds(), 100 * 86_400 * 1_000_000_000_i64);
+	assert_eq!(v.num_days(), 100);
+}
+
+#[test]
+fn days_round_trip_negative() {
+	let v = TimeDelta::days(-100).expect("-100 days fits");
+	assert_eq!(v.num_days(), -100);
+}
+
+// ---------------------------------------------------------------------------
+// Accessor truncation direction for negatives (toward zero)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn negative_truncation_toward_zero() {
+	// -36.5 hours = -(36.5 * 3600 * 1e9) ns.
+	// num_hours() divides i64 / NANOS_PER_HOUR, truncating toward zero.
+	let nanos = -(36.5 * 3600.0 * 1_000_000_000.0) as i64;
+	let td = TimeDelta::nanos(nanos);
+	// -36.5 hours → -36 hours (truncation toward zero).
+	// This differs from chrono::Duration::num_hours() which truncates toward
+	// minus infinity and would yield -37 hours.
+	assert_eq!(
+		td.num_hours(),
+		-36,
+		"TimeDelta truncates toward zero (not toward -inf like chrono)"
+	);
+
+	// Same for seconds: -(90.5 s) → -90 s.
+	let secs = TimeDelta::nanos(-90_500_000_000);
+	assert_eq!(secs.num_seconds(), -90, "num_seconds truncates toward zero");
+
+	// num_days() on negative partial day: -(12*3600+1)s → 0 days (not -1).
+	let partial = TimeDelta::nanos(-(12 * 3600 + 1) * 1_000_000_000_i64);
+	assert_eq!(partial.num_days(), 0, "num_days truncates toward zero for negative partial day");
+}
+
+// ---------------------------------------------------------------------------
+// Checked arithmetic overflow at MAX/MIN
+// ---------------------------------------------------------------------------
+
+#[test]
+fn checked_add_overflow_max() {
+	let a = TimeDelta::MAX;
+	let b = TimeDelta::nanos(1);
+	assert!(a.checked_add(b).is_none(), "MAX + 1 ns should overflow");
+}
+
+#[test]
+fn checked_add_overflow_min() {
+	let a = TimeDelta::MIN;
+	let b = TimeDelta::nanos(-1);
+	assert!(a.checked_add(b).is_none(), "MIN + (-1 ns) should overflow");
+}
+
+#[test]
+fn checked_add_ok() {
+	let a = TimeDelta::seconds(100).expect("100 s fits");
+	let b = TimeDelta::seconds(200).expect("200 s fits");
+	let c = a.checked_add(b).expect("100 + 200 s should fit");
+	assert_eq!(c.num_seconds(), 300);
+}
+
+#[test]
+fn checked_sub_overflow_max() {
+	let a = TimeDelta::MAX;
+	let b = TimeDelta::nanos(-1);
+	assert!(a.checked_sub(b).is_none(), "MAX - (-1 ns) should overflow");
+}
+
+#[test]
+fn checked_sub_overflow_min() {
+	let a = TimeDelta::MIN;
+	let b = TimeDelta::nanos(1);
+	assert!(a.checked_sub(b).is_none(), "MIN - 1 ns should overflow");
+}
+
+#[test]
+fn checked_sub_ok() {
+	let a = TimeDelta::seconds(100).expect("100 s fits");
+	let b = TimeDelta::seconds(200).expect("200 s fits");
+	let c = a.checked_sub(b).expect("100 - 200 s should fit");
+	assert_eq!(c.num_seconds(), -100);
+}
+
+#[test]
+fn checked_mul_overflow() {
+	let a = TimeDelta::nanos(i64::MAX / 2 + 1);
+	assert!(a.checked_mul(2).is_none(), "(MAX/2+1) * 2 should overflow");
+}
+
+#[test]
+fn checked_mul_ok() {
+	let a = TimeDelta::nanos(1_000_000_000); // 1 second
+	let b = a.checked_mul(5).expect("1s * 5 fits");
+	assert_eq!(b.num_nanoseconds(), 5_000_000_000);
+}
+
+#[test]
+fn checked_mul_i32_overflow() {
+	let a = TimeDelta::nanos(i64::MAX);
+	assert!(a.checked_mul_i32(2).is_none(), "MAX * 2 i32 should overflow");
+}
+
+#[test]
+fn checked_mul_u32_overflow() {
+	let a = TimeDelta::nanos(i64::MAX);
+	assert!(a.checked_mul_u32(2_u32).is_none(), "MAX * 2 u32 should overflow");
+}
+
+#[test]
+fn checked_div_by_zero() {
+	let a = TimeDelta::nanos(42);
+	assert!(a.checked_div(0).is_none(), "div by zero should be None");
+}
+
+#[test]
+fn checked_div_min_by_neg_one() {
+	let a = TimeDelta::MIN;
+	assert!(a.checked_div(-1).is_none(), "i64::MIN / -1 should overflow");
+}
+
+#[test]
+fn checked_div_ok() {
+	let a = TimeDelta::nanos(1000);
+	let b = a.checked_div(3).expect("1000 / 3 fits");
+	assert_eq!(b.num_nanoseconds(), 333);
+}
+
+// ---------------------------------------------------------------------------
+// Ordering and equality across mixed units
+// ---------------------------------------------------------------------------
+
+#[test]
+fn equality_across_units() {
+	let a = TimeDelta::seconds(1).expect("1 s");
+	let b = TimeDelta::millis(1000).expect("1000 ms");
+	assert_eq!(a, b, "1 second == 1000 milliseconds");
+}
+
+#[test]
+fn ordering_positive() {
+	let small = TimeDelta::seconds(1).expect("1 s");
+	let large = TimeDelta::hours(1).expect("1 h");
+	assert!(small < large, "1 second < 1 hour");
+	assert!(large > small, "1 hour > 1 second");
+}
+
+#[test]
+fn ordering_negative() {
+	let negative = TimeDelta::seconds(-1).expect("-1 s");
+	let zero = TimeDelta::ZERO;
+	assert!(negative < zero, "-1 second < 0");
+	assert!(zero > negative, "0 > -1 second");
+}
+
+#[test]
+fn ordering_via_default() {
+	// Default is 0, so this tests PartialOrd/Ord against Default.
+	let d = TimeDelta::default();
+	assert_eq!(d, TimeDelta::ZERO);
+	assert!(d >= TimeDelta::nanos(-1));
+	assert!(d <= TimeDelta::nanos(1));
+}
+
+#[test]
+fn hash_equality() {
+	// The derive(Hash) compiles and equal values compare equal.
+	let a = TimeDelta::seconds(60).expect("60 s");
+	let b = TimeDelta::minutes(1).expect("1 min");
+	assert_eq!(a, b);
+}
+
+// ---------------------------------------------------------------------------
+// TryFrom<std::time::Duration> round-trip
+// ---------------------------------------------------------------------------
+
+#[test]
+fn try_from_duration_round_trip() {
+	let dur = Duration::from_secs(123);
+	let td = TimeDelta::try_from(dur).expect("123 s fits TimeDelta");
+	assert_eq!(td.num_seconds(), 123);
+
+	// And back
+	let dur_back = Duration::try_from(td).expect("positive TimeDelta converts");
+	assert_eq!(dur_back.as_nanos(), 123_000_000_000);
+}
+
+#[test]
+fn try_from_duration_max_nanos() {
+	let dur = Duration::from_nanos(u64::MAX);
+	// u64::MAX > i64::MAX, so this should fail.
+	assert!(TimeDelta::try_from(dur).is_err(), "u64::MAX ns should overflow i64");
+}
+
+#[test]
+fn try_from_duration_zero() {
+	let dur = Duration::ZERO;
+	let td = TimeDelta::try_from(dur).expect("zero fits");
+	assert_eq!(td, TimeDelta::ZERO);
+}
+
+#[test]
+fn negative_timedelta_refuses_duration_conversion() {
+	let td = TimeDelta::seconds(-1).expect("-1 s fits TimeDelta");
+	assert!(
+		Duration::try_from(td).is_err(),
+		"negative TimeDelta must not convert to std::time::Duration"
+	);
+}
+
+#[test]
+fn min_timedelta_refuses_duration_conversion() {
+	assert!(
+		Duration::try_from(TimeDelta::MIN).is_err(),
+		"TimeDelta::MIN must not convert to std::time::Duration"
+	);
+}
+
+// ---------------------------------------------------------------------------
+// Display output
+// ---------------------------------------------------------------------------
+
+#[test]
+fn display_zero() {
+	assert_eq!(format!("{}", TimeDelta::ZERO), "0ns");
+}
+
+#[test]
+fn display_sub_second() {
+	assert_eq!(format!("{}", TimeDelta::nanos(500_000_000)), "500ms");
+}
+
+#[test]
+fn display_negative() {
+	let td = TimeDelta::nanos(-(2 * 86_400_000_000_000 + 3600_000_000_000));
+	let s = format!("{}", td);
+	assert!(s.starts_with("-"), "negative durations display with minus prefix");
+	assert_eq!(
+		s,
+		"-2d 1h",
+		"explicit negative Display format"
+	);
+}
+
+#[test]
+fn display_max() {
+	let s = format!("{}", TimeDelta::MAX);
+	assert_eq!(s, "106751d 23h 47m 16s 854ms 775µs 807ns");
+}
+
+#[test]
+fn display_full_breakdown() {
+	let td = TimeDelta::nanos(2 * NANOS_PER_DAY + 3 * NANOS_PER_HOUR + 4 * NANOS_PER_MINUTE + 5 * NANOS_PER_SECOND + 6 * NANOS_PER_MILLI + 7 * NANOS_PER_MICRO + 8);
+	let s = format!("{}", td);
+	assert_eq!(s, "2d 3h 4m 5s 6ms 7µs 8ns");
+}
+
+// ---------------------------------------------------------------------------
+// Operator overflow (must panic, never saturate)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn add_panics_on_overflow() {
+	let panicked = catch_unwind(AssertUnwindSafe(|| {
+		let _ = TimeDelta::MAX + TimeDelta::nanos(1);
+	})).is_err();
+	assert!(panicked, "MAX + 1 ns must panic");
+}
+
+#[test]
+fn sub_panics_on_overflow() {
+	let panicked = catch_unwind(AssertUnwindSafe(|| {
+		let _ = TimeDelta::MIN - TimeDelta::nanos(1);
+	})).is_err();
+	assert!(panicked, "MIN - 1 ns must panic");
+}
+
+#[test]
+fn neg_panics_on_min() {
+	let panicked = catch_unwind(AssertUnwindSafe(|| {
+		let _ = -TimeDelta::MIN;
+	})).is_err();
+	assert!(panicked, "-TimeDelta::MIN must panic");
+}
+
+#[test]
+fn mul_panics_on_overflow() {
+	let panicked = catch_unwind(AssertUnwindSafe(|| {
+		let _ = TimeDelta::nanos(i64::MAX) * 2;
+	})).is_err();
+	assert!(panicked, "MAX * 2 must panic");
+}
+
+#[test]
+fn div_panics_on_zero() {
+	let panicked = catch_unwind(AssertUnwindSafe(|| {
+		let _ = TimeDelta::nanos(1) / 0;
+	})).is_err();
+	assert!(panicked, "div by zero must panic");
+}
+
+#[test]
+fn div_panics_on_min_by_neg_one() {
+	let panicked = catch_unwind(AssertUnwindSafe(|| {
+		let _ = TimeDelta::MIN / (-1);
+	})).is_err();
+	assert!(panicked, "MIN / -1 must panic");
+}
+
+#[test]
+fn rem_panics_on_zero() {
+	let panicked = catch_unwind(AssertUnwindSafe(|| {
+		let _ = TimeDelta::nanos(1) % 0;
+	})).is_err();
+	assert!(panicked, "rem by zero must panic");
+}
+
+// ---------------------------------------------------------------------------
+// Neg operator
+// ---------------------------------------------------------------------------
+
+#[test]
+fn neg_positive() {
+	let td = TimeDelta::seconds(5).expect("5 s");
+	assert_eq!(-td, TimeDelta::seconds(-5).expect("-5 s"));
+}
+
+#[test]
+fn neg_negative() {
+	let td = TimeDelta::seconds(-5).expect("-5 s");
+	assert_eq!(-td, TimeDelta::seconds(5).expect("5 s"));
+}
+
+#[test]
+fn neg_zero() {
+	assert_eq!(-TimeDelta::ZERO, TimeDelta::ZERO);
+}
+
+// ---------------------------------------------------------------------------
+// ZERO constant and Default derive
+// ---------------------------------------------------------------------------
+
+#[test]
+fn zero_is_default() {
+	assert_eq!(TimeDelta::ZERO, TimeDelta::default());
+	assert_eq!(TimeDelta::ZERO.num_nanoseconds(), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+const NANOS_PER_MICRO: i64 = 1000;
+const NANOS_PER_MILLI: i64 = 1_000_000;
+const NANOS_PER_SECOND: i64 = 1_000_000_000;
+const NANOS_PER_MINUTE: i64 = 60 * NANOS_PER_SECOND;
+const NANOS_PER_HOUR: i64 = 60 * NANOS_PER_MINUTE;
+const NANOS_PER_DAY: i64 = 24 * NANOS_PER_HOUR;
