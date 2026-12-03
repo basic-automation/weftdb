@@ -11225,3 +11225,22 @@ identically on pristine origin/main files and is untouched by this change.
 
 - **#984:** does a store-global `SegmentStoreOptions` frame-target ceiling (optionally skipping the pre-encode copy above target at `weftdb/src/types/segment_store/seal.rs:714`) count as #984, or does per-write tiering wait until #238 lifts? If the former, the issue title and `ROADMAP.md:214` wording should be reworded before any slice is briefed.
 - **#985:** should the empty-window fallback widen `margin` up to an index-pruned cap, or synthesise constant extrapolation from the nearest outside knot, and where is knot distance surfaced once #238 lifts — a response field or a header?
+
+## 2026-12-03 — How `weft-xbench` asks QuestDB TSBS's queries (TAG-12, #341)
+
+**Ambiguous.** TSBS's QuestDB generator ([`databases/questdb/devops.go`](https://github.com/timescale/tsbs/blob/master/cmd/tsbs_generate_queries/databases/questdb/devops.go), `master` at `c08b6b9`) asks two of its fifteen query types a different question from the TimescaleDB and ClickHouse generators, and one does not run on QuestDB 10.1.0 at all. The 2026-12-01 run left the choice open: gate TSBS's QuestDB SQL against the question it really asks, or leave those types ungated.
+
+**Chosen.**
+- **Gate each query against what its SQL asks, through a new `TsbsArm::reference` hook.** The hook defaults to `TsbsCpu::answer`, so the WeftDB, TimescaleDB and ClickHouse arms are unchanged. `weft_xbench::tsbs_questdb::reference` overrides two types:
+  - `cpu-max-all-*` selects `hour(timestamp)`, which is the hour of the **day** (0–23), with no `ORDER BY`. QuestDB 10.1.0 returns one row per bucket with that integer (probed: `[[0,95],[1,50],[2,99]]`), so a row cannot be placed on a day. The gate compares the sorted multiset of (hour of day, MAX row) pairs with the reference's buckets mapped the same way (`by_hour_of_day`). On an 8-hour window that is still one row per bucket. On `cpu-max-all-32-24`, two buckets share an hour of the day and are told apart only by their maxima.
+  - `groupby-orderby-limit` is `SAMPLE BY 1m LIMIT 5` with no `ORDER BY … DESC`, so it returns the **earliest** five minutes before the end, oldest first (probed). It is gated against `TsbsCpu::groupby_orderby_limit_earliest`, a new reference method. Its timing measures cheaper work than the other arms' version and must not be compared with theirs.
+- **`double-groupby` drops TSBS's `GROUP BY timestamp, hostname` line.** QuestDB 10.1.0 refuses the SQL as TSBS writes it ("SELECT query must not contain both GROUP BY and SAMPLE BY"). A keyed `SAMPLE BY 1h` already groups by the selected `hostname`, so the question is unchanged. `sum(m)` and `count()` are asked beside `avg(m)`, as for the other engines, and `avg` must be exactly `sum / count`. QuestDB's `sum` of a `LONG` is a `LONG`, so the sum is exact without the magnitude argument.
+- **Layout.** TSBS's QuestDB loader creates no table; ILP creates `cpu` with `SYMBOL` tags and `LONG` fields for the `58i` integers. This arm declares that table up front, matching TSBS's own commented-out `CREATE TABLE` in `cmd/tsbs_load_questdb/creator.go`: `LONG` fields, a `TIMESTAMP` column named `timestamp`, and `PARTITION BY DAY`. It is a WAL table, with `hostname` the only tag (as in the TimescaleDB and ClickHouse arms). The rows are loaded over QWP, the protocol the other QuestDB arms use, rather than raw ILP over TCP. The table is named per load, and the SQL names it where TSBS writes `cpu`.
+- **The window is floored to the second**, as for ClickHouse: TSBS writes QuestDB windows as Go's `time.RFC3339` ([`internal/utils/time_interval.go`](https://github.com/timescale/tsbs/blob/master/internal/utils/time_interval.go)), which has no fraction.
+
+**Rejected.**
+- Leaving `cpu-max-all` and `groupby-orderby-limit` ungated: their timings would then stand next to the other arms' with nothing saying that the answers were checked.
+- Rewriting them into the other engines' question (selecting the bucket start, adding `ORDER BY minute DESC`): that is no longer TSBS's QuestDB SQL, which is what this arm exists to time.
+- Keeping `GROUP BY` and failing the run: the query would be lost to a syntax change that does not alter its meaning.
+
+**Marked in the report, not in the JSON.** The rendered TSBS table marks those `questdb` rows † and explains them (`tsbs_questdb::asks_another_question`). The JSON rows carry no flag, because adding one would change schema v9 for a fact that the arm and query names already determine. No timing from this arm is published yet.

@@ -41,6 +41,7 @@ pub mod render;
 pub mod timescale;
 pub mod tsbs;
 pub mod tsbs_clickhouse;
+pub mod tsbs_questdb;
 pub mod tsbs_timescale;
 pub mod weft;
 
@@ -576,14 +577,14 @@ pub struct Correctness {
 /// parallel sum's rounding order) still answers alike, one that differs within them does not.
 const DIGEST_DIGITS: usize = 12;
 
-/// SHA-256 of an interpolated grid, each value to [`DIGEST_DIGITS`] significant digits.
+/// SHA-256 of an interpolated grid, each value to `DIGEST_DIGITS` (12) significant digits.
 #[must_use]
 pub fn grid_digest(values: &[f64]) -> String {
 	ResultDigest::of(values.iter().enumerate().map(|(i, v)| (i, format!("{v:.*e}", DIGEST_DIGITS - 1))))
 }
 
 /// SHA-256 of downsample buckets: start, count, min and max exactly, the mean to
-/// [`DIGEST_DIGITS`] significant digits.
+/// `DIGEST_DIGITS` (12) significant digits.
 #[must_use]
 pub fn bucket_digest(rows: &[BucketRow]) -> String {
 	ResultDigest::of(rows.iter().map(|r| (r.start_ns, format!("{} {:e} {:e} {:.*e}", r.count, r.min, r.max, DIGEST_DIGITS - 1, r.avg))))
@@ -702,8 +703,9 @@ pub struct XbenchReport {
 pub struct TsbsQueryResult {
 	/// The query type, as `tsbs_generate_queries --query-type` names it.
 	pub query: String,
-	/// The engine arm that answered: `weftdb-store`, `timescaledb` with `--timescale`, or
-	/// `clickhouse` with `--clickhouse`.
+	/// The engine arm that answered: `weftdb-store`, `timescaledb` with `--timescale`, `clickhouse`
+	/// with `--clickhouse`, or `questdb` with `--questdb` (whose `cpu-max-all-*` and
+	/// `groupby-orderby-limit` ask another question: [`tsbs_questdb::asks_another_question`]).
 	pub arm: String,
 	/// Hosts in the loaded data.
 	pub hosts: usize,
@@ -1139,6 +1141,31 @@ async fn run_tsbs_queries_clickhouse_against(server: clickhouse::Server, loaded:
 	out
 }
 
+/// The same TSBS query phase as [`run_tsbs_queries`], answered by `QuestDB` at `server`.
+///
+/// The server is loaded in TSBS's layout over QWP and asked the SQL TSBS generates for it
+/// ([`tsbs_questdb`]), on the same seeded instances as [`run_tsbs_queries`], each with its window
+/// floored to the second as TSBS writes it. Two query types are gated against the question
+/// `QuestDB`'s SQL asks, not the other engines' ([`tsbs_questdb::reference`]), so their timings are
+/// not comparable with the other arms'.
+///
+/// # Errors
+///
+/// As [`run_tsbs_queries_timescale`].
+pub async fn run_tsbs_queries_questdb(server: questdb::Server, cpu: &tsbs::TsbsCpu, queries: &[tsbs::TsbsQuery], reps: usize, seed: u64) -> anyhow::Result<Vec<TsbsQueryResult>> {
+	run_tsbs_queries_questdb_against(server, cpu, cpu, queries, reps, seed).await
+}
+
+/// [`run_tsbs_queries_questdb`] with the server loaded from `loaded` and the answers gated against
+/// `reference`.
+async fn run_tsbs_queries_questdb_against(server: questdb::Server, loaded: &tsbs::TsbsCpu, reference: &tsbs::TsbsCpu, queries: &[tsbs::TsbsQuery], reps: usize, seed: u64) -> anyhow::Result<Vec<TsbsQueryResult>> {
+	anyhow::ensure!(reps > 0, "the TSBS query phase needs at least one rep");
+	let db = tsbs_questdb::TsbsQuestDb::load(server, loaded).await?;
+	let out = time_tsbs_queries(&db, reference, queries, reps, seed).await;
+	drop(db);
+	out
+}
+
 /// An engine answering TSBS's devops queries in the reference's shape, for the timed phase.
 pub trait TsbsArm: Sync {
 	/// The arm's name in the report.
@@ -1148,6 +1175,17 @@ pub trait TsbsArm: Sync {
 	/// instance itself unless the engine's literals are coarser (`ClickHouse`'s whole seconds).
 	fn asked(&self, instance: &tsbs::QueryInstance) -> tsbs::QueryInstance {
 		instance.clone()
+	}
+
+	/// The reference's answer to the question this arm's TSBS SQL asks for `instance` (already
+	/// [`Self::asked`]): [`tsbs::TsbsCpu::answer`]'s unless the engine's generator asks something
+	/// else (`QuestDB`'s `cpu-max-all` and `groupby-orderby-limit`, [`tsbs_questdb::reference`]).
+	///
+	/// # Errors
+	///
+	/// As [`tsbs::TsbsCpu::answer`].
+	fn reference(&self, cpu: &tsbs::TsbsCpu, query: tsbs::TsbsQuery, instance: &tsbs::QueryInstance) -> anyhow::Result<tsbs::TsbsAnswer> {
+		cpu.answer(query, instance)
 	}
 
 	/// Answer one instance of `query`.
@@ -1184,7 +1222,7 @@ async fn time_tsbs_queries(store: &impl TsbsArm, reference: &tsbs::TsbsCpu, quer
 			let got = store.answer(query, instance).await?;
 			samples_ns.push(span_ns(t0));
 			answer_rows += got.rows();
-			if got != cpu.answer(query, instance)? {
+			if got != store.reference(cpu, query, instance)? {
 				mismatches += 1;
 			}
 		}
@@ -1279,6 +1317,60 @@ mod tests {
 		for r in &results {
 			assert!(!r.passed && r.mismatches == 2, "{}: passed {} with {} mismatches", r.query, r.passed, r.mismatches);
 		}
+	}
+
+	/// Every TSBS query answered by `QuestDB` with TSBS's own SQL, when `WEFT_XBENCH_QUESTDB` names a
+	/// server (`host:port`); without it this passes. The readings are shifted half a minute off the
+	/// minute, as in the `ClickHouse` test, so the floored window matters. Data one higher in the
+	/// reference fails every instance; a reference that asks the other engines' question for
+	/// `groupby-orderby-limit` (the latest five minutes) fails it too, as does one that keeps
+	/// `cpu-max-all`'s bucket starts.
+	#[tokio::test(flavor = "multi_thread")]
+	async fn questdb_answers_every_tsbs_query_as_the_reference_when_a_server_is_given() {
+		let Ok(addr) = std::env::var("WEFT_XBENCH_QUESTDB") else { return };
+		let mut cpu = tsbs_cpu(9);
+		for readings in cpu.hosts.values_mut() {
+			for r in readings {
+				r.ts_ns += 30_000_000_000;
+			}
+		}
+		let results = run_tsbs_queries_questdb(questdb::Server::new(&addr), &cpu, &tsbs::TsbsQuery::ALL, 3, 7).await.expect("runs");
+		assert_eq!(results.iter().map(|r| r.query.as_str()).collect::<Vec<_>>(), tsbs::TsbsQuery::ALL.map(tsbs::TsbsQuery::name));
+		for r in &results {
+			assert_eq!(r.arm, "questdb");
+			assert!(r.passed && r.mismatches == 0, "{}: {} mismatches", r.query, r.mismatches);
+			assert_eq!((r.reps, r.samples_ns.len(), r.hosts, r.readings), (3, 3, 9, 9 * 780), "{}", r.query);
+			assert!(r.answer_rows > 0, "{}: a real answer, not an empty one", r.query);
+		}
+		let mut reference = cpu.clone();
+		for readings in reference.hosts.values_mut() {
+			for r in readings {
+				r.values[0] += 1;
+			}
+		}
+		let queries = [tsbs::TsbsQuery::SingleGroupby { metrics: 1, hosts: 1, hours: 1 }, tsbs::TsbsQuery::CpuMaxAll { hosts: 1, hours: tsbs::MAX_ALL_HOURS }, tsbs::TsbsQuery::HighCpu { hosts: 1, hours: tsbs::HIGH_CPU_HOURS }, tsbs::TsbsQuery::GroupbyOrderbyLimit, tsbs::TsbsQuery::DoubleGroupby { metrics: 1, hours: tsbs::DOUBLE_GROUPBY_HOURS }, tsbs::TsbsQuery::Lastpoint];
+		let results = run_tsbs_queries_questdb_against(questdb::Server::new(&addr), &cpu, &reference, &queries, 2, 7).await.expect("runs");
+		for r in &results {
+			assert!(!r.passed && r.mismatches == 2, "{}: passed {} with {} mismatches", r.query, r.passed, r.mismatches);
+		}
+		let db = tsbs_questdb::TsbsQuestDb::load(questdb::Server::new(&addr), &cpu).await.expect("loads");
+		// `groupby-orderby-limit` as TSBS writes it for `QuestDB` is the earliest five minutes,
+		// oldest first: not the latest five the other engines' SQL asks.
+		let query = tsbs::TsbsQuery::GroupbyOrderbyLimit;
+		let instance = db.asked(&cpu.instances(query, 1, 7).expect("draws")[0]);
+		let got = db.answer(query, &instance).await.expect("answers");
+		assert_eq!(got, TsbsArm::reference(&db, &cpu, query, &instance).expect("reference"));
+		assert_ne!(got, cpu.answer(query, &instance).expect("reference"), "not the latest five");
+		// `cpu-max-all` answers hours of the day, so the reference's own bucket starts do not match.
+		let query = tsbs::TsbsQuery::CpuMaxAll { hosts: 1, hours: tsbs::MAX_ALL_HOURS };
+		let instance = db.asked(&cpu.instances(query, 1, 7).expect("draws")[0]);
+		let got = db.answer(query, &instance).await.expect("answers");
+		assert_eq!(got, TsbsArm::reference(&db, &cpu, query, &instance).expect("reference"));
+		assert_ne!(got, cpu.answer(query, &instance).expect("reference"), "hours of the day, not bucket starts");
+		let table = db.table().to_string();
+		drop(db);
+		let server = questdb::Server::new(&addr);
+		assert!(server.exec(&format!("SELECT count() FROM {table}")).is_err(), "the table is dropped with the load");
 	}
 
 	/// Every TSBS query answered by `ClickHouse` with TSBS's own SQL, when `WEFT_XBENCH_CLICKHOUSE`
