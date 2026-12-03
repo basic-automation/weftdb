@@ -404,6 +404,16 @@ impl TsbsCpu {
 		self.bucket_max(1, &hosts, i64::MIN, end_ns, MINUTE_NS).map_or_else(|_| Vec::new(), |buckets| buckets.into_iter().rev().take(ORDERBY_LIMIT).map(|(minute_ns, max)| MinuteMax { minute_ns, max }).collect())
 	}
 
+	/// What TSBS's `QuestDB` `groupby-orderby-limit` SQL asks (`SAMPLE BY 1m LIMIT 5` with no
+	/// `ORDER BY … DESC`): the MAX of `usage_user` over every host's readings before `end_ns`, per
+	/// one-minute bucket, the [`ORDERBY_LIMIT`] **earliest** buckets, oldest first. The other engines'
+	/// SQL asks [`Self::groupby_orderby_limit`]'s latest five.
+	#[must_use]
+	pub fn groupby_orderby_limit_earliest(&self, end_ns: i64) -> Vec<MinuteMax> {
+		let hosts: Vec<&str> = self.hosts.keys().map(String::as_str).collect();
+		self.bucket_max(1, &hosts, i64::MIN, end_ns, MINUTE_NS).map_or_else(|_| Vec::new(), |buckets| buckets.into_iter().take(ORDERBY_LIMIT).map(|(minute_ns, max)| MinuteMax { minute_ns, max }).collect())
+	}
+
 	/// The MAX of each of the first `metrics` fields over `hosts`' readings in `[start_ns, end_ns)`,
 	/// per epoch-aligned bucket of `width_ns`, keyed by bucket start.
 	fn bucket_max(&self, metrics: usize, hosts: &[&str], start_ns: i64, end_ns: i64, width_ns: i64) -> anyhow::Result<BTreeMap<i64, Vec<i64>>> {
@@ -762,6 +772,21 @@ cpu,hostname=host_1,region=us-west-1 usage_user=83i,usage_system=12i 14516064200
 		// Fewer than five minutes before the end: all of them.
 		assert_eq!(got(t0 + 2 * MINUTE_NS), [(1, 3), (0, 1)]);
 		assert_eq!(got(t0), Vec::<(i64, i64)>::new(), "nothing before the first reading");
+	}
+
+	#[test]
+	fn groupby_orderby_limit_earliest_is_the_five_first_minutes_before_the_end_oldest_first() {
+		let t0 = 1_451_606_400_000_000_000_i64;
+		let mut cpu = TsbsCpu::default();
+		// As in the latest-five test: host_0 every 30 s, usage_user = step; host_1 wins minutes 3 and 7.
+		cpu.hosts.insert("host_0".into(), (0..20_i64).map(|s| CpuReading { ts_ns: t0 + s * 30_000_000_000, values: std::array::from_fn(|m| if m == 0 { s } else { 0 }) }).collect());
+		cpu.hosts.insert("host_1".into(), (0..10_i64).map(|s| CpuReading { ts_ns: t0 + s * MINUTE_NS, values: std::array::from_fn(|m| if m == 0 && (s == 3 || s == 7) { 100 } else { 0 }) }).collect());
+		let got = |end: i64| cpu.groupby_orderby_limit_earliest(end).into_iter().map(|r| ((r.minute_ns - t0) / MINUTE_NS, r.max[0])).collect::<Vec<_>>();
+		assert_eq!(got(t0 + 10 * MINUTE_NS), [(0, 1), (1, 3), (2, 5), (3, 100), (4, 9)]);
+		// The end is exclusive and may cut the last minute asked: before t0 + 2 min + 30 s, minute 2 holds step 4 only.
+		assert_eq!(got(t0 + 2 * MINUTE_NS + 30_000_000_000), [(0, 1), (1, 3), (2, 4)]);
+		assert_eq!(got(t0), Vec::<(i64, i64)>::new(), "nothing before the first reading");
+		assert_ne!(cpu.groupby_orderby_limit_earliest(t0 + 10 * MINUTE_NS), cpu.groupby_orderby_limit(t0 + 10 * MINUTE_NS), "a different question from the latest five");
 	}
 
 	#[test]

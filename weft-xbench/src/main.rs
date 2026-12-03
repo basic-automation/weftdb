@@ -23,7 +23,9 @@
 //! seeded instances with the SQL TSBS generates for it, loaded in TSBS's own layout, gated the same
 //! way; see [`weft_xbench::run_tsbs_queries_timescale`]. With `--clickhouse`, `ClickHouse` does
 //! the same with TSBS's `ClickHouse` SQL, whose windows are whole seconds; see
-//! [`weft_xbench::run_tsbs_queries_clickhouse`].
+//! [`weft_xbench::run_tsbs_queries_clickhouse`]. With `--questdb`, `QuestDB` does the same with
+//! TSBS's `QuestDB` SQL, whose `cpu-max-all` and `groupby-orderby-limit` ask a different question
+//! and are gated on it; see [`weft_xbench::run_tsbs_queries_questdb`].
 //!
 //! `--cold-hook CMD` adds OS-cold and post-restart reps (#146), `--cold-reps` of each (3 by
 //! default) per phase, beside the warm ones; see [`weft_xbench::Cold`] for what the hook is asked
@@ -182,8 +184,8 @@ fn render_command(args: &[String]) -> anyhow::Result<()> {
 	Ok(())
 }
 
-/// The `--tsbs-queries` phase: WeftDB's answers, then `TimescaleDB`'s with `--timescale` and
-/// `ClickHouse`'s with `--clickhouse`.
+/// The `--tsbs-queries` phase: WeftDB's answers, then `TimescaleDB`'s with `--timescale`,
+/// `ClickHouse`'s with `--clickhouse` and `QuestDB`'s with `--questdb`.
 async fn tsbs_queries(cli: &Cli, path: &std::path::Path) -> anyhow::Result<Vec<weft_xbench::TsbsQueryResult>> {
 	// The whole file, whatever `--scales` says: TSBS draws its windows over the generator's whole
 	// interval, and a 12-hour query has no window inside the tiny scale's hour.
@@ -200,6 +202,9 @@ async fn tsbs_queries(cli: &Cli, path: &std::path::Path) -> anyhow::Result<Vec<w
 	}
 	if let Some(url) = &cli.clickhouse {
 		results.extend(weft_xbench::run_tsbs_queries_clickhouse(clickhouse::Server::new(url), &cpu, &queries, cli.reps, cli.seed).await?);
+	}
+	if let Some(addr) = &cli.questdb {
+		results.extend(weft_xbench::run_tsbs_queries_questdb(weft_xbench::questdb::Server::new(addr), &cpu, &queries, cli.reps, cli.seed).await?);
 	}
 	Ok(results)
 }

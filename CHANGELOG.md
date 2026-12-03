@@ -27,6 +27,15 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
   TSBS's `ANY INNER JOIN` runs with `any_join_distinct_right_table_keys = 1`: under ClickHouse's
   current default, its `double-groupby` returns one row per host (timescale/tsbs#278). No timing
   from this is published.
+- **`weft-xbench --tsbs-queries --questdb ADDR` asks QuestDB TSBS's own queries (TAG-12,
+  #341).** The file is loaded over QWP into the table TSBS's QuestDB loader ends up with (`SYMBOL`
+  `hostname`, `LONG` fields, a `timestamp` column, day partitions) and each of the fifteen query
+  types is answered with the SQL TSBS's QuestDB generator writes, on whole-second windows,
+  reported as the `questdb` arm of `tsbs_queries`. `double-groupby` drops TSBS's `GROUP BY` line,
+  which QuestDB 10.1.0 refuses beside `SAMPLE BY`. TSBS's QuestDB `cpu-max-all` returns the hour of
+  the day and its `groupby-orderby-limit` the earliest five minutes, and each is gated against
+  that question, not the other engines'; those two timings are not comparable across arms. No
+  timing from this is published.
 
 ## [0.4.1] - 2026-11-30
 

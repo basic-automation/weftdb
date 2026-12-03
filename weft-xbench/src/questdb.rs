@@ -142,12 +142,12 @@ impl Server {
 	}
 
 	/// The QWP connection string for this server.
-	fn conf(&self) -> String {
+	pub(crate) fn conf(&self) -> String {
 		format!("ws::addr={};", self.addr)
 	}
 
 	/// Run `sql` over HTTP `/exec` and return its `dataset` rows; an error answer is an error.
-	fn exec(&self, sql: &str) -> anyhow::Result<Vec<serde_json::Value>> {
+	pub(crate) fn exec(&self, sql: &str) -> anyhow::Result<Vec<serde_json::Value>> {
 		let mut response = self.agent.get(&format!("http://{}/exec", self.addr)).query("query", sql).call()?;
 		let body: serde_json::Value = serde_json::from_slice(&response.body_mut().read_to_vec()?)?;
 		if let Some(error) = body.get("error") {
@@ -272,7 +272,7 @@ enum Value {
 }
 
 /// Wait until every transaction the table's WAL has sequenced is applied, so a query sees the rows.
-fn wait_applied(server: &Server, table: &str) -> anyhow::Result<()> {
+pub(crate) fn wait_applied(server: &Server, table: &str) -> anyhow::Result<()> {
 	let deadline = Instant::now() + APPLY_TIMEOUT;
 	let sql = format!("SELECT writerTxn, sequencerTxn, suspended FROM wal_tables() WHERE name = '{table}'");
 	loop {
