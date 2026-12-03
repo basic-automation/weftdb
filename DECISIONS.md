@@ -10697,6 +10697,32 @@ still carries its own #872 wiring, choose which of the two lands; this loop will
 
 **Rejected.** Gating `avg` against the reference's rational with a tolerance (the 2026-11-27 entry rejects any tolerance), and loading into the interpolation arms' `knots` table, which is not what TSBS's generated SQL queries.
 
+## 2026-12-01 — Row-TTL expiry HTTP endpoint (B-REST-1, #878)
+
+**Requested.** `POST /api/v1/storage/{aspect}/expire` that runs the store-wide
+expired-row purge and reports what was dropped, mirroring the daemon's own
+`reconcile_tick_idle_sweep` / `reconcile_tick_purge_expired` tick.
+
+**Ambiguous.** The brief asked for an endpoint scoped to `{aspect}` while the
+library's `purge_expired` is always store-wide (it visits every declared
+aspect). The handler accepts the aspect for schema validation — returning
+`404` for an undeclared aspect — but then runs the full sweep and reports
+the results for every aspect. This matches the pattern of the store-wide
+`reconcile` endpoint.
+
+**Chosen.** One route in the `Maintain` scope (`POST
+/api/v1/storage/{aspect}/expire`, operation id `storage_expire_aspect`).
+Registered with `Audit::AttemptOutcome`, `AdmissionClass::Maintenance` and the
+`maintain` scope at `weft-server/src/routes.rs:969`. The handler calls
+`SegmentStore::purge_expired(now_ns)` (`weftdb/src/types/segment_store/
+maint.rs:82`, which is `pub`) and maps the returned `ExpirySweep` to
+`ExpireResponse`. The `weftdb` public surface is unchanged (issue #238).
+
+**Not covered.** No per-aspect expiry: the library only offers a store-wide
+purge, so the `{aspect}` in the path is only for schema-validation (404 for
+undeclared aspects). No asynchronous/polling pattern — the endpoint blocks
+until the sweep finishes, matching the other maintenance endpoints.
+
 ## 2026-12-01 — How `weft-xbench` asks ClickHouse TSBS's queries (TAG-12, #341)
 
 **Ambiguous.** TSBS's ClickHouse SQL does not mean on a current server what it meant when it was written, and it writes instants more coarsely than the drawn instances. Both had to be settled before its answers could be gated.
@@ -10870,6 +10896,29 @@ Why:
 - **Issues #889 and #791 are NOT closed by this PR.** #889 is the clock-read inventory this slice starts, #791 is the overarching chrono-migration tracker. Phase B (Duration newtype), Phase C (Instant newtype, semver-breaking, #890), and Phase D (chrono purge, #891) remain.
 
 **Rejected.** Touching test files (they stay on chrono to avoid scope creep and re-testing); touching other crates (out of scope).
+## 2026-12-01 — B-REST-1 (#878) hits the rc.1 OpenAPI baseline gate, and the two gates cannot both pass
+
+**Ambiguous.** `POST /api/v1/storage/{aspect}/expire` is additive, and `scripts/ci/check-openapi-breaking.py`
+exits 0 on it, but the `claims registry` job blocks it from two directions at once.
+`scripts/ci/test_check_openapi_breaking.py:114` asserts `compat/openapi/baseline/weftdb.json` is byte-identical to
+`compat/openapi/weftdb.json`, so an additive PR must copy the new spec onto the baseline; `scripts/ci/check-baseline-control.py`
+(run at `.github/workflows/ci.yml:208`) compares the baseline's sha256 against the **base ref's recorded digest** and exits 1
+whenever it differs, with no declaration mechanism in the code — the docstring's "bump with human review documented in the PR
+body" is aspirational. `compat/openapi/baseline/README.md:31-33` reserves baseline moves for "a human … in a PR that also bumps
+the version". PR #975 is the first route addition since the cut (`ecb0744`, FRE-18A, #839 is the only commit ever to touch the
+baseline; `41102d5` and `a76cfcf` predate it), so this contradiction has never been exercised before.
+
+**Chosen.** Follow `README.md` steps 3-4 in-PR — copy the regenerated spec onto the baseline and rewrite
+`weftdb.json.sha256` — and take **no version bump**: the baseline bump is a release act the owner owns, and the additive route
+should not smuggle one. The `claims registry` leg is therefore red by design (`check-baseline-control.py` exit 1: base digest
+`a5022e6108cc561752b767a3390529c3700e9e5b8ead0b44ae0ce10cddbb79fd`, local `f4da2d4c1273b71a66e51ab7c996318150eadb88ad53938af3a155c9465dd8a8`)
+and **PR #975 must not be merged** until the owner picks a resolution, filed as **#978**: either teach
+`check-baseline-control.py` to accept a classifier-verified declared non-breaking move, or make baseline moves an owner-only
+release step and say so next to the roadmap's endpoint items and the 1.0 surface freeze (#238). Not doing the alternative —
+editing the smoke test or the anti-tamper script to make a feature PR green — was rejected: those are the canaries that catch
+someone moving the baseline by accident, and loosening them from a feature branch is exactly the drift they exist to catch.
+
+**Resolved 2026-12-02:** #978 resolved by PR #990 (option a — check-baseline-control.py now accepts a classifier-verified non-breaking baseline move); the hold on this PR is lifted.
 
 ## loop/mvcc-load — property test for concurrent ingest + catalog updates under MVCC (2026-12-01)
 
