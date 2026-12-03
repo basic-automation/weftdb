@@ -123,7 +123,7 @@ No mechanism selects a different write path, encoding, frame target, or concurre
 | Compaction | `reconcile_overlaps`, `squash_aspect_to_target_rows` — no per-size strategy |
 | Server-level ceilings | `IngestConfig.body_bytes`, `inflight_bytes`, `rows`, `decoded_bytes`, `body_timeout_secs` — same limits for every batch; no small-batch fast path |
 | Env overrides | None of the `WEFT_SEGMENT_*` or `WEFT_INGEST_*` env vars selects a size class |
-| Public-surface note | Issue #238 freezes any new public API item. A size-tiered selector that adds fields to `SegmentStoreOptions` (a `#[non_exhaustive]` struct) would be additive under the freeze. |
+| Public-surface note | Issue #238 freezes any new public API item. A size-tiered selector that adds **store-global** fields to `SegmentStoreOptions` (a `#[non_exhaustive]` struct that already carries `max_maintenance_output_bytes` at `weftdb/src/types/segment_store.rs:490` and `max_maintenance_segment_bytes` at `:500`) would be additive under the freeze. A **per-write** hint is not: `IngestBatch` (`weftdb/src/types/ingest.rs:94`) is not `#[non_exhaustive]`, unlike `IngestPhase` (`:64`) and `IngestReceipt` (`:197`), and a new `SegmentStore` method or `WriteTier` enum is a new public item. The `IngestConfig` row above is a `weft-server` type (`weft-server/src/ingest.rs:144`, `DEFAULT_MAX_INGEST_BYTES` 256 MiB at `:122`) that `weftdb` cannot see. |
 
 **Verdict: genuinely missing.** The roadmap line cannot be ticked for this clause.
 
@@ -134,6 +134,7 @@ No mechanism selects a different write path, encoding, frame target, or concurre
 | Output grid cap | `WEFT_MAX_INTERPOLATE_POINTS` (default 10,000,000), checked **before** the read at `stored_interpolate.rs:178-190` via `interpolator.run_f64(&[], &[], from, to)` — `422 result_too_large` with `limit` |
 | Knot cap | `MAX_KNOTS = 4 << 20` (~4M), checked inside `stored_window_capped` at `interpolate_range.rs:243-246` — `422 result_too_large` with `limit` |
 | Margin validation | None — no bounds check on the `margin` field at `stored_interpolate.rs:174`. Neither `SegmentStoreOptions` nor `ReadLimits` carry an interpolation-specific knot bound |
+| Margin already widens the read | `weftdb/src/types/interpolate_range.rs:239` reads `[start - margin, end + margin]`, so `TooManyRows`/`NoSample` (`:241-248`) are reported over the widened window, and a request whose data lies outside it yields `PointKind::Extrapolated` rather than no signal — the existing test `the_margin_turns_an_edge_extrapolation_into_an_interpolation` (`weftdb/src/types/interpolate_range.rs:393`) pins both halves |
 | Adaptive/density-based extension | Absent — no mechanism widens the margin when stored density is low |
 | Retry on `TooManyRows` or `NoSample` | Absent — `StoredWindowError` variants at `interpolate_range.rs:190-214` have no retry trigger |
 | Public-surface note | `SegmentStore::interpolate_range` and `interpolate_range_f64` are `pub` methods, frozen under issue #238 |
@@ -156,4 +157,4 @@ The residual exposure: the database scan that fetches the rows for the window ha
 | [#984](https://github.com/basic-automation/weftdb/issues/984) | Size-tiered write selector | `enhancement`, `roadmap` |
 | [#985](https://github.com/basic-automation/weftdb/issues/985) | Interpolation window extension (density-adaptive margin) | `enhancement`, `roadmap` |
 
-Neither issue touches the public API surface in a breaking way — `SegmentStoreOptions` is `#[non_exhaustive]` and could carry new fields.
+**Freeze note, corrected 2026-12-02.** The draft closing claim here — that neither issue touches the public API surface in a breaking way — was too broad, and it is the reason both issues are now parked under Needs human rather than sliced (see the 2026-12-02 entry "#984 and #985 parked under Needs human" in `DECISIONS.md`). A store-global ceiling on `#[non_exhaustive] SegmentStoreOptions` is additive and freeze-compatible, but it is not the per-write selector #984 names; and #985's nearest-outside-knot-plus-recorded-distance needs a response field in a published `weftd-protocol` shape, which the compat gate rejects while #238 holds.
