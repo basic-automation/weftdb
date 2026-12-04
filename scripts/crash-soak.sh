@@ -419,7 +419,7 @@ else
 fi
 
 # --- Verdict + staging -----------------------------------------------------
-python3 - "$stage" "$profile" "$git_sha" "$corpus_sha" "$quiesce_status" "$governor" "$drift_status" "$compare_verdict" "${overrides[@]}" <<'PY'
+python3 - "$stage" "$profile" "$git_sha" "$corpus_sha" "$quiesce_status" "$governor" "$drift_status" "$compare_verdict" ${overrides[@]+"${overrides[@]}"} <<'PY'
 import hashlib, json, sys
 stage, profile, git_sha, corpus_sha, quiesce, governor, drift, compare_verdict = sys.argv[1:9]
 overrides = sys.argv[9:]
@@ -473,7 +473,7 @@ for f in "$stage"/growth/*__weftdb.json "$stage"/growth/*.manifest.json "$stage"
 	[ -f "$f" ] && extras+=("$f")
 done
 [ -n "$compare_verdict" ] && extras+=("$compare_verdict" "$stage/soak/compare-verdict.md")
-bash scripts/bench/stage-artifacts.sh --report "$stage/verdict.json" --out "$bench_report_dir" -- "${extras[@]}"
+bash scripts/bench/stage-artifacts.sh --report "$stage/verdict.json" --out "$bench_report_dir" -- ${extras[@]+"${extras[@]}"}
 tar -czf "$stage/soa-17-calibration.tar.gz" -C "$stage" bench-report
 echo "crash-soak: verdict: $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["overall"])' "$stage/verdict.json")"
 echo "crash-soak: staged artifacts in $bench_report_dir (tarball $stage/soa-17-calibration.tar.gz)"
