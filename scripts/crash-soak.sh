@@ -56,7 +56,26 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-profile="bench/profiles/soa-17-acceptance.json"
+# Host platform. Linux and macOS are both reference platforms; each has its
+# own frozen profile (same thresholds, its own reference volume) and its own
+# quiesce gate. See bench/profiles/soa-17-acceptance-darwin.json.
+host_os="$(uname -s)"
+case "$host_os" in
+	Linux) profile="bench/profiles/soa-17-acceptance.json" ;;
+	Darwin) profile="bench/profiles/soa-17-acceptance-darwin.json" ;;
+	*) echo "crash-soak: unsupported host OS $host_os (Linux and Darwin only)" >&2; exit 2 ;;
+esac
+
+# macOS: keep the machine awake for the whole run (idle, display, disk and
+# system sleep; -s holds only on AC power, which the quiesce gate requires).
+# Re-exec under caffeinate once so every phase, including the ~10 h soak, is
+# covered and the assertion drops when the script exits.
+if [ "$host_os" = "Darwin" ] && [ -z "${WEFT_CAFFEINATED:-}" ]; then
+	case " $* " in *" --dry-run "*) : ;; *)
+		export WEFT_CAFFEINATED=1
+		exec caffeinate -dimsu bash "$0" "$@"
+	;; esac
+fi
 root=""
 stage=""
 uci=""
@@ -172,6 +191,7 @@ sys.exit(0 if len(c) >= 2 and all(b > a for a, b in zip(c, c[1:])) else 1)' "$ch
 if [ "$dry_run" -eq 1 ]; then
 	cat <<EOF
 crash-soak: dry run (nothing will execute)
+  host        : $host_os$( [ "$host_os" = Darwin ] && echo " (run is wrapped in caffeinate -dimsu)")
   profile     : $profile
   beta tag    : $profile_tag
   root        : $root
@@ -195,8 +215,8 @@ git merge-base --is-ancestor "$profile_tag" HEAD \
 	|| { echo "crash-soak: HEAD does not descend from $profile_tag (run on the beta-tagged store)" >&2; exit 1; }
 git_sha="$(git rev-parse HEAD)"
 echo "crash-soak: beta tag $profile_tag is an ancestor of $git_sha"
-[ -d "$root" ] || { echo "crash-soak: reference root not found: $root (decision 19 volume /mnt/weftbench)" >&2; exit 1; }
-free_gb="$(df -BG --output=avail "$root" | tail -1 | tr -dc '0-9')"
+[ -d "$root" ] || { echo "crash-soak: reference root not found: $root (reference volume for $host_os, see $profile)" >&2; exit 1; }
+free_gb="$(python3 -c 'import shutil,sys; print(shutil.disk_usage(sys.argv[1]).free // 2**30)' "$root")"
 [ "${free_gb:-0}" -ge "$profile_min_free_gb" ] \
 	|| { echo "crash-soak: only ${free_gb:-?} GB free under $root, need $profile_min_free_gb GB" >&2; exit 1; }
 echo "crash-soak: ${free_gb} GB free under $root"
@@ -205,18 +225,36 @@ export TMPDIR="$stage/tmp"
 echo "crash-soak: TMPDIR=$TMPDIR (growth and failure-test stores land on the reference volume)"
 
 quiesce_status="passed"
-if [ -r /proc/loadavg ]; then
-	load1="$(cut -d' ' -f1 /proc/loadavg)"
+# os.getloadavg reads /proc/loadavg on Linux and sysctl vm.loadavg on macOS.
+if load1="$(python3 -c 'import os; print(f"{os.getloadavg()[0]:.2f}")' 2>/dev/null)"; then
 	if python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) < 1.0 else 1)' "$load1"; then
 		echo "crash-soak: 1-minute load average $load1 (< 1.0)"
 	else
 		quiesce_status="FAILED: 1-minute load average $load1 (need < 1.0)"
 	fi
 else
-	quiesce_status="unavailable: /proc/loadavg unreadable"
+	quiesce_status="unavailable: load average unreadable"
+fi
+# No other cargo/rustc/weft processes (the profile's host requirement).
+busy="$(pgrep -lx 'cargo|rustc|weft-bench|weft-server' 2>/dev/null | grep -v "^$$ " || true)"
+if [ -n "$busy" ]; then
+	quiesce_status="FAILED: other build/weft processes running: $(echo "$busy" | tr '\n' ' ')"
 fi
 governor="unavailable"
-if [ -r /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor ]; then
+if [ "$host_os" = "Darwin" ]; then
+	# macOS has no CPU governor. Its equivalent of "performance": on AC power,
+	# Low Power Mode off, and sleep held off by caffeinate (re-exec above).
+	lpm="$(pmset -g | awk '/lowpowermode/ {print $2}')"
+	power_src="$(pmset -g batt | head -1 | sed -n "s/.*'\(.*\)'.*/\1/p")"
+	governor="darwin: power=${power_src:-unknown} lowpowermode=${lpm:-unknown} caffeinate=${WEFT_CAFFEINATED:-no}"
+	if [ "${lpm:-1}" != "0" ]; then
+		quiesce_status="FAILED: Low Power Mode is on (sudo pmset -a lowpowermode 0)"
+	elif [ "$power_src" != "AC Power" ]; then
+		quiesce_status="FAILED: running on ${power_src:-unknown power} (need AC Power)"
+	else
+		echo "crash-soak: $governor"
+	fi
+elif [ -r /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor ]; then
 	governor="$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor)"
 	if [ "$governor" != "performance" ]; then
 		quiesce_status="FAILED: CPU governor is $governor (need performance)"
@@ -268,7 +306,11 @@ if [ -z "$uci" ]; then
 else
 	[ -f "$uci" ] || { echo "crash-soak: --uci file not found: $uci" >&2; exit 2; }
 fi
-corpus_sha="$(sha256sum "$uci" | cut -d' ' -f1)"
+if command -v sha256sum >/dev/null; then
+	corpus_sha="$(sha256sum "$uci" | cut -d' ' -f1)"
+else
+	corpus_sha="$(shasum -a 256 "$uci" | cut -d' ' -f1)"
+fi
 
 # --- Phase 1: growth ------------------------------------------------------
 echo "crash-soak: phase 1: growth to $checkpoints rows (seed $seed)"

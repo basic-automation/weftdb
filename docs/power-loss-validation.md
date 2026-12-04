@@ -405,3 +405,50 @@ disclaimer at `.github/workflows/crash-matrix.yml:17-18` for its scope.
 - **stats total_rows > ack ledger** (`invented_rows`) — a real defect: the
   store is reporting rows the server never acknowledged.  This is the failure
   the harness exists to catch.
+## macOS hosts
+
+WeftDB makes the same durability guarantees on macOS as on Linux, but the two
+harnesses above are Linux-only by construction: `dm-log-writes` is a Linux
+device-mapper target, and the QEMU harness needs `/dev/kvm` and `losetup`.
+On a Mac use `scripts/power-loss-macos-vm.sh`, which cuts power by
+`SIGKILL`ing the hypervisor mid-ingest, boots the same disk again, and runs
+the verdict inside the guest (`scripts/power-loss-guest.sh`), so the host
+never mounts the guest filesystem.
+
+- `--hypervisor tart` (default): a macOS guest on Apple's Virtualization
+  framework running the host's own `aarch64-apple-darwin` `weft-server`. This
+  is the only harness that exercises the Apple durability path: plain `fsync`
+  on macOS does not flush the drive cache, so WeftDB issues `F_FULLFSYNC`
+  (std's `sync_all`) and requires `PRAGMA fullfsync=ON`
+  (`weftdb/src/types/durable/control_plane.rs`).
+- `--hypervisor qemu`: a Linux aarch64 guest under `qemu-system-aarch64 -accel
+  hvf`, disk `cache=none`: the Linux QEMU check, run from a Mac.
+
+The guest keeps a durable `sent`/`acked` ledger (synced with `fsync` and, on
+Apple targets, `F_FULLFSYNC`). Pass needs `total_rows <= sent`: a row the
+workload never sent is a real defect. Acknowledged rows lost by the cut are
+reported, not failed, as in the Linux harnesses.
+
+One-time setup (tart):
+
+```bash
+brew install cirruslabs/cli/tart
+tart clone ghcr.io/cirruslabs/macos-sequoia-base:latest weft-pl-base
+tart run weft-pl-base   # once: add your public key to ~admin/.ssh/authorized_keys
+```
+
+Run:
+
+```bash
+./scripts/power-loss-macos-vm.sh --dry-run
+./scripts/power-loss-macos-vm.sh --vm weft-pl-base --ssh-key ~/.ssh/id_ed25519 --runs 3
+```
+
+No `sudo` is needed. Each run works on a `tart clone` that is deleted
+afterwards; the base VM is never written.
+
+The SOA-17 kill soak (`scripts/crash-soak.sh`) also runs on macOS: it picks
+`bench/profiles/soa-17-acceptance-darwin.json` (same thresholds, reference
+volume `/Volumes/weftbench`), gates on AC power and Low Power Mode off instead
+of a CPU governor, and re-execs itself under `caffeinate -dimsu` so the Mac
+cannot sleep during the ~10 h run.
