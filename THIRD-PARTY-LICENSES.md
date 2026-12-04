@@ -919,7 +919,7 @@ Used by:
     https://github.com/basic-automation/weftdb
   * weft-tui 0.3.0
     https://github.com/basic-automation/weftdb
-  * weftdb 0.4.1
+  * weftdb 0.4.2
     https://github.com/basic-automation/weftdb
   * arrow-array 60.0.0
     https://github.com/apache/arrow-rs

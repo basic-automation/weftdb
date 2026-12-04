@@ -124,7 +124,7 @@ async fn restore_refuses_manifest_with_fifth_file() {
 	files.push(fake_entry);
 	std::fs::write(&manifest_path, serde_json::to_vec(&json).expect("encode modified manifest")).expect("write adulterated manifest");
 	// Also place the file on disk so the pre-manifest disk check passes.
-	std::fs::write(&backup_dir.join("pipeline.db"), b"").expect("write dummy pipeline.db");
+	std::fs::write(backup_dir.join("pipeline.db"), b"").expect("write dummy pipeline.db");
 
 	let err = restore_control_plane(&backup_dir, &dir.path().join("restored")).await.unwrap_err();
 	let msg = format!("{err}");
@@ -162,7 +162,7 @@ async fn whole_store_restore_refuses_manifest_with_pipeline_db() {
 	files.push(fake_entry);
 	std::fs::write(&manifest_path, serde_json::to_vec(&json).expect("encode modified manifest")).expect("write adulterated manifest");
 	// Also place the file on disk so the pre-manifest disk check passes.
-	std::fs::write(&backup_dir.join("pipeline.db"), b"").expect("write dummy pipeline.db");
+	std::fs::write(backup_dir.join("pipeline.db"), b"").expect("write dummy pipeline.db");
 
 	let err = restore_store(&backup_dir, &dir.path().join("restored")).await.unwrap_err();
 	let msg = format!("{err}");

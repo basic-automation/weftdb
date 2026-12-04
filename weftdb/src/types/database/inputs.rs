@@ -2498,14 +2498,55 @@ fn span_of(row: &turso::Row, first: usize) -> Result<Span> {
 	Ok((dataset, start, end))
 }
 
-impl Database {
-	/// The most pattern ids one `DELETE … IN (…)` of a dictionary save names: SQLite's
-	/// default bound on a statement's parameters.
-	const DELETE_IDS_PER_STATEMENT: usize = 32_766;
+/// What a dictionary file holds for one pattern a save writes, read in the save's
+/// transaction by [`Database::read_stored_pattern_rows`].
+#[derive(Default)]
+struct StoredPatternRows {
+	/// `patterns` rows with the id.
+	pattern_rows: usize,
+	/// The first `patterns` row's values after the id, `None` when one is not text.
+	values: Option<[String; 7]>,
+	/// Whether legacy per-occurrence rows name the id.
+	legacy_occurrences: bool,
+	/// `pattern_occurrence_blobs` rows with the id.
+	blob_rows: usize,
+	/// Whether the one occurrence list holds exactly the in-memory log.
+	blob_equal: bool,
+	/// The `relative_index` of each stored relative row, in no order.
+	relative_indexes: Vec<i64>,
+	/// Stored indexes the in-memory pattern also has whose value differs from it.
+	relatives_differing: Vec<i64>,
+	/// Whether a relative row has an index that is not an integer.
+	relatives_irregular: bool,
+}
 
+/// What a save did to one pattern.
+enum PatternSave {
+	/// The id was not stored; its rows were inserted.
+	Inserted,
+	/// Rows were updated, inserted or deleted in place; its `patterns` row kept its place.
+	Updated,
+	/// Its rows were deleted and inserted again, so it moved to the end of the file.
+	Rewritten,
+	/// Nothing differed.
+	Unchanged,
+}
+
+/// What a dictionary save wrote.
+#[derive(Default)]
+struct SavedPatterns {
+	inserted: usize,
+	updated: usize,
+	/// The ids whose stored copy changed.
+	changed: Vec<PatternID>,
+	/// The ids whose `patterns` row was inserted, in insert order.
+	appended: Vec<PatternID>,
+}
+
+impl Database {
 	/// Write `patterns` over the stored copies of the same ids in `dictionary_name` for
 	/// `aspect_id`, in one transaction. A stored pattern whose id is not in `patterns` is
-	/// kept (insert or update only, never delete).
+	/// kept.
 	///
 	/// This is how a pipeline writes a dictionary back after an extraction run. The
 	/// in-memory dictionary is the whole truth (it was loaded from this store, then new
@@ -2516,6 +2557,34 @@ impl Database {
 	/// has no unique id, so each run duplicated the dictionary and every duplicate row of
 	/// a pattern then loaded all of that pattern's occurrence and relative rows.
 	///
+	/// Only what differs is written, and a stored row is changed in place rather than
+	/// deleted and inserted again. The save first reads what the file holds for the
+	/// patterns it writes (by id for a few, one scan of each table for many; no payload
+	/// is read unless its count matches), then per pattern:
+	///
+	/// - an id the file does not hold is inserted (its `patterns` row, its occurrence
+	///   list, its relatives);
+	/// - a stored id gets an `UPDATE` of each row whose values differ (its `patterns`
+	///   row, its occurrence list, a relative at an index both hold), an `INSERT` of a
+	///   relative it gained and a `DELETE` of the ones it lost; when any of its rows is
+	///   written its `patterns` row is written too, even unchanged, so two concurrent
+	///   saves of the id conflict rather than both adding rows. An unchanged pattern is
+	///   not written;
+	/// - a stored id whose occurrences are still in the legacy per-occurrence rows has
+	///   them deleted and its list inserted as one blob (a one-time migration);
+	/// - a stored id whose rows are not in the one-row-per-key shape a save writes (two
+	///   `patterns` rows, two occurrence lists, a repeated or missing relative index, or
+	///   rows of an id with no `patterns` row) has those rows deleted and written again.
+	///
+	/// Deleting and inserting the same key in one MVCC transaction is what this avoids:
+	/// every index seek of an insert walks over the entries the transaction deleted, so
+	/// re-saving a whole dictionary that way cost the square of its size. An `UPDATE` of
+	/// columns no index holds does not touch the indexes.
+	///
+	/// An id `patterns` names twice is saved once, as its first copy (as
+	/// [`Dictionary::restore_patterns`](crate::Dictionary::restore_patterns) keeps the
+	/// first), and the cached list is then dropped for a read to rebuild.
+	///
 	/// # Errors
 	///
 	/// When the dictionary name cannot name a file, its database cannot be opened, or a
@@ -2523,10 +2592,8 @@ impl Database {
 	pub async fn replace_dictionary_patterns(&self, aspect_id: &AspectId, dictionary_name: &str, patterns: &[Pattern]) -> Result<TxId> {
 		let list_key = Self::dictionary_patterns_cache_key(aspect_id, dictionary_name);
 		// The cached list and its generation, taken before the transaction. The list is
-		// what the file holds (a save replaces it, see below), so a saved pattern equal to
-		// its cached copy is already stored as it is and is not written again: a pipeline
-		// saves its whole dictionary on every run, and rewriting every pattern made each
-		// save cost the whole file.
+		// what the file holds, so a saved pattern equal to its cached copy is already
+		// stored as it is and is not even compared with the file.
 		let before = {
 			let cache = self.cache.lock().await;
 			let generation = cache.generation(&list_key).await;
@@ -2534,18 +2601,21 @@ impl Database {
 			drop(cache);
 			list.map(|list| (generation, list))
 		};
+		// Each id once, its first copy.
 		let mut seen = std::collections::HashSet::with_capacity(patterns.len());
-		let unique = patterns.iter().all(|p| seen.insert(p.id()));
+		let current: Vec<&Pattern> = patterns.iter().filter(|p| seen.insert(p.id())).collect();
 		drop(seen);
-		let to_write: Vec<&Pattern> = match &before {
-			Some((_, stored)) if unique => {
+		let unique = current.len() == patterns.len();
+		let candidates: Vec<&Pattern> = match &before {
+			Some((_, stored)) => {
 				let stored: std::collections::HashMap<PatternID, &Pattern> = stored.iter().map(|p| (p.id(), p)).collect();
-				patterns.iter().filter(|p| stored.get(&p.id()) != Some(p)).collect()
+				current.iter().copied().filter(|p| stored.get(&p.id()) != Some(p)).collect()
 			}
-			_ => patterns.iter().collect(),
+			None => current.clone(),
 		};
-		let written = to_write.as_slice();
-		let tx_id = legacy_metadata_write(async move {
+		let candidate_list = candidates.as_slice();
+		let saving = current.len();
+		let (tx_id, saved) = legacy_metadata_write(async move {
 			let tx_id = TxId::new();
 			let aspect = self.get_aspect(aspect_id).await?;
 			let db_name = &self.name;
@@ -2554,81 +2624,306 @@ impl Database {
 			let (db, was_new) = Self::get_or_create_turso_database(&db_path).await?;
 			if was_new {
 				// The first open in this process: a file from before the pattern id indexes
-				// gets them here, before the deletes below rely on them.
+				// gets them here, before the lookups below rely on them.
 				Aspect::ensure_dictionary_tables(&db).await?;
 				Self::mark_wireframed(&db_path);
 			}
 			let conn = Self::begin_concurrent(&db, db_name, Some(self.cache.clone())).await?;
 
-			let result: Result<()> = async {
-				// Only the patterns being written are cleared. A stored pattern missing from
-				// `patterns` is kept: correlations name their pattern and read its occurrences
-				// from here, so dropping it (a failed dictionary load hands in only the new
-				// patterns) would leave them with nothing. The ids go in as few statements as
-				// possible, each looked up in the pattern id indexes.
-				let ids: Vec<String> = written.iter().map(|p| p.id().to_string()).collect();
-				for chunk in ids.chunks(Self::DELETE_IDS_PER_STATEMENT) {
-					let placeholders = vec!["?"; chunk.len()].join(", ");
-					for (table, column) in [("pattern_relatives", "pattern_id"), ("pattern_occurrences", "pattern_id"), ("pattern_occurrence_blobs", "pattern_id"), ("patterns", "id")] {
-						let sql = format!("DELETE FROM {table} WHERE {column} IN ({placeholders})");
-						conn.as_ref().execute(&sql, turso::params_from_iter(chunk.to_vec())).await.map_err(|e| anyhow::anyhow!("Failed to clear patterns of dictionary '{dictionary_name}': {e}"))?;
+			let result = async {
+				let stored = Self::read_stored_pattern_rows(&conn, candidate_list).await?;
+				let mut saved = SavedPatterns::default();
+				for (pattern, stored) in candidate_list.iter().copied().zip(stored) {
+					match Self::save_pattern(&conn, pattern, &stored).await? {
+						PatternSave::Inserted => {
+							saved.inserted += 1;
+							saved.appended.push(pattern.id());
+						}
+						PatternSave::Rewritten => {
+							saved.updated += 1;
+							saved.appended.push(pattern.id());
+						}
+						PatternSave::Updated => saved.updated += 1,
+						PatternSave::Unchanged => continue,
 					}
+					saved.changed.push(pattern.id());
 				}
-				for pattern in written {
-					let id = pattern.id().to_string();
-					conn.as_ref().execute(r"INSERT INTO patterns (id, sum_value, abs_sum_value, max_value, min_value, abs_max_value, avg_value, abs_avg_value) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", turso::params![id.clone(), pattern.sum().to_string(), pattern.abs_sum().to_string(), pattern.max().to_string(), pattern.min().to_string(), pattern.abs_max().to_string(), pattern.avg().to_string(), pattern.abs_avg().to_string()]).await.map_err(|e| anyhow::anyhow!("Failed to insert pattern '{id}': {e}"))?;
-					if pattern.occurrence_count() > 0 {
-						let payload = pattern.occurrence_log().encode()?;
-						let count = i64::try_from(pattern.occurrence_count()).map_err(|_| anyhow::anyhow!("Occurrence count too large for i64"))?;
-						conn.as_ref().execute(r"INSERT INTO pattern_occurrence_blobs (pattern_id, codec, occurrence_count, payload) VALUES (?, ?, ?, ?)", turso::params![id.clone(), crate::types::occurrence_codec::CODEC_V1, count, turso::Value::Blob(payload)]).await.map_err(|e| anyhow::anyhow!("Failed to insert occurrences for pattern '{id}': {e}"))?;
-					}
-					for (index, relative) in pattern.relatives().iter().enumerate() {
-						let relative_index = i64::try_from(index).map_err(|_| anyhow::anyhow!("Relative index too large for i64"))?;
-						conn.as_ref().execute(r"INSERT INTO pattern_relatives (pattern_id, relative_index, relative_value) VALUES (?, ?, ?)", turso::params![id.clone(), relative_index, serde_json::to_string(relative)?]).await.map_err(|e| anyhow::anyhow!("Failed to insert relative {index} for pattern '{id}': {e}"))?;
-					}
-				}
-				Ok(())
+				Ok::<SavedPatterns, anyhow::Error>(saved)
 			}
 			.await;
-			if let Err(e) = result {
-				tracing::warn!("Failed to replace dictionary '{dictionary_name}' for aspect {aspect_id}: {e}");
-				Self::rollback_after_error(&conn).await;
-				return Err(e);
-			}
+			let saved = match result {
+				Ok(saved) => saved,
+				Err(e) => {
+					tracing::warn!("Failed to replace dictionary '{dictionary_name}' for aspect {aspect_id}: {e}");
+					Self::rollback_after_error(&conn).await;
+					return Err(e);
+				}
+			};
 			Self::commit_concurrent(&conn).await?;
-			let log = format!("Replaced dictionary '{dictionary_name}' for aspect {aspect_id} with {} patterns ({} written)", patterns.len(), written.len());
+			let unchanged = saving - saved.inserted - saved.updated;
+			let log = format!("Replaced dictionary '{dictionary_name}' for aspect {aspect_id} with {} patterns ({} inserted, {} updated, {unchanged} unchanged)", patterns.len(), saved.inserted, saved.updated);
 			let _ = self.record_transaction(&log).await?;
-			Ok(tx_id)
+			Ok((tx_id, saved))
 		})
 		.await?;
+		drop(candidates);
 
 		// Readers cache the dictionary and each pattern; what they hold is now stale. The
 		// list is replaced by what the file now holds rather than dropped: a pipeline saves
 		// its dictionary on every run and reads it on the next, so a dropped list cost a read
 		// of the whole file per run, quadratic over a dictionary's life.
-		let after = before.filter(|_| unique).map(|(generation, list)| (generation, Self::cached_after_save(&list, written)));
+		let after = before.filter(|_| unique).map(|(generation, list)| (generation, Self::cached_after_save(&list, &current, &saved.appended)));
 		let cache = self.cache.lock().await;
 		if let Some((generation, after)) = after {
 			cache.replace_if_generation(&list_key, generation, after).await;
 		} else {
 			cache.invalidate_generation(&list_key).await;
 		}
-		for pattern in written {
-			cache.invalidate(&format!("pattern_{}", pattern.id().as_uuid())).await;
+		for id in &saved.changed {
+			cache.invalidate(&format!("pattern_{}", id.as_uuid())).await;
 		}
 		drop(cache);
-		drop(to_write);
+		drop(current);
 		Ok(tx_id)
 	}
 
+	/// What the dictionary file `conn` is open on holds for each of `patterns` (no id
+	/// twice), in their order, read in `conn`'s transaction. A few patterns are looked up
+	/// by id through the pattern id indexes, so a small save costs what it writes, not the
+	/// size of the file; past [`POINT_LOOKUP_MAX`] patterns each table is scanned once
+	/// instead (rows of other ids skipped). No payload is read by the scans: an occurrence
+	/// list is fetched by id, and only when its codec and count already match, to compare
+	/// it with the in-memory log. Relatives are compared as they are read, none kept.
+	async fn read_stored_pattern_rows(conn: &Connection, patterns: &[&Pattern]) -> Result<Vec<StoredPatternRows>> {
+		/// Above this many patterns a scan of each table is cheaper than a lookup per id.
+		const POINT_LOOKUP_MAX: usize = 256;
+		let failed = |what: &str, e: turso::Error| anyhow::anyhow!("Failed to {what}: {e}");
+		let index: std::collections::HashMap<String, usize> = patterns.iter().enumerate().map(|(i, p)| (p.id().to_string(), i)).collect();
+		let mut stored: Vec<StoredPatternRows> = patterns.iter().map(|_| StoredPatternRows::default()).collect();
+		if patterns.is_empty() {
+			return Ok(stored);
+		}
+		let text = |row: &turso::Row, i: usize| -> Result<Option<String>> { Ok(row.get_value(i)?.as_text().cloned()) };
+		let point = patterns.len() <= POINT_LOOKUP_MAX;
+		// The statements that read `columns` of `table` for the ids: one per id, or one scan.
+		let queries = |columns: &str, table: &str, key: &str| -> Vec<(String, Vec<turso::Value>)> {
+			if point {
+				let sql = format!("SELECT {columns} FROM {table} WHERE {key} = ?");
+				patterns.iter().map(|p| (sql.clone(), vec![turso::Value::Text(p.id().to_string())])).collect()
+			} else {
+				vec![(format!("SELECT {columns} FROM {table}"), Vec::new())]
+			}
+		};
+
+		for (sql, params) in queries("id, sum_value, abs_sum_value, max_value, min_value, abs_max_value, avg_value, abs_avg_value", "patterns", "id") {
+			let mut rows = conn.as_ref().query(&sql, turso::params_from_iter(params)).await.map_err(|e| failed("read stored patterns", e))?;
+			while let Some(row) = rows.next().await.map_err(|e| failed("read a stored pattern", e))? {
+				let Some(&i) = text(&row, 0)?.and_then(|id| index.get(&id)) else { continue };
+				let s = &mut stored[i];
+				s.pattern_rows += 1;
+				if s.pattern_rows == 1 {
+					let mut values: [String; 7] = Default::default();
+					let mut complete = true;
+					for (k, slot) in values.iter_mut().enumerate() {
+						match text(&row, k + 1)? {
+							Some(t) => *slot = t,
+							None => complete = false,
+						}
+					}
+					s.values = complete.then_some(values);
+				}
+			}
+		}
+
+		let legacy = if point { queries("pattern_id", "pattern_occurrences", "pattern_id").into_iter().map(|(sql, params)| (format!("{sql} LIMIT 1"), params)).collect() } else { vec![("SELECT DISTINCT pattern_id FROM pattern_occurrences".to_string(), Vec::new())] };
+		for (sql, params) in legacy {
+			let mut rows = conn.as_ref().query(&sql, turso::params_from_iter(params)).await.map_err(|e| failed("read stored occurrence rows", e))?;
+			while let Some(row) = rows.next().await.map_err(|e| failed("read a stored occurrence row", e))? {
+				if let Some(&i) = text(&row, 0)?.and_then(|id| index.get(&id)) {
+					stored[i].legacy_occurrences = true;
+				}
+			}
+		}
+
+		// Codec and count first, no payload. A count equal to the stored one does not prove
+		// the same list (another writer may have saved a different log of the same length
+		// since this one was read), so a matching list's payload is then fetched and compared.
+		let mut count_matches = vec![false; patterns.len()];
+		for (sql, params) in queries("pattern_id, codec, occurrence_count", "pattern_occurrence_blobs", "pattern_id") {
+			let mut rows = conn.as_ref().query(&sql, turso::params_from_iter(params)).await.map_err(|e| failed("read stored occurrence lists", e))?;
+			while let Some(row) = rows.next().await.map_err(|e| failed("read a stored occurrence list", e))? {
+				let Some(&i) = text(&row, 0)?.and_then(|id| index.get(&id)) else { continue };
+				stored[i].blob_rows += 1;
+				let codec = row.get_value(1)?.as_integer().copied();
+				let count = row.get_value(2)?.as_integer().copied();
+				count_matches[i] = codec == Some(crate::types::occurrence_codec::CODEC_V1) && count.and_then(|c| usize::try_from(c).ok()) == Some(patterns[i].occurrence_count());
+			}
+		}
+		for (i, pattern) in patterns.iter().enumerate() {
+			if stored[i].blob_rows != 1 || !count_matches[i] {
+				continue;
+			}
+			let mut rows = conn.as_ref().query("SELECT payload FROM pattern_occurrence_blobs WHERE pattern_id = ?", turso::params![pattern.id().to_string()]).await.map_err(|e| failed("read a stored occurrence list", e))?;
+			if let Some(row) = rows.next().await.map_err(|e| failed("read a stored occurrence list", e))? {
+				stored[i].blob_equal = row.get_value(0)?.as_blob().is_some_and(|payload| pattern.occurrence_log().encode().is_ok_and(|mine| *payload == mine));
+			}
+		}
+
+		for (sql, params) in queries("pattern_id, relative_index, relative_value", "pattern_relatives", "pattern_id") {
+			let mut rows = conn.as_ref().query(&sql, turso::params_from_iter(params)).await.map_err(|e| failed("read stored relatives", e))?;
+			while let Some(row) = rows.next().await.map_err(|e| failed("read a stored relative", e))? {
+				let Some(&i) = text(&row, 0)?.and_then(|id| index.get(&id)) else { continue };
+				let s = &mut stored[i];
+				let Some(relative_index) = row.get_value(1)?.as_integer().copied() else {
+					// Not an index a load can place: the relatives are written again.
+					s.relatives_irregular = true;
+					continue;
+				};
+				s.relative_indexes.push(relative_index);
+				let mine = usize::try_from(relative_index).ok().and_then(|k| patterns[i].relatives().get(k));
+				if let Some(mine) = mine {
+					if text(&row, 2)?.as_deref() != Some(serde_json::to_string(mine)?.as_str()) {
+						s.relatives_differing.push(relative_index);
+					}
+				}
+			}
+		}
+		Ok(stored)
+	}
+
+	/// Write `pattern` over what the file holds for its id (`stored`), as
+	/// [`replace_dictionary_patterns`](Self::replace_dictionary_patterns) describes.
+	async fn save_pattern(conn: &Connection, pattern: &Pattern, stored: &StoredPatternRows) -> Result<PatternSave> {
+		const INSERT_BLOB: &str = "INSERT INTO pattern_occurrence_blobs (codec, occurrence_count, payload, pattern_id) VALUES (?, ?, ?, ?)";
+		const INSERT_RELATIVE: &str = "INSERT INTO pattern_relatives (relative_value, pattern_id, relative_index) VALUES (?, ?, ?)";
+		let id = pattern.id().to_string();
+		let exec = |sql: &'static str, params: Vec<turso::Value>| {
+			let id = &id;
+			async move { conn.as_ref().execute(sql, turso::params_from_iter(params)).await.map(drop).map_err(|e| anyhow::anyhow!("Failed to save pattern '{id}' ({sql}): {e}")) }
+		};
+		let text = |s: &str| turso::Value::Text(s.to_string());
+		let blob = || -> Result<Vec<turso::Value>> {
+			let count = i64::try_from(pattern.occurrence_count()).map_err(|_| anyhow::anyhow!("Occurrence count too large for i64"))?;
+			Ok(vec![turso::Value::Integer(crate::types::occurrence_codec::CODEC_V1), turso::Value::Integer(count), turso::Value::Blob(pattern.occurrence_log().encode()?), text(&id)])
+		};
+		let relative = |index: usize| -> Result<Vec<turso::Value>> {
+			let relative_index = i64::try_from(index).map_err(|_| anyhow::anyhow!("Relative index too large for i64"))?;
+			Ok(vec![turso::Value::Text(serde_json::to_string(&pattern.relatives()[index])?), text(&id), turso::Value::Integer(relative_index)])
+		};
+		let values = Self::pattern_row_values(pattern);
+		let has_occurrences = pattern.occurrence_count() > 0;
+
+		// Rows outside the shape a save writes are deleted and written again. This deletes
+		// and re-inserts a key in the transaction, so it is kept to these rare patterns.
+		let orphans = stored.legacy_occurrences || stored.blob_rows > 0 || !stored.relative_indexes.is_empty() || stored.relatives_irregular;
+		if stored.pattern_rows != 1 {
+			if stored.pattern_rows > 1 || orphans {
+				for sql in ["DELETE FROM pattern_relatives WHERE pattern_id = ?", "DELETE FROM pattern_occurrences WHERE pattern_id = ?", "DELETE FROM pattern_occurrence_blobs WHERE pattern_id = ?", "DELETE FROM patterns WHERE id = ?"] {
+					exec(sql, vec![text(&id)]).await?;
+				}
+			}
+			let mut row = vec![text(&id)];
+			row.extend(values.iter().map(|v| text(v)));
+			exec("INSERT INTO patterns (id, sum_value, abs_sum_value, max_value, min_value, abs_max_value, avg_value, abs_avg_value) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", row).await?;
+			if has_occurrences {
+				exec(INSERT_BLOB, blob()?).await?;
+			}
+			for index in 0..pattern.relatives().len() {
+				exec(INSERT_RELATIVE, relative(index)?).await?;
+			}
+			return Ok(if stored.pattern_rows == 0 { PatternSave::Inserted } else { PatternSave::Rewritten });
+		}
+
+		// One `patterns` row: it keeps its place, each part is changed in place.
+		let mut wrote = stored.values.as_ref() != Some(&values);
+		if wrote {
+			let mut row: Vec<turso::Value> = values.iter().map(|v| text(v)).collect();
+			row.push(text(&id));
+			exec("UPDATE patterns SET sum_value = ?, abs_sum_value = ?, max_value = ?, min_value = ?, abs_max_value = ?, avg_value = ?, abs_avg_value = ? WHERE id = ?", row).await?;
+		}
+
+		if stored.legacy_occurrences || stored.blob_rows > 1 {
+			// Legacy per-occurrence rows (a load reads them before any list), or more than
+			// one list: replaced by the one list.
+			if stored.legacy_occurrences {
+				exec("DELETE FROM pattern_occurrences WHERE pattern_id = ?", vec![text(&id)]).await?;
+			}
+			if stored.blob_rows > 0 {
+				exec("DELETE FROM pattern_occurrence_blobs WHERE pattern_id = ?", vec![text(&id)]).await?;
+			}
+			if has_occurrences {
+				exec(INSERT_BLOB, blob()?).await?;
+			}
+			wrote = true;
+		} else if stored.blob_rows == 1 {
+			if !stored.blob_equal {
+				if has_occurrences {
+					exec("UPDATE pattern_occurrence_blobs SET codec = ?, occurrence_count = ?, payload = ? WHERE pattern_id = ?", blob()?).await?;
+				} else {
+					exec("DELETE FROM pattern_occurrence_blobs WHERE pattern_id = ?", vec![text(&id)]).await?;
+				}
+				wrote = true;
+			}
+		} else if has_occurrences {
+			exec(INSERT_BLOB, blob()?).await?;
+			wrote = true;
+		}
+
+		// Stored relatives at indexes 0..m, each once, are updated, extended or cut back in
+		// place; any other shape is written again.
+		let len = pattern.relatives().len();
+		let mut indexes = stored.relative_indexes.clone();
+		indexes.sort_unstable();
+		let regular = !stored.relatives_irregular && indexes.iter().enumerate().all(|(k, &index)| i64::try_from(k).is_ok_and(|k| k == index));
+		if regular {
+			let m = indexes.len();
+			for &index in &stored.relatives_differing {
+				exec("UPDATE pattern_relatives SET relative_value = ? WHERE pattern_id = ? AND relative_index = ?", relative(usize::try_from(index)?)?).await?;
+				wrote = true;
+			}
+			for index in m..len {
+				exec(INSERT_RELATIVE, relative(index)?).await?;
+				wrote = true;
+			}
+			if m > len {
+				exec("DELETE FROM pattern_relatives WHERE pattern_id = ? AND relative_index >= ?", vec![text(&id), turso::Value::Integer(i64::try_from(len)?)]).await?;
+				wrote = true;
+			}
+		} else {
+			exec("DELETE FROM pattern_relatives WHERE pattern_id = ?", vec![text(&id)]).await?;
+			for index in 0..len {
+				exec(INSERT_RELATIVE, relative(index)?).await?;
+			}
+			wrote = true;
+		}
+		if wrote && stored.values.as_ref() == Some(&values) {
+			// The `patterns` row is written even unchanged, so that two concurrent saves
+			// that both add rows to this id (a first occurrence list, more relatives) write
+			// a common row and one of them fails with a write-write conflict, as the old
+			// delete-and-insert save did. Otherwise both would commit and a load would see
+			// the added rows twice. A seek on its id, no index key changed.
+			let mut row: Vec<turso::Value> = values.iter().map(|v| text(v)).collect();
+			row.push(text(&id));
+			exec("UPDATE patterns SET sum_value = ?, abs_sum_value = ?, max_value = ?, min_value = ?, abs_max_value = ?, avg_value = ?, abs_avg_value = ? WHERE id = ?", row).await?;
+		}
+		Ok(if wrote { PatternSave::Updated } else { PatternSave::Unchanged })
+	}
+
+	/// A pattern's `patterns` row values (after its id), as a save writes them.
+	fn pattern_row_values(pattern: &Pattern) -> [String; 7] {
+		[pattern.sum().to_string(), pattern.abs_sum().to_string(), pattern.max().to_string(), pattern.min().to_string(), pattern.abs_max().to_string(), pattern.avg().to_string(), pattern.abs_avg().to_string()]
+	}
+
 	/// The pattern list a dictionary file holds after
-	/// [`replace_dictionary_patterns`](Self::replace_dictionary_patterns) wrote `written`
-	/// (no id twice) over a file that held `stored`, in the order a fresh read returns it:
-	/// the stored patterns not written keep their place, and `written` follows (its rows
-	/// were deleted and inserted again, after every kept row).
-	fn cached_after_save(stored: &[Pattern], written: &[&Pattern]) -> std::sync::Arc<[Pattern]> {
-		let ids: std::collections::HashSet<PatternID> = written.iter().map(|p| p.id()).collect();
-		stored.iter().filter(|p| !ids.contains(&p.id())).chain(written.iter().copied()).cloned().collect()
+	/// [`replace_dictionary_patterns`](Self::replace_dictionary_patterns) saved `current`
+	/// (no id twice) over a file that held `stored`, in the order a fresh read returns it
+	/// (the order of each id's first `patterns` row): a stored pattern keeps its place,
+	/// with its saved copy when `current` has one, unless its `patterns` row was inserted
+	/// again; the patterns whose row was inserted (`appended`, in insert order) follow.
+	fn cached_after_save(stored: &[Pattern], current: &[&Pattern], appended: &[PatternID]) -> std::sync::Arc<[Pattern]> {
+		let by_id: std::collections::HashMap<PatternID, &Pattern> = current.iter().map(|p| (p.id(), *p)).collect();
+		let moved: std::collections::HashSet<PatternID> = appended.iter().copied().collect();
+		stored.iter().filter(|p| !moved.contains(&p.id())).map(|p| by_id.get(&p.id()).copied().unwrap_or(p)).chain(appended.iter().filter_map(|id| by_id.get(id).copied())).cloned().collect()
 	}
 
 	/// The cache key of an aspect's dictionary's pattern list. Every aspect can have a
