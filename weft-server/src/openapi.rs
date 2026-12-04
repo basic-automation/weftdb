@@ -157,6 +157,9 @@ const SQUASH_QUERY: &[QueryParam] = &[query("max_segments", false, "integer", "S
 /// `CompactParams`: the compact endpoint's query half.
 const COMPACT_QUERY: &[QueryParam] = &[query("target_rows", true, "integer", "The target segment size in rows (required; absent → `400`). Segments coalesce toward ~this many rows per segment.")];
 
+/// `SplitParams`: the split endpoint's query half.
+const SPLIT_QUERY: &[QueryParam] = &[query("segment", true, "integer", "The segment id to split (required)."), query("at", true, "integer", "The boundary timestamp (epoch integer in the aspect's declared unit). Rows before `at` stay in the prefix; rows at or after `at` become the suffix segment.")];
+
 /// `QuarantineParams`: the quarantine listing's query half.
 const QUARANTINE_QUERY: &[QueryParam] = &[query("aspect", false, "string", "Restrict the listing to one aspect when present; list every aspect when absent.")];
 
@@ -356,6 +359,7 @@ fn annotation_for(operation_id: &str) -> Option<&'static OperationAnnotation> {
 		"storage_squash_aspect" => &OperationAnnotation { description: "Fold an aspect's segments into one.", query: SQUASH_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("SquashResponse"), description: "The aspect, whether the squash triggered, how many segments it removed, and the post-pass segment count." }] },
 		"storage_compact_aspect" => &OperationAnnotation { description: "Coalesce an aspect's segments toward ~`target_rows` rows per segment, leaving already-large segments untouched.", query: COMPACT_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("CompactResponse"), description: "The aspect, how many segments coalescing removed, and the post-pass segment count." }] },
 		"storage_expire_aspect" => &OperationAnnotation { description: "Run the store-wide expiry sweep and purge, removing wholly-expired segments and counting what remains. The named aspect is validated to exist and the sweep runs on every declared aspect; the response reports the outcome for all.", query: NO_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("ExpireResponse"), description: "The outcome for every aspect: which were cleaned, which were busy or failed, and the aggregate counts of expired rows, dropped segments, partial segments, and shadowed-but-kept segments." }] },
+		"storage_split_aspect" => &OperationAnnotation { description: "Carve a segment at a timestamp boundary into a prefix and a suffix. Rows strictly before `at` stay in the original segment (the prefix); rows at or after `at` become a new suffix segment with a fresh id. When the boundary falls outside the segment's row range, the split is a no-op (`split: false`, no `suffix_id`).", query: SPLIT_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("SplitResponse"), description: "The aspect, whether a split actually happened, and the new suffix segment's id (when split was not a no-op)." }] },
 		"storage_fsck" => &OperationAnnotation { description: "Run the recovery pass over the store and report what it found and did — counts only, never segment contents.", query: NO_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("RecoveryReport"), description: "What one recovery pass found and did: rows checked, quarantined, suspected, re-bound and adopted, orphans, and whether any suspect record's cause is a frame version this build predates." }] },
 		"storage_quarantine_list" => &OperationAnnotation { description: "List the quarantine records the recovery pass left, optionally restricted to one aspect.", query: QUARANTINE_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("QuarantineRecords"), description: "The quarantine records, each naming the aspect, segment id and generation, the quarantined file, its class and reason, its time span and series, and the row to put back on release." }] },
 		"storage_quarantine_purge_expired" => &OperationAnnotation { description: "Purge the quarantine records past their TTL.", query: NO_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("PurgeExpiredResponse"), description: "How many expired quarantine records were purged." }] },
@@ -1298,6 +1302,7 @@ fn add_maintenance_schemas(schemas: &mut Map<String, Value>) {
 			"required": ["aspect", "removed", "segment_count"]
 		}),
 	);
+	add_split_schema(schemas);
 	schemas.insert(
 		"ExpireResponse".to_string(),
 		json!({
@@ -1313,6 +1318,25 @@ fn add_maintenance_schemas(schemas: &mut Map<String, Value>) {
 				"shadowed_and_kept": { "type": "integer", "description": "Segments wholly expired but kept on disk because they overlapped a surviving segment of the same series." }
 			},
 			"required": ["aspects_cleaned", "busy", "failed", "rows_expired", "segments_dropped", "partial_segments", "shadowed_and_kept"]
+		}),
+	);
+}
+/// B-REST (#879): the `POST /api/v1/storage/{aspect}/split` response schema.
+///
+/// Split out of `add_maintenance_schemas` because that function is capped at 100 lines
+/// by `clippy::too_many_lines`, forbidden workspace-wide by `weft-server/src/lib.rs`.
+fn add_split_schema(schemas: &mut Map<String, Value>) {
+	schemas.insert(
+		"SplitResponse".to_string(),
+		json!({
+			"type": "object",
+			"description": "Response body for `POST /api/v1/storage/{aspect}/split`.",
+			"properties": {
+				"aspect": { "type": "string", "description": "The aspect split." },
+				"split": { "type": "boolean", "description": "Whether the split produced a new segment (`true`) or was a no-op (`false`)." },
+				"suffix_id": { "type": "integer", "description": "The newly-carved suffix segment's id (absent when the split was a no-op).", "nullable": true }
+			},
+			"required": ["aspect", "split", "suffix_id"]
 		}),
 	);
 }
@@ -2133,7 +2157,7 @@ mod tests {
 	/// here, and a POST listed here that gains a body fails here too.
 	#[test]
 	fn every_post_documents_its_body() {
-		let no_body_posts: &[&str] = &["storage_downsample_post", "storage_downsample_csv_post", "storage_downsample_arrow_post", "storage_downsample_parquet_post", "storage_reconcile_store", "storage_reconcile_aspect", "storage_squash_aspect", "storage_compact_aspect", "storage_expire_aspect", "storage_fsck", "storage_quarantine_purge_expired", "storage_quarantine_release", "storage_quarantine_purge", "storage_backup", "storage_restore_drill", "storage_restore_into"];
+		let no_body_posts: &[&str] = &["storage_downsample_post", "storage_downsample_csv_post", "storage_downsample_arrow_post", "storage_downsample_parquet_post", "storage_reconcile_store", "storage_reconcile_aspect", "storage_squash_aspect", "storage_compact_aspect", "storage_expire_aspect", "storage_split_aspect", "storage_fsck", "storage_quarantine_purge_expired", "storage_quarantine_release", "storage_quarantine_purge", "storage_backup", "storage_restore_drill", "storage_restore_into"];
 		let document = generated();
 		let paths = document["paths"].as_object().expect("the document has a paths section");
 		for (path, item) in paths {

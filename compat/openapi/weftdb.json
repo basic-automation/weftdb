@@ -2309,6 +2309,30 @@
           }
         ]
       },
+      "SplitResponse": {
+        "description": "Response body for `POST /api/v1/storage/{aspect}/split`.",
+        "properties": {
+          "aspect": {
+            "description": "The aspect split.",
+            "type": "string"
+          },
+          "split": {
+            "description": "Whether the split produced a new segment (`true`) or was a no-op (`false`).",
+            "type": "boolean"
+          },
+          "suffix_id": {
+            "description": "The newly-carved suffix segment's id (absent when the split was a no-op).",
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "aspect",
+          "split",
+          "suffix_id"
+        ],
+        "type": "object"
+      },
       "SquashResponse": {
         "description": "Response body for `POST /api/v1/storage/{aspect}/squash`.",
         "properties": {
@@ -15840,6 +15864,218 @@
           }
         }
       ]
+    },
+    "/api/v1/storage/{aspect}/split": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "aspect",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "description": "Carve a segment at a timestamp boundary into a prefix and a suffix. Rows strictly before `at` stay in the original segment (the prefix); rows at or after `at` become a new suffix segment with a fresh id. When the boundary falls outside the segment's row range, the split is a no-op (`split: false`, no `suffix_id`).",
+        "operationId": "storage_split_aspect",
+        "parameters": [
+          {
+            "description": "The segment id to split (required).",
+            "in": "query",
+            "name": "segment",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The boundary timestamp (epoch integer in the aspect's declared unit). Rows before `at` stay in the prefix; rows at or after `at` become the suffix segment.",
+            "in": "query",
+            "name": "at",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SplitResponse"
+                }
+              }
+            },
+            "description": "The aspect, whether a split actually happened, and the new suffix segment's id (when split was not a no-op)."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Request — the request body or query is malformed"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthenticated — the request carries no `Authorization` header, or the token is invalid"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden — the caller's key does not hold the scope this route requires"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found — no route matches the path, or the named resource does not exist"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Method Not Allowed — the path exists but not under this HTTP method"
+          },
+          "408": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request Timeout — the client did not send the body within the server's configured deadline"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict — the request would create a duplicate, a schema mismatch, or the resource is busy"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gone — the cursor the request refers to is stale and cannot be advanced"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Payload Too Large — the request body exceeds the server's configured limit"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unsupported Media Type — the `Content-Type` is not one the route accepts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity — the result exceeds the server's configured output limit"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error — the server could not complete the request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable — a subsystem is not configured, not ready, overloaded, or poisoned"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gateway Timeout — the operation did not finish within its configured deadline"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Insufficient Storage — the filesystem cannot safely accept the write"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Storage split aspect",
+        "tags": [
+          "Storage Reads"
+        ],
+        "x-weft-admission-class": "maintenance",
+        "x-weft-audit": "attempt_outcome",
+        "x-weft-operator-detail": true,
+        "x-weft-scope": "maintain",
+        "x-weft-tier": "stable"
+      }
     },
     "/api/v1/storage/{aspect}/squash": {
       "parameters": [

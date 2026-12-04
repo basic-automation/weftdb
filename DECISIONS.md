@@ -11323,3 +11323,80 @@ now would claim a calibration that has not run. The script also proves
 nothing about power loss: a kill soak cannot see a missing fsync, so the
 privileged power-loss validation (decision 20, issue #281) stays the owner
 task, exactly as `scripts/crash-matrix.sh` already states.
+
+
+
+
+---
+
+## 2026-12-02 — BREST-SPLIT (#879)
+
+### Query parameter names
+
+The issue proposed `POST /api/v1/storage/{aspect}/split?segment=<id>&at=<boundary>`.
+This matches what `SegmentStore::split_segment(aspect, id, boundary)` expects. The
+boundary parameter is called `at`, not `boundary`, because the proposal names it `at`
+and it reads more naturally in the URL — `?segment=3&at=35` means "split segment 3
+at timestamp 35". No deviation from the issue's proposal.
+
+### Response shape — no-op case
+
+When the boundary falls entirely before or after the segment's rows, the library
+returns `Ok(None)`. The handler returns `200 OK` with `split: false` and `suffix_id:
+null` (absent in OpenAPI schema). This is consistent with how the squash and compact
+endpoints report a pass that did nothing: they still return `200` with fields the
+caller can inspect.
+
+### Error mapping
+
+- A missing or undeclared aspect → `404 aspect_not_found`, matching the reconcile,
+  squash, compact, expire surfaces.
+- Missing required query params (`segment`, `at`) → `400 bad_request`.
+- An out-of-order segment → `500 internal` (the library returns an unstructured
+  `anyhow::Error` that falls through `maintenance_error` → `classify_typed` with no
+  match → `ApiError::internal`). This matches how sibling maintenance routes handle
+  unstructured library errors. A future improvement could add a typed `StoreError`
+  variant for this condition.
+- An exhausted memory budget → `503 over_budget` with `Retry-After: 1`.
+
+## 2026-12-03 — B-REST split: an unknown segment id answers 500, not the 404 the issue proposed (#879, #997)
+
+**Context.** The review of PR #996 pushed back on the error table in the entry above,
+which lists only the undeclared-aspect `404` and the out-of-order `500`. A segment id
+that does not exist on a valid, populated aspect is a third case, and the issue text
+proposed a `404` for it.
+
+**Chosen: pin the `500` the code actually produces, and file #997 to type the condition
+for a `404` after the #238 freeze lifts.** `SegmentStore::split_segment_held` reports an
+unknown id as an unstructured refusal — `weftdb/src/types/segment_store/maint.rs:997`
+`anyhow!("aspect {aspect:?} has no segment {id}")` — so `maintenance_error`
+(`weft-server/src/maintain.rs:25-32`) falls through `classify_typed`
+(`weft-server/src/error.rs:966`) to `ApiError::internal`. There is no typed
+segment-not-found anywhere in the workspace (grep `UnknownSegment|NoSuchSegment|
+SegmentNotFound` is empty), and a transport-level pre-check is impossible:
+`weftdb::AspectMetadata` (`weftdb/src/types/metadata.rs:43-63`) carries counts and ranges,
+never segment ids, so asking the library would mean a new published method — a new public
+item, blocked by #238. Inventing a status here would make the route's documented contract
+diverge from every sibling maintenance route that takes a segment id
+(`squash`/`compact`/`force-compact`/`expire`), which answer the same way.
+
+**Consequences.** The handler doc now says the unknown-id case is `ApiError::internal` and
+names #997 as the way to a `404`; the test `split_segment_endpoint_unknown_segment_is_refused`
+pins status 500, the message containing "has no segment", and that the segment count is
+unchanged afterwards. The same shape already pins the out-of-order refusal. After the freeze,
+#997 decides the status for all of these routes at once rather than per route.
+
+### Correction (same day, CI proved the test wrong)
+- The entry above says the test pins "the message containing `has no segment`". It cannot: the
+  500 envelope is `{error, code, details?, limit?, request_id?, committed?}` and
+  `ApiError::internal` deliberately sends the fixed sentence
+  `"the server could not complete the request"` while keeping the library's cause text for the log
+  only — `error::tests::a_server_error_sends_a_sentence_and_keeps_the_cause_for_the_log` asserts
+  exactly that the cause does **not** reach the body. `json["message"]` is not a key the server
+  ever emits, so those assertions panicked on every runner.
+- What the two refusal tests now pin: `500`, `code == "internal"`, `error` equal to the fixed
+  sentence, and `segment_count` unchanged. The cause wording is not contractual; #997 decides the
+  typed shape (and therefore a stable message) after the #238 freeze.
+- Lesson: asserting on a library error's prose through an opaque envelope tests nothing, and a
+  locally-passing claim must be re-checked against the envelope the server actually builds — the
+  envelope's shape is documented at the top of `weft-server/src/error.rs`.
