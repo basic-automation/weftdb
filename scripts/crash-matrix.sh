@@ -109,7 +109,9 @@ mkdir -p "$out"
 # report's stem with `.manifest.json`), because a run manifest grades one
 # result. The first report is staged as the report; the rest, and every
 # manifest, go along as extra files.
-mapfile -t reports < <(find "$out" -maxdepth 1 -name '*.json' ! -name '*.manifest.json' | sort)
+# `while read`, not `mapfile`: macOS ships bash 3.2.
+reports=()
+while IFS= read -r line; do reports+=("$line"); done < <(find "$out" -maxdepth 1 -name '*.json' ! -name '*.manifest.json' | sort)
 [ "${#reports[@]}" -gt 0 ] || { echo "crash-matrix: no report written to $out" >&2; exit 1; }
 report="${reports[0]}"
 manifest="${report%.json}.manifest.json"
@@ -132,9 +134,9 @@ fi
 
 if [ -n "$stage" ]; then
 	if [ -n "$manifest" ]; then
-		bash scripts/bench/stage-artifacts.sh --report "$report" --manifest "$manifest" --out "$stage" -- "${extras[@]}"
+		bash scripts/bench/stage-artifacts.sh --report "$report" --manifest "$manifest" --out "$stage" -- ${extras[@]+"${extras[@]}"}
 	else
-		bash scripts/bench/stage-artifacts.sh --report "$report" --out "$stage" -- "${extras[@]}"
+		bash scripts/bench/stage-artifacts.sh --report "$report" --out "$stage" -- ${extras[@]+"${extras[@]}"}
 	fi
 	echo "crash-matrix: staged ${#reports[@]} cell reports into $stage"
 else
