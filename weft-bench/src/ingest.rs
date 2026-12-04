@@ -222,6 +222,26 @@ impl Tiled<'_> {
 		let timestamps = (start..end).map(|i| self.timestamp(i)).collect::<anyhow::Result<_>>()?;
 		Ok((timestamps, &self.values[at..at + len]))
 	}
+
+	/// Rows `start..end`, assembled into owned vectors across copy boundaries:
+	/// each copy contributes one [`Tiled::window`] slice, concatenated in order,
+	/// so a batch is `batch_rows` long no matter how small the corpus is. This
+	/// is the same multi-copy assembly the read-back verification in
+	/// [`run_ingest_growth`] already does, factored out for the seal path.
+	pub(crate) fn batch(&self, start: u64, end: u64) -> anyhow::Result<(Vec<i64>, Vec<BigDecimal>)> {
+		let mut timestamps = Vec::with_capacity(usize::try_from(end - start)?);
+		let mut values = Vec::with_capacity(usize::try_from(end - start)?);
+		let n = self.timestamps.len() as u64;
+		let mut at = start;
+		while at < end {
+			let slice_end = end.min((at / n + 1) * n);
+			let (ts, vals) = self.window(at, slice_end)?;
+			timestamps.extend(ts);
+			values.extend(vals.iter().cloned());
+			at = slice_end;
+		}
+		Ok((timestamps, values))
+	}
 }
 
 /// The corpus a store-backed lane loads, with the provenance its results record.
@@ -247,7 +267,10 @@ pub struct LaneCorpus<'a> {
 ///
 /// A stage's latency samples are its per-batch seal times, so the report shows whether a seal
 /// slows as the store grows; its throughput is the stage's rows over their summed seal time.
-/// Building each batch's timestamps and the checks at a checkpoint are outside the timing. A
+/// A batch is [`IngestProfile::batch_rows`] rows regardless of corpus size: it is assembled
+/// across copy boundaries (`Tiled::batch`) and sealed once, so a small corpus no longer
+/// caps every seal at the corpus size. Building each batch's timestamps and the checks at a
+/// checkpoint are outside the timing. A
 /// stage passes when the store reports exactly the rows and time span ingested so far, no
 /// unsorted or overlapping segment, and the first and last [`GROWTH_VERIFY_ROWS`] rows read
 /// back exactly. There is no bootstrap interval: a stage can hold a million batches.
@@ -286,11 +309,12 @@ pub async fn run_ingest_growth(profile: &IngestProfile, corpus: LaneCorpus<'_>, 
 		let rows_stage = checkpoint - sealed;
 		let mut samples_ns = Vec::with_capacity(usize::try_from(rows_stage.div_ceil(batch))?);
 		while sealed < checkpoint {
-			// A batch never spans two copies, so its values are one slice of the corpus.
-			let end = (sealed + batch).min(checkpoint).min((sealed / n + 1) * n);
-			let (chunk_ts, chunk_values) = tiled.window(sealed, end)?;
+			// A batch spans as many copies as it takes to reach `batch_rows`: the
+			// per-copy slices are concatenated into owned vectors, then sealed once.
+			let end = (sealed + batch).min(checkpoint);
+			let (chunk_ts, chunk_values) = tiled.batch(sealed, end)?;
 			let t0 = Instant::now();
-			store.seal_declared(&profile.aspect, &chunk_ts, chunk_values).await.map_err(|e| anyhow::anyhow!("cannot seal {} rows into aspect {}: {e:#}", chunk_ts.len(), profile.aspect))?;
+			store.seal_declared(&profile.aspect, &chunk_ts, &chunk_values).await.map_err(|e| anyhow::anyhow!("cannot seal {} rows into aspect {}: {e:#}", chunk_ts.len(), profile.aspect))?;
 			samples_ns.push(span_ns(t0));
 			sealed = end;
 		}
@@ -660,6 +684,16 @@ mod tests {
 		16/12/2006;17:26:00;5.374;0.498;233.290;23.000;0.000;2.000;17.000\n\
 		16/12/2006;17:27:00;5.388;0.502;233.740;23.000;0.000;1.000;17.000\n";
 
+	/// The same five-row household-power shape the default fixture generates
+	/// (`crash-soak.sh` / `crash-matrix.sh`): the regression corpus for a batch
+	/// larger than the corpus.
+	const FIXTURE_FIVE: &str = "Date;Time;Global_active_power;Global_reactive_power;Voltage;Global_intensity;Sub_metering_1;Sub_metering_2;Sub_metering_3\n\
+		16/12/2006;17:24:00;4.216;0.418;234.840;18.400;0.000;1.000;17.000\n\
+		16/12/2006;17:25:00;5.360;0.436;233.630;23.000;0.000;1.000;16.000\n\
+		16/12/2006;17:26:00;5.374;0.498;233.290;23.000;0.000;2.000;17.000\n\
+		16/12/2006;17:27:00;5.388;0.502;233.740;23.000;0.000;1.000;17.000\n\
+		16/12/2006;17:28:00;5.402;0.506;233.610;23.000;0.000;2.000;17.000\n";
+
 	#[tokio::test]
 	async fn a_uci_corpus_ingests_over_segment_store_and_reads_back_exactly() {
 		let corpus = load_uci_corpus_from_reader(Cursor::new(FIXTURE), DEFAULT_UCI_COLUMN, usize::MAX).expect("loads");
@@ -706,9 +740,34 @@ mod tests {
 		assert_eq!((first.rows_total, first.rows_stage, first.rows_verified), (6, 6, 12), "both windows cover all six rows");
 		assert_eq!((second.rows_total, second.rows_stage), (10, 4));
 		assert!((second.corpus_copies - 2.5).abs() < 1e-12);
-		assert_eq!(results[0].reps, 3, "rows 0..3, 3..4 and 4..6: a batch never spans two copies");
+		assert_eq!(results[0].reps, 2, "rows 0..3 and 3..6: the second batch spans the copy boundary");
 		assert!(second.segments >= results[0].growth.as_ref().expect("growth").segments);
 		assert!(second.bytes_per_point > 0.0);
+	}
+
+	#[tokio::test]
+	async fn a_batch_larger_than_the_corpus_spans_copies_and_seals_once() {
+		// The default five-row fixture shape, with a batch larger than the corpus:
+		// before the fix every seal was capped at five rows, so a 1B-row growth
+		// needed 200M seals; now each batch is `batch_rows` rows and seals once.
+		let corpus = load_uci_corpus_from_reader(Cursor::new(FIXTURE_FIVE), DEFAULT_UCI_COLUMN, usize::MAX).expect("loads");
+		assert_eq!(corpus.timestamps.len(), 5, "the regression corpus is five rows");
+		let profile = IngestProfile::new("growth-small-corpus", "global_active_power", 16);
+		let mut results = Vec::new();
+		run_ingest_growth(&profile, LaneCorpus { timestamps: &corpus.timestamps, values: &corpus.values, value_scale: corpus.decimal_scale, missingness_fraction: 0.0, generation_ns: 0 }, &[10, 13], |r| {
+			results.push(r);
+			Ok(())
+		})
+		.await
+		.expect("growth runs");
+		for result in &results {
+			assert!(result.correctness.passed(), "{}: {:?}", result.profile, result.correctness);
+		}
+		assert_eq!(results[0].reps, 1, "10 rows in one 16-row batch spanning two copies");
+		assert_eq!(results[1].reps, 1, "the remaining 3 rows in one batch");
+		assert_eq!(results[0].growth.as_ref().expect("growth").segments, 1, "one seal is one segment");
+		assert_eq!((results[0].growth.as_ref().expect("growth").rows_total, results[0].growth.as_ref().expect("growth").rows_verified), (10, 20), "both windows cover all ten rows");
+		assert_eq!(results[1].growth.as_ref().expect("growth").rows_total, 13);
 	}
 
 	#[tokio::test]
