@@ -32,14 +32,15 @@
 #
 # Usage:
 #   ./scripts/power-loss-macos-vm.sh --dry-run
-#   ./scripts/power-loss-macos-vm.sh --vm macos-base --ssh-key ~/.ssh/id_ed25519
+#   ./scripts/power-loss-macos-vm.sh --vm macos-base
 #   ./scripts/power-loss-macos-vm.sh --hypervisor qemu --image guest.qcow2 \
 #       --guest-weft /usr/local/bin/weft-server --ssh-key ~/.ssh/id_ed25519
 #
 #   --workdir DIR     logs and verdict output (default $PWD/pl-macos-workdir)
 #   --vm NAME         tart: base VM to clone (SSH key auth for --ssh-user set up)
 #   --image PATH      qemu: base guest qcow2 (aarch64 Linux, sshd, curl, perl)
-#   --ssh-key PATH    private key for the guest (required: no passwords)
+#   --ssh-key PATH    qemu: private key for the guest (key auth only); tart
+#                     needs none (it uses tart exec and the guest agent)
 #   --ssh-user USER   guest user (default admin for tart, root for qemu)
 #   --guest-weft PATH weft-server inside the guest (qemu: required; tart:
 #                     default is the host's target/release/weft-server, copied in)
@@ -77,7 +78,7 @@ case "$hypervisor" in
 	*) echo "$PROG: --hypervisor must be tart or qemu" >&2; exit 2 ;;
 esac
 readonly QEMU_SSH_PORT=2223
-guest_dir="/tmp/weft-pl"            # scripts + binary (tart copies them in)
+guest_dir="~/weft-pl-bin"           # scripts + binary; not /tmp, which macOS clears at boot
 guest_store_parent='~/weft-pl-store'
 
 if $dry_run; then
@@ -86,16 +87,16 @@ Dry-run: $PROG
   host:        $(uname -s) $(uname -m)
   hypervisor:  $hypervisor
   base:        ${vm:-${image:-<required: --vm for tart, --image for qemu>}}
-  ssh:         $ssh_user, key ${ssh_key:-<required>}
+  guest access: $( [[ $hypervisor == tart ]] && echo "tart exec (guest agent)" || echo "ssh $ssh_user, key ${ssh_key:-<required>}")
   workdir:     $workdir
   runs:        $runs, power cut ${kill_after}s into ingest
 
 Per run:
   1. disposable copy: $( [[ $hypervisor == tart ]] && echo "tart clone <base> weft-pl-<run>" || echo "qemu-img create -f qcow2 -F qcow2 -b <image> <workdir>/run-N.qcow2")
   2. boot it, wait for SSH; $( [[ $hypervisor == tart ]] && echo "scp host target/release/weft-server + scripts/power-loss-guest.sh into $guest_dir" || echo "scp scripts/power-loss-guest.sh into $guest_dir")
-  3. ssh: power-loss-guest.sh ingest <weft-server> ~/weft-pl-store/weftdb  (durable sent/acked ledger)
+  3. guest: power-loss-guest.sh ingest <weft-server> ~/weft-pl-store/weftdb  (durable sent/acked ledger)
   4. after ${kill_after}s with acked > 0: kill -9 the hypervisor process  <- the power cut
-  5. boot the same disk again, ssh: power-loss-guest.sh verdict ...
+  5. boot the same disk again, guest: power-loss-guest.sh verdict ...
   6. judge: ready && !incompatible, fsck consistent, quarantine empty,
      stats.total_rows <= ledger sent, not (acked > 0 && total_rows == 0)
   7. delete the disposable copy
@@ -104,7 +105,9 @@ EOF
 	exit 0
 fi
 
-[[ -n "$ssh_key" && -f "$ssh_key" ]] || { echo "$PROG: --ssh-key is required (key auth only)" >&2; exit 2; }
+if [[ $hypervisor == qemu ]]; then
+	[[ -n "$ssh_key" && -f "$ssh_key" ]] || { echo "$PROG: --ssh-key is required for qemu (key auth only)" >&2; exit 2; }
+fi
 for c in ssh scp jq; do command -v "$c" >/dev/null || { echo "$PROG: $c not found" >&2; exit 1; }; done
 if [[ $hypervisor == tart ]]; then
 	command -v tart >/dev/null || { echo "$PROG: tart not found (brew install cirruslabs/cli/tart)" >&2; exit 1; }
@@ -125,20 +128,25 @@ else
 fi
 mkdir -p "$workdir"
 
-ssh_opts=(-i "$ssh_key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=3 -o LogLevel=ERROR -o BatchMode=yes)
-hv_pid=""; clone=""; guest_ip=""
+# tart talks to the guest through `tart exec` (the Tart Guest Agent over a
+# socket): no SSH, no key, and no host network path to the VM subnet, which
+# macOS Local Network privacy can block. QEMU uses SSH on a forwarded port.
+ssh_opts=(-i "${ssh_key:-/dev/null}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=3 -o LogLevel=ERROR -o BatchMode=yes)
+hv_pid=""; clone=""
 
-g_ssh() { if [[ $hypervisor == tart ]]; then ssh "${ssh_opts[@]}" "$ssh_user@$guest_ip" "$@"; else ssh "${ssh_opts[@]}" -p "$QEMU_SSH_PORT" "$ssh_user@127.0.0.1" "$@"; fi; }
-g_scp() { if [[ $hypervisor == tart ]]; then scp "${ssh_opts[@]}" "$@"; else scp "${ssh_opts[@]}" -P "$QEMU_SSH_PORT" "$@"; fi; }
-g_dest() { if [[ $hypervisor == tart ]]; then echo "$ssh_user@$guest_ip:$1"; else echo "$ssh_user@127.0.0.1:$1"; fi; }
+g_ssh() { # run one shell command line in the guest
+	if [[ $hypervisor == tart ]]; then tart exec "$clone" /bin/bash -c "$*"
+	else ssh "${ssh_opts[@]}" -p "$QEMU_SSH_PORT" "$ssh_user@127.0.0.1" "$@"; fi
+}
+g_put() { # $1 = host file, $2 = guest path
+	if [[ $hypervisor == tart ]]; then tart exec -i "$clone" /bin/bash -c "cat > $2 && chmod +x $2" <"$1"
+	else scp "${ssh_opts[@]}" -P "$QEMU_SSH_PORT" "$1" "$ssh_user@127.0.0.1:$2" >/dev/null; fi
+}
 
 boot() { # $1 = run dir, $2 = boot label
 	if [[ $hypervisor == tart ]]; then
 		tart run --no-graphics "$clone" >"$1/tart-$2.log" 2>&1 &
 		hv_pid=$!
-		guest_ip=""
-		for _ in $(seq 1 120); do guest_ip="$(tart ip "$clone" 2>/dev/null || true)"; [[ -n "$guest_ip" ]] && break; sleep 1; done
-		[[ -n "$guest_ip" ]] || { echo "FAIL: no IP for $clone" >&2; return 1; }
 	else
 		qemu-system-aarch64 -M virt -accel hvf -cpu host -smp 2 -m 4G \
 			-drive if=pflash,format=raw,readonly=on,file="$efi" \
@@ -148,7 +156,7 @@ boot() { # $1 = run dir, $2 = boot label
 		hv_pid=$!
 	fi
 	for _ in $(seq 1 180); do g_ssh true 2>/dev/null && return 0; sleep 1; done
-	echo "FAIL: guest SSH not reachable ($2 boot)" >&2; return 1
+	echo "FAIL: guest not reachable ($2 boot)" >&2; return 1
 }
 
 power_cut() { kill -9 "$hv_pid" 2>/dev/null || true; wait "$hv_pid" 2>/dev/null || true; hv_pid=""; }
@@ -172,10 +180,11 @@ for run in $(seq 1 "$runs"); do
 	fi
 	boot "$rdir" first
 	g_ssh "rm -rf $guest_dir $guest_store_parent && mkdir -p $guest_dir"
-	g_scp "$repo_root/scripts/power-loss-guest.sh" "$(g_dest "$guest_dir/")" >/dev/null
-	[[ -n "${host_weft:-}" ]] && g_scp "$host_weft" "$(g_dest "$guest_dir/")" >/dev/null
+	g_put "$repo_root/scripts/power-loss-guest.sh" "$guest_dir/power-loss-guest.sh"
+	if [[ -n "${host_weft:-}" ]]; then g_put "$host_weft" "$guest_dir/weft-server"; fi
 	store="$guest_store_parent/weftdb"
-	g_ssh "nohup bash $guest_dir/power-loss-guest.sh ingest $guest_weft $store >$guest_dir/ingest.log 2>&1 &"
+	# The ingest session stays attached from the host; the power cut ends it.
+	g_ssh "bash $guest_dir/power-loss-guest.sh ingest $guest_weft $store >$guest_dir/ingest.log 2>&1" >/dev/null 2>&1 &
 	sleep "$kill_after"
 	acked_live="$(g_ssh "awk '\$1==\"acked\"{v=\$2} END{print v+0}' $guest_store_parent/power-loss-ledger.txt" 2>/dev/null || echo 0)"
 	echo "  acked before the cut: $acked_live rows"
@@ -188,7 +197,7 @@ for run in $(seq 1 "$runs"); do
 	boot "$rdir" second
 	g_ssh "bash $guest_dir/power-loss-guest.sh verdict $guest_weft $store" >"$rdir/verdict.json" \
 		|| { echo '{"error":"verdict_ssh_failed"}' >"$rdir/verdict.json"; }
-	g_scp "$(g_dest "$guest_store_parent/weft-server-*.log")" "$rdir/" >/dev/null 2>&1 || true
+	g_ssh "cat $guest_store_parent/weft-server-verdict.log" >"$rdir/guest-weft-server-verdict.log" 2>/dev/null || true
 	power_cut
 	reasons="$(jq -r '
 		if .error then .error else

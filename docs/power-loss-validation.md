@@ -434,14 +434,14 @@ One-time setup (tart):
 ```bash
 brew install cirruslabs/cli/tart
 tart clone ghcr.io/cirruslabs/macos-sequoia-base:latest weft-pl-base
-tart run weft-pl-base   # once: add your public key to ~admin/.ssh/authorized_keys
+# the Cirrus Labs images ship the Tart Guest Agent; the harness drives the guest with tart exec (no SSH, no password)
 ```
 
 Run:
 
 ```bash
 ./scripts/power-loss-macos-vm.sh --dry-run
-./scripts/power-loss-macos-vm.sh --vm weft-pl-base --ssh-key ~/.ssh/id_ed25519 --runs 3
+./scripts/power-loss-macos-vm.sh --vm weft-pl-base --runs 3
 ```
 
 No `sudo` is needed. Each run works on a `tart clone` that is deleted
