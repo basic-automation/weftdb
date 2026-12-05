@@ -1023,7 +1023,8 @@ mod tests {
 
 	/// Every registered route is one the pre-SEC-3 router served: the
 	/// registry must not lose (or invent) a route in the move. The count
-	/// is 77 method routes over 69 path templates (76/68 before B-REST-4
+	/// is 77 method routes over 71 path templates (76/70 before B-REST-4
+	/// added `GET /api/v1/storage/{aspect}/series`, 76/70 before B-REST-2
 	/// added `POST /api/v1/storage/{aspect}/split`, 74/68 before B-REST-1
 	/// added `POST /api/v1/storage/{aspect}/expire`, 73/67 before #213 added
 	/// `POST /api/v1/storage/restore/into`, 72/66 before ROB-17 added
