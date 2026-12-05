@@ -12274,3 +12274,43 @@ passes `bash -n`.
 **Decision.** Fix by steps 3–4 of the README's own "Moving the baseline" procedure only: `cp compat/openapi/weftdb.json compat/openapi/baseline/weftdb.json` then `sha256sum … > …weftdb.json.sha256`. Chose that over (a) regenerating the spec with `WEFT_UPDATE_GOLDENS=1`, which would have overwritten the deliberate `beta.2` value, and (b) treating it as a freeze-cut question, because both files already carry `1.0.0-beta.2` — the version bump landed with #1022, so this is a stale copy, not a surface decision. Steps 1, 2 and 5 of the procedure do not apply (no route edit, no regeneration, no new bump), and I did not touch `docs/stability.md` because the freeze-cut date has not moved.
 **Verification.** Re-ran after the copy: `check-openapi-breaking.py` clean, the 47-test openapi-breaking unit suite clean, `check-baseline-control.py --digest-file compat/openapi/baseline/weftdb.json.sha256` clean, and the remaining claims steps unchanged. Pre-existing caveat recorded in #993's entry still holds: `test_check_openapi_breaking.py::test_unreadable_baseline_exits_2` fails when run as root (`chmod 000` does not block root reads); it fails identically on pristine main files, and I ran as non-root so it passed here. No Rust compiled — the diff is two files under `compat/openapi/` plus this entry.
 **Needs human (unchanged from before).** The `msrv (1.95)` leg is a separate break: `Cargo.toml:40` declares `rust-version = "1.95"` and the job runs `cargo check --workspace --all-targets --locked`, while arrow/parquet 60.2.0 (from #1027) declare `rust-version = "1.88"`, so the dependency bump is not the cause; the local 1.95 check is running out-of-band to find the construct. `test (ubuntu-latest)` is the #1011 soak-pacing lane. Also note #1011 merged with 5 red legs because required checks are not enforced on this repo — a human should turn branch protection on, or the loop will keep landing red commits.
+## 2026-12-05 — #995: contributor-assistant/github-action was archived, causing startup_failure
+**Context.** The contribution-terms workflow
+(`.github/workflows/contribution-terms.yml`) uses the CLA Assistant Lite action
+from `contributor-assistant/github-action`. That repository was archived
+(`updated_at: 2026-11-19T20:31:58Z`, confirmed by
+`gh api repos/contributor-assistant/github-action --jq .archived`). For ~13 days the
+workflow continued to work: the last successful run completed at
+2026-12-02T21:57:01Z. Between 2026-12-02T21:57Z and 2026-12-03T00:52Z, GitHub deployed a
+change (not a repo-side change — the workflow file and all action SHAs are identical) that
+now rejects archived actions during workflow startup. Every
+`pull_request_target` run since then reports `conclusion: startup_failure`
+with zero jobs.
+**Evidence.**
+- Last successful run: `46979826948` on `loop/fixforward-1734`, head `8252aca6`,
+  2026-12-02T21:57:01Z. Three jobs: DCO sign-off (success), CLA (skipped),
+  contribution-terms (success).
+- First failing run: `47006843340` on `loop/brest1-expire`, head `d70eef204b70`,
+  2026-12-03T00:52:29Z. Zero jobs, `startup_failure`.
+- No commits touched `.github/` between those two runs; the workflow file and all
+  pinned action SHAs are unchanged.
+- The action file at the pinned SHA resolves correctly (`ca4a40a7...` → 200).
+- `actionlint` reports 0 errors on the workflow file.
+- GitHub's API confirms `contributor-assistant/github-action` is archived
+  (`archived: true`, `updated_at: 2026-11-19T20:31:58Z`).
+**Chosen.** Replace the archived action with the maintained fork
+`divmora/cla-assistant-action@82c0f9527bd840d84716a84fe46eb250ed11b071` (v3.0.1).
+This fork is not archived, is actively maintained, uses `node24` (the upstream used
+`node20`), and preserves the same interface. The SHA is pinned per the repo's security
+policy. No other part of the workflow is changed.
+**Risk.** If GitHub's new archived-action enforcement is intentional, the fork itself could
+be archived in the future. The same pattern would apply: the workflow would silently break
+again. Mitigation: the SHA resolution check in the brief (check that pinned action SHAs
+resolve) would not catch this, since the SHA resolves — it is the repo's archived status
+that triggers the rejection. A periodic `gh api repos/<org>/<action> --jq .archived` check
+in CI would detect it before the next break.
+**Alternative considered and rejected.** The upstream action is archived and the
+maintainer has not responded. Using the SHA-pinned archived action is the status quo that
+is already broken. Switching to a different CLA solution (e.g.
+`FraiseHQ/cla-gate-action`) would change the workflow's behaviour and output format,
+which is out of scope for a regression fix.
