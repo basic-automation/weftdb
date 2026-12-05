@@ -329,3 +329,52 @@ The major migration blockers:
 5. **TimeZone operations are test-only or rare.** The 12 `TimeZone` uses are primarily in test helpers (`.with_ymd_and_hms()`) and the interpolation/downsample endpoint's UTC construction. These can remain behind a `#[cfg(test)]` chrono dependency if desired.
 
 6. **`compat` directory** — `compat/v010/weftdb` is a fixed snapshot of an old crate surface. It should keep its chrono dependency as-is and not be migrated (its purpose is to produce test fixtures for the legacy binary format).
+---
+
+## 7. Phase A close-out census (8604217, 2026-12-05)
+
+**Phase A is complete: there is no chrono wall-clock read left in shipping code.** Issue #889 was
+closed as completed on this evidence rather than implemented, and the census below is the record.
+
+Method: `git grep -nE 'Utc::now|Local::now' 8604217 -- '*.rs'` → **48 matches in 22 files**, every match
+classified by a scripted pass that (a) brace-matches to the nearest enclosing `#[cfg(test)]` module,
+(b) attributes a whole file to tests when it is only included under `#[cfg(test)]`, (c) applies path
+rules for `/tests/`, `/benches/`, `/examples/`, and (d) treats a line whose first token is `//`, `///`,
+`//!` or `#` as documentation. Parenthesis-free grep, per §3.3.1's warning about function references.
+
+| bucket | matches |
+| --- | --- |
+| **production code** | **0** |
+| unit tests (inline `#[cfg(test)]` modules) | 15 |
+| whole files included only under `#[cfg(test)]` | 2 |
+| integration tests (`*/tests/`) | 16 |
+| doc comments and doc examples | 12 |
+| examples (`*/examples/`) | 2 |
+| benches (`*/benches/`) | 1 |
+
+The `(b)` rule matters: `weft-orchestration/src/lib.rs:446-449` declares `mod memory_test;` and
+`mod pattern_fix_test;` **under `#[cfg(test)]`**, and a first pass that only looked at `mod x {` blocks
+miscounted `weft-orchestration/src/pattern_fix_test.rs:10` as a production read.
+
+**Superseded numbers in this document** — all true when §3 was written, all finished since: §3.1's
+"`Utc::now()` for clock reads (37 sites)", §3.2's "**Clock reads (`Utc::now`)** 51 (32 under `src/`,
+19 under `tests/`/`benches/`/`examples/`)", and §6 item 1's Phase A plan ("32 `Utc::now` sites live under
+a `src/` tree … the largest remaining block is `weft-server`'s 8 window-fallback reads"). Those 8 reads
+are now `weft-server/src/clock.rs` (`#1001`, `#1003`), whose `now_utc() -> DateTime<Utc>` wraps
+`DateTime::<Utc>::from(SystemTime::now())` and carries a test that it agrees with `chrono::Utc::now()`
+within 100 ms. `weft-bench/src/clock.rs:11` and `weft-tui/src/ui.rs:914` go through `SystemTime` too.
+
+**What is still open is not clock reads.** Monotonic and epoch reads — `Instant::now()`,
+`SystemTime::now()` — are **394 matches across 96 files**, concentrated in `weft-bench`'s harnesses, the
+`weft-server` daemons and test deadlines: that is Phase C (#890). `chrono::Duration` arithmetic inside
+`weftdb` is Phase B (#888). Phase D (#891, dropping the dependency) stays blocked because `chrono` is
+pulled in transitively by `turso_core` 0.8.1 and `arrow-array`/`parquet` 60.0.0 regardless of what our
+own code does.
+
+**Operational lesson, recorded because it cost a slice that never existed:** #889's remaining-site list
+named `weftdb/src/sync/peer.rs`, `weft-xbench/src/seed_log.rs` and `weftdb/tests/experiment_matrix_fuzz.rs`.
+None of the three is on `8604217` (`git cat-file -e` fails for all three) and none contains a `chrono`
+token; the brief written from that list would have sent a worker to edit files that are not there.
+Verify every site list with `git cat-file -e` / `git grep` against the current `origin/main` before
+writing any brief, and do not send a git command's stderr to `/dev/null` when the absence of a match is
+the finding.
