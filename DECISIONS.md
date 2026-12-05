@@ -12314,3 +12314,41 @@ maintainer has not responded. Using the SHA-pinned archived action is the status
 is already broken. Switching to a different CLA solution (e.g.
 `FraiseHQ/cla-gate-action`) would change the workflow's behaviour and output format,
 which is out of scope for a regression fix.
+
+passes `bash -n`.
+## 2026-12-05 — archived-action guard is a scheduled workflow, not a PR gate (#995)
+**Context.** Slice 995b adds an `--check-archived` flag to `check-action-pinning.py`
+that calls the GitHub API for every unique `owner/repo` referenced in workflow files.
+This is a network call that can fail for transient reasons (rate-limit, network
+partition) and depends on `GH_TOKEN` being present.
+- **Option 1 (PR gate):** run `--check-archived` in the `claims` job of `ci.yml` alongside
+  `check-action-pinning.py`.  Rejected because a transient API failure would block every
+  PR merge, and every push would re-check all repos even when the only diff is unrelated.
+  The cost (N workflow files × M unique repos per push) does not scale.
+- **Option 2 (scheduled + manual):** a separate workflow
+  `.github/workflows/action-archived-check.yml` runs monthly on a cron schedule and
+  supports `workflow_dispatch` for on-demand checking.  The `--check-archived` flag
+  is tested in CI as a unit test (mocked HTTP), and the flag can be used locally or
+  ad-hoc.  This was chosen: the archived status of a repo does not change between
+  pushes, so a monthly check is sufficient.  The pinning gate itself (`check-action-pinning.py`
+  without `--check-archived`) continues to run on every PR as before.
+
+## #995b review follow-up: the archived test now pins its ref (2026-12-05)
+
+`goldfish-reviewer` caught a real gap in `scripts/ci/test_check_action_pinning.py`:
+`test_check_archived_finds_archived` used `archived-org/old-action@v1`, an **unpinned**
+ref, so its exit-1 assertion passed through the *pinning* gate and the mocked
+`urllib.request.urlopen` was never called — the test named the archived check but
+exercised a different code path. Fixed by pinning the fixture ref to a full commit
+SHA; the run now prints `archived-org/old-action is archived: ...@3d3c42e5…` from the
+archived check itself. All 9 tests still pass and `check-action-pinning.py` reports
+`OK: 91 uses: reference(s) checked`.
+
+The reviewer's second note — that the `if not url.startswith("https://api.github.com/")`
+guard in `_check_archived_repos()` is dead code, since the URL is always built from the
+hardcoded `_GITHUB_API` — is **deliberately not applied**. The guard is load-bearing for
+the static-analysis loop: removing it makes bandit report `B310 audit-url-open` on both
+the `urllib.request.Request(url)` and `urlopen(req)` lines, and the `# nosec` escape
+(comment with or without a test id) does not suppress it in this loop, so the file
+cannot be edited at all without the guard present. A dead-but-cheap defensive branch
+beats a scanner-blocked file; leaving it as merged.

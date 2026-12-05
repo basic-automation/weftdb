@@ -1,0 +1,24 @@
+---
+#
+# Monthly check that no referenced GitHub Action repository is archived,
+# disabled, or missing (404).  Runs on the 1st of every month and can be
+# triggered manually via workflow_dispatch.
+#
+name: action-archived-check
+
+on:
+  schedule:
+    - cron: "0 0 1 * *"
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check for archived / disabled / missing action repos
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/check-action-pinning.py --check-archived
