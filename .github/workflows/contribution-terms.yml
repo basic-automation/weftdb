@@ -164,7 +164,10 @@ jobs:
       pull-requests: write # read the commit authors; post and update the CLA comment
     steps:
       - name: CLA Assistant Lite
-        uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
+        # contributor-assistant/github-action (the upstream) was archived and GitHub now rejects archived
+        # actions during workflow startup (startup_failure, no jobs). Switch to the maintained fork.
+        # See DECISIONS.md:995.
+        uses: divmora/cla-assistant-action@82c0f9527bd840d84716a84fe46eb250ed11b071 # v3.0.1
         env:
           GITHUB_TOKEN: ${{ github.token }}
         with:
