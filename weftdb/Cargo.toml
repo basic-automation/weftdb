@@ -122,6 +122,10 @@ name = "backup_cost"
 harness = false
 
 [[bench]]
+name = "close_cost"
+harness = false
+
+[[bench]]
 name = "latest_read"
 harness = false
 
