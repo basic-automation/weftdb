@@ -543,12 +543,10 @@ pub struct SplitResponse {
 /// not safe as a file name (declared before names were checked),
 /// [`ApiError::aspect_not_found`] when the aspect is undeclared,
 /// [`ApiError::busy`] when another maintenance operation held the aspect for the
-/// whole wait, and [`ApiError::internal`] both on a read/seal/control-plane failure
-/// and when the segment id does not exist in the aspect: the library reports that
-/// condition as an unstructured refusal rather than a typed error, so it maps the
-/// same way the out-of-order segment refusal does, and the same way every sibling
-/// maintenance route treats an id it cannot find. Typing it for a `404` is a
-/// follow-up, not this route.
+/// whole wait, `404 segment_not_found` when the segment id does not exist
+/// in the aspect (#997), and [`ApiError::internal`] on a read/seal/control-plane
+/// failure or the out-of-order segment refusal (which remains an unstructured
+/// `anyhow!` for a follow-up slice).
 pub async fn split_segment(State(state): State<AppState>, Path(aspect): Path<String>, StrictQuery(params): StrictQuery<SplitParams>) -> Result<Json<SplitResponse>, ApiError> {
 	let store = state.store().cloned().ok_or_else(ApiError::unconfigured)?;
 	let budget = state.memory_budget().clone();
@@ -1631,12 +1629,11 @@ mod tests {
 		dir.close().unwrap();
 	}
 
-	/// B-REST-2 (#879): a segment id the aspect does not have is refused, and refuses
-	/// without touching the store. The library's refusal is unstructured (`anyhow!`, not a
-	/// typed error), so `maintenance_error` → `classify_typed` finds nothing to map and the
-	/// caller gets `500 internal` — the same class the out-of-order case above lands in, and
-	/// the same thing every sibling maintenance route does for an id it cannot find. Typing
-	/// the condition so it can answer `404 not_found` is a follow-up outside this route's scope.
+	/// B-REST-2 (#879, #997): a segment id the aspect does not have is refused with
+	/// `404 segment_not_found` and leaves the store untouched. The library's refusal is
+	/// now a typed [`StoreError::UnknownSegment`], so `classify_typed` maps it to the §4
+	/// code. The separate out-of-order refusal stays a bare `anyhow!` (#997 left it for
+	/// a follow-up slice).
 	#[tokio::test]
 	async fn split_segment_endpoint_unknown_segment_is_refused() {
 		let dir = TempDir::new().unwrap();
@@ -1644,19 +1641,21 @@ mod tests {
 		let d = store.seal("price", &AspectSchema::new(PhysicalType::F64, bd("0"), TimeUnit::Seconds), &[10_i64, 20, 30], &[bd("1"), bd("2"), bd("3")]).await.unwrap();
 		let router = app_with_state(AppState::new().with_store(store.clone()));
 		let uri = format!("/api/v1/storage/price/split?segment={}&at=25", d.id + 1000);
-		let response = router.oneshot(Request::builder().method("POST").uri(uri).body(Body::empty()).unwrap()).await.unwrap();
+		let response = router.clone().oneshot(Request::builder().method("POST").uri(uri).body(Body::empty()).unwrap()).await.unwrap();
 		let status = response.status();
-		assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+		assert_eq!(status, StatusCode::NOT_FOUND);
 		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
 		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-		// The 500 envelope is deliberately opaque: `ApiError::internal` sends the fixed
-		// sentence and keeps the library's cause text for the log only (see
-		// error::tests::a_server_error_sends_a_sentence_and_keeps_the_cause_for_the_log),
-		// so this asserts the code and the sentence, never the cause wording — the cause is
-		// unstructured anyhow text and #997 will decide its typed shape after the freeze.
-		assert_eq!(json["code"], "internal", "body: {json}");
-		assert_eq!(json["error"], "the server could not complete the request", "body: {json}");
+		assert_eq!(json["code"], "segment_not_found", "body: {json}");
+		assert!(json["error"].as_str().unwrap().contains("has no segment"), "body: {json}");
 		assert_eq!(store.segment_count("price").await.unwrap(), 1, "a refused split leaves the store untouched");
+		// An undeclared aspect still yields `404 aspect_not_found`, proving the two
+		// 404s are distinguishable.
+		let response2 = router.oneshot(Request::builder().method("POST").uri("/api/v1/storage/nope/split?segment=1&at=35").body(Body::empty()).unwrap()).await.unwrap();
+		assert_eq!(response2.status(), StatusCode::NOT_FOUND);
+		let bytes2 = axum::body::to_bytes(response2.into_body(), usize::MAX).await.unwrap();
+		let json2: serde_json::Value = serde_json::from_slice(&bytes2).unwrap();
+		assert_eq!(json2["code"], "aspect_not_found", "body: {json2}");
 		drop(store);
 		dir.close().unwrap();
 	}

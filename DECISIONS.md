@@ -11421,6 +11421,22 @@ and `weft-server/src/interpolate.rs:441,442,884,885`, e.g.
 `Utc::now()` with parentheses reports that crate as zero. That is exactly how my "weft-server 0" correction got
 itself produced.
 
+## 2026-12-05 — #997 unknown segment becomes a typed 404 without breaking the #238 freeze
+
+**Context.** Issue #997 asked for `StoreError::UnknownSegment` so that the transport can answer `404 segment_not_found`
+instead of an opaque `500 internal`. The 1.0 freeze (#238) forbids new public types, new `SegmentStore` methods,
+and changes to exhaustive types — but `StoreError` is already `#[non_exhaustive]` and a new variant on such an
+enum is semver-additive, as established by `StoreError::UnknownAspect` which landed after the freeze.
+
+**Chosen.** Add one variant to `#[non_exhaustive] pub enum StoreError` (`weftdb/src/types/error.rs`), matching
+the `UnknownAspect` precedent exactly: doc comment on the variant and on each field, `#[error]` attribute with
+`Display` text matching the existing `anyhow!` message so tests that quote it do not break. The same pattern
+carries through `classify_typed` → `Code::SegmentNotFound` → `404`.
+
+**Consequence.** The split route now answers `404 segment_not_found` for a missing segment id, distinguishable
+from `404 aspect_not_found` for an undeclared aspect. The out-of-order segment refusal at `maint.rs:999` is
+left as a bare `anyhow!` — typing it (a separate variant, 400 or 409) is a follow-up slice.
+
 **Rejected:** a python classifier that tried to separate production from test code by looking for a `#[cfg(test)]`
 marker above each hit. It mis-split weftdb and weft-orchestration in both directions, and a reader cannot check
 it. Location columns are reproducible; a production/test claim is not.
