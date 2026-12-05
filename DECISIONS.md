@@ -11572,3 +11572,60 @@ Without this fix, the file/fd stays open (clones hold the `Arc`), but `pool.open
 **Digit-count assertion as the regression guard.** The bench manifest hash includes the rendered timestamp. If someone later changes `rfc3339_now()` to use nanosecond precision (9 fractional digits) or removes fractional digits entirely, the manifest hash would shift silently. The 3-digit assertion catches both.
 
 **Census correction.** The PR description's "27 production sites" premise was false. Verified at `f85ddee`: weft-bench 1 `Utc::now` occurrence (a doc comment at `weft-bench/src/report.rs:91`); the ~21 `RunMetadata::capture` sites were already SystemTime-based. weft-tui 1 (`ui.rs:834`), weft-xbench 1 (`main.rs:245`). The slice collapses duplicated formatter expressions into one named helper and migrates two real clock reads — no more.
+
+## 2026-12-04 — The merged census is the single source of truth; Phase B recorded as B1/B2/B3 with their blockers (#888)
+
+**Context.** The CHRONO-2B1 lane (PR #994) carried edits to `docs/research/chrono-inventory.md` that
+were dropped on rebase because the lane counted call sites a different way and would have left the
+repo with two incompatible site counts for one phase — recorded in the coord commit 
+`1030482` on `loop/chrono2b1-timedelta`. The consequence from that decision: the census describes
+Phase B as a single step and does not record that the `TimeDelta` type step (B1) is separate from
+the call-site migrations (B2, B3), or which of those remain.
+
+**Chosen: the census now carries a Phase B status subsection (§5.3, bullet 2) and an updated
+estimated-effort row tracking each step's blocker.** B1 (the `TimeDelta` newtype) is merged as
+`6995687`. B2 (`weftdb` call sites) is only partly frozen: two public items plus the on-disk
+`duration_serde` — see the correction below and in the census. B3 (remaining
+Duration call sites outside weftdb) is the bulk of the ~77 Duration uses and must handle the
+`days(n)`-past-106751-days saturation constraint recorded in the census's Risk 4.
+`docs/research/chrono-inventory.md` is the single source of truth for chrono site counts;
+`ROADMAP.md` is not ticked.
+
+**Correction to this entry's first draft.** The first draft, and the brief it was written from,
+said six `weftdb` public items expose `chrono::Duration`. That is wrong for four of the six: they
+are `std::time::Duration`. See the next entry for the evidence and the consequence.
+
+## 2026-12-05 — Correction: only two `weftdb` public items are `chrono::Duration`; the six-item claim in the merged CHRONO-2B1 entry is wrong (#888, #891)
+
+**Context.** `DECISIONS.md:11443` on main, landed with PR #994, reads "**Consequence for #891.**
+`weftdb` keeps `chrono::Duration` in six public items frozen by #238
+(`weftdb/src/types/backup.rs:470`, `weftdb/src/types/event.rs:116`,
+`weftdb/src/types/segment_store.rs:806,877,889`, `weftdb/src/types/compression/mod.rs:257`)".
+That sentence came from a CHRONO-1A/1A2 census note that inferred the type from the bare spelling
+`Duration`. A goldfish review of the Phase-B status slice caught it, and it was checked against the
+code directly: `git show origin/main:weftdb/src/types/backup.rs | grep -c chrono` is **0**, and that
+file imports `time::{Duration, SystemTime}` at `:56`; `weftdb/src/types/segment_store.rs` imports
+`time::{Duration, Instant}` at `:81` and has **0** occurrences of `chrono::Duration` (it imports
+`chrono::{DateTime, Utc}` at `:86` only). By contrast
+`weftdb/src/types/event.rs:116` is `pub fn duration(&self) -> chrono::Duration` and
+`weftdb/src/types/compression/mod.rs:257` takes three `chrono::Duration` parameters, with 4 and 8
+`chrono::Duration` occurrences in those files. A supporting detail: `Duration::from_hours(1)` at
+`backup.rs:470` compiles on the pinned 1.99.0 toolchain against `std::time::Duration` (verified with
+a standalone `rustc +1.99.0` build printing `3600s`), and chrono's spelling would be
+`Duration::hours(1)`, so the constant is std-typed and not a chrono site at all.
+
+**Chosen: append this correction rather than edit the merged entry, and restate the freeze's real
+scope.** What #238 pins for CHRONO-2 is two public items (`Event::duration`,
+`calculate_tier_aggressiveness`) plus the on-disk `duration_serde` at
+`weftdb/src/types/compression/config.rs:201-225` — not six items. Consequences: (a) the four
+`std::time::Duration` constants are already chrono-free, so nothing about them needs a freeze
+exception and they should not appear in any chrono-removal scope estimate; (b) the rest of B2 —
+internal `weftdb` duration arithmetic — is not frozen and can be scheduled during the freeze;
+(c) #891's remaining public-surface work is smaller than recorded, so a later slice should re-count
+it against the code instead of reusing the sentence at `DECISIONS.md:11443`.
+
+**Lesson.** A census that records "N sites of type T" must resolve the type from the import or the
+signature, not from the spelling of the identifier. Both this repo's chrono census and its
+DECISIONS entries inherited one over-count because of that, and the error then propagated into a
+brief, then into a worker's commit message, then into a review. Rule now written into the census
+text itself: name the crate-qualified type next to every counted site.
