@@ -7,6 +7,17 @@
 //! thresholds are the audit's best estimate (see the constant citations below)
 //! and may be tuned once the selector is wired.
 
+// `write_class` and its thresholds have no production consumer yet: slice 984b
+// pairs them with the ingest wiring and its integration tests, and the oracle
+// ruling for #984 holds the public surface back until then (a `pub` selector
+// frozen before it is consumed pins the variant names and the meaning of
+// "cardinality" across the #238 freeze). CI runs `cargo check --all-targets`
+// with `RUSTFLAGS: -D warnings` (ci.yml:27), where the private-but-unwired
+// items would otherwise be dead-code errors, so the lint is allowed here with
+// the reason stated rather than by deleting the thresholds the next slice
+// needs. Precedent: `weftdb/src/types/aspect.rs:2009`.
+#![allow(dead_code)]
+
 /// A size class for an ingest batch.
 ///
 /// The class is **advisory only** — a later slice (984b) will wire the selector
@@ -52,7 +63,7 @@ pub(crate) const SMALL_WRITE_THRESHOLD_ROWS: usize = 10_000;
 /// 128 MiB (`weftdb/src/types/ingest.rs:53`). 1 MiB is well below that
 /// target and represents a batch that fits in a single small frame without
 /// chunking.
-pub(crate) const SMALL_WRITE_THRESHOLD_BYTES: usize = 1 * 1024 * 1024;
+pub(crate) const SMALL_WRITE_THRESHOLD_BYTES: usize = 1_048_576;
 
 /// The cardinality ceiling for a [`Small`](WriteClass::Small) batch.
 ///
@@ -75,7 +86,7 @@ pub(crate) const MEDIUM_WRITE_THRESHOLD_ROWS: usize = 100_000;
 /// Audit: [`MAX_ENCODED_FRAME_BYTES`](crate::MAX_ENCODED_FRAME_BYTES) is
 /// 128 MiB. 16 MiB is ⅛ of that target, well within a single frame but
 /// large enough that chunking may be needed for high-cardinality series.
-pub(crate) const MEDIUM_WRITE_THRESHOLD_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MEDIUM_WRITE_THRESHOLD_BYTES: usize = 16_777_216;
 
 /// The cardinality ceiling for a [`Medium`](WriteClass::Medium) batch.
 ///
@@ -132,51 +143,51 @@ mod tests {
 	/// A batch exactly at every Small threshold is still Small.
 	#[test]
 	fn exactly_at_small_threshold_is_small() {
-		assert_eq!(write_class(SMALL_WRITE_THRESHOLD_ROWS, SMALL_WRITE_THRESHOLD_BYTES as usize, SMALL_WRITE_THRESHOLD_CARDINALITY), WriteClass::Small);
+		assert_eq!(write_class(SMALL_WRITE_THRESHOLD_ROWS, SMALL_WRITE_THRESHOLD_BYTES, SMALL_WRITE_THRESHOLD_CARDINALITY), WriteClass::Small);
 	}
 
 	/// A batch one row above the Small threshold is Medium (if within Medium).
 	#[test]
 	fn one_row_above_small_is_medium() {
-		assert_eq!(write_class(SMALL_WRITE_THRESHOLD_ROWS + 1, SMALL_WRITE_THRESHOLD_BYTES as usize, SMALL_WRITE_THRESHOLD_CARDINALITY), WriteClass::Medium);
+		assert_eq!(write_class(SMALL_WRITE_THRESHOLD_ROWS + 1, SMALL_WRITE_THRESHOLD_BYTES, SMALL_WRITE_THRESHOLD_CARDINALITY), WriteClass::Medium);
 	}
 
 	/// A batch one byte above the Small threshold is Medium (if within Medium).
 	#[test]
 	fn one_byte_above_small_is_medium() {
-		assert_eq!(write_class(SMALL_WRITE_THRESHOLD_ROWS, SMALL_WRITE_THRESHOLD_BYTES as usize + 1, SMALL_WRITE_THRESHOLD_CARDINALITY), WriteClass::Medium);
+		assert_eq!(write_class(SMALL_WRITE_THRESHOLD_ROWS, SMALL_WRITE_THRESHOLD_BYTES + 1, SMALL_WRITE_THRESHOLD_CARDINALITY), WriteClass::Medium);
 	}
 
 	/// A batch with one more series than the Small cardinality threshold is
 	/// Medium (if within Medium).
 	#[test]
 	fn one_cardinality_above_small_is_medium() {
-		assert_eq!(write_class(SMALL_WRITE_THRESHOLD_ROWS, SMALL_WRITE_THRESHOLD_BYTES as usize, SMALL_WRITE_THRESHOLD_CARDINALITY + 1), WriteClass::Medium);
+		assert_eq!(write_class(SMALL_WRITE_THRESHOLD_ROWS, SMALL_WRITE_THRESHOLD_BYTES, SMALL_WRITE_THRESHOLD_CARDINALITY + 1), WriteClass::Medium);
 	}
 
 	/// A batch exactly at every Medium threshold is Medium.
 	#[test]
 	fn exactly_at_medium_threshold_is_medium() {
-		assert_eq!(write_class(MEDIUM_WRITE_THRESHOLD_ROWS, MEDIUM_WRITE_THRESHOLD_BYTES as usize, MEDIUM_WRITE_THRESHOLD_CARDINALITY), WriteClass::Medium);
+		assert_eq!(write_class(MEDIUM_WRITE_THRESHOLD_ROWS, MEDIUM_WRITE_THRESHOLD_BYTES, MEDIUM_WRITE_THRESHOLD_CARDINALITY), WriteClass::Medium);
 	}
 
 	/// A batch one row above the Medium threshold is Large.
 	#[test]
 	fn one_row_above_medium_is_large() {
-		assert_eq!(write_class(MEDIUM_WRITE_THRESHOLD_ROWS + 1, MEDIUM_WRITE_THRESHOLD_BYTES as usize, MEDIUM_WRITE_THRESHOLD_CARDINALITY), WriteClass::Large);
+		assert_eq!(write_class(MEDIUM_WRITE_THRESHOLD_ROWS + 1, MEDIUM_WRITE_THRESHOLD_BYTES, MEDIUM_WRITE_THRESHOLD_CARDINALITY), WriteClass::Large);
 	}
 
 	/// A batch one byte above the Medium threshold is Large.
 	#[test]
 	fn one_byte_above_medium_is_large() {
-		assert_eq!(write_class(MEDIUM_WRITE_THRESHOLD_ROWS, MEDIUM_WRITE_THRESHOLD_BYTES as usize + 1, MEDIUM_WRITE_THRESHOLD_CARDINALITY), WriteClass::Large);
+		assert_eq!(write_class(MEDIUM_WRITE_THRESHOLD_ROWS, MEDIUM_WRITE_THRESHOLD_BYTES + 1, MEDIUM_WRITE_THRESHOLD_CARDINALITY), WriteClass::Large);
 	}
 
 	/// A batch with one more series than the Medium cardinality threshold is
 	/// Large (cardinality dominance).
 	#[test]
 	fn one_cardinality_above_medium_is_large() {
-		assert_eq!(write_class(MEDIUM_WRITE_THRESHOLD_ROWS, MEDIUM_WRITE_THRESHOLD_BYTES as usize, MEDIUM_WRITE_THRESHOLD_CARDINALITY + 1), WriteClass::Large);
+		assert_eq!(write_class(MEDIUM_WRITE_THRESHOLD_ROWS, MEDIUM_WRITE_THRESHOLD_BYTES, MEDIUM_WRITE_THRESHOLD_CARDINALITY + 1), WriteClass::Large);
 	}
 
 	/// A zero-row batch is Small (no rows, no bytes, no series).
@@ -189,7 +200,7 @@ mod tests {
 	/// the frame target).
 	#[test]
 	fn batch_larger_than_max_frame_is_large() {
-		let big = (crate::MAX_ENCODED_FRAME_BYTES + 1) as usize;
+		let big = usize::try_from(crate::MAX_ENCODED_FRAME_BYTES + 1).expect("the frame target fits a usize");
 		// Even with Small rows and cardinality, the byte count dominates.
 		assert_eq!(write_class(1, big, 0), WriteClass::Large);
 	}

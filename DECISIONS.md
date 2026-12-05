@@ -12410,3 +12410,9 @@ derives **`Copy`** and uses `pub const fn` builders, so the eventual policy fiel
 from `WEFT_WRITE_SELECTOR` in `SegmentStoreOptions::from_env()` and
 `weft-server/src/store_open.rs:86 store_options_from_env()`, with per-tier observability mandatory
 before any post-1.0 default flip — and that `ROADMAP.md:215` stays unchecked.
+
+- `write_class.rs` carries `#![allow(dead_code)]` with the reason inline: the selector is
+  intentionally unwired in 984a, and `RUSTFLAGS: -D warnings` (`.github/workflows/ci.yml:27`)
+  makes the `feature matrix` leg (`cargo check -p weft-physical-type -p weftdb --all-targets
+  --locked`, ci.yml:403) fail on it otherwise. Deleting the thresholds would have removed the
+  tuning inputs 984b needs.
