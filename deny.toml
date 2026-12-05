@@ -9,9 +9,13 @@ all-features = true
 # To accept one deliberately, add it below with a reason and a date to revisit.
 ignore = [
     # RUSTSEC-2026-0543: `chrono` is unmaintained, and RustSec states there is no safe
-    # upgrade. As of 2026-11-17 the newest release is 0.4.45, and arrow 60.1.0 still
-    # requires chrono ^0.4.40, so neither the nine manifests that depend on chrono
-    # directly nor the arrow-flight path that pulls it in transitively can move off it.
+    # upgrade. As of 2026-12-05 the newest release is still 0.4.45, and the advisory is
+    # transitive as well as direct, so no change to our own manifests can clear it in 1.0:
+    # `turso` 0.8.1 is weftdb's embedded engine (turso_core 0.9.0-pre.8 still requires
+    # chrono ^0.4.42), and arrow/parquet 60.0.0 are required by weft-arrow, weft-arrow-store
+    # and weft-server (arrow-array 60.2.0 still requires chrono ^0.4.40 + chrono-tz ^0.10.3).
+    # The program is therefore "no direct chrono dependency outside weftdb's #238-frozen
+    # compression API" — see #791 and #891, and the 2026-12-05 entry in DECISIONS.md.
     # The deadline is enforced, not just written: `expiry` is an absolute ISO-8601 date,
     # and once it passes cargo-deny re-reports the advisory and emits
     # `advisory-ignore-expired` pointing at the value, so the exception cannot silently
@@ -19,7 +23,7 @@ ignore = [
     # (EmbarkStudios/cargo-deny-action v2 = Dockerfile `deny_version="0.20.2"`) rejected it
     # with `error[unexpected-keys]: found 1 unexpected keys, expected: ["id", "reason"]`,
     # which is why the exception was documentation-only until #794 bumped the pin.
-    { id = "RUSTSEC-2026-0543", reason = "unmaintained, no upgrade path: chrono 0.4.45 is the newest release and arrow 60.1.0 requires chrono ^0.4.40; moving to time or jiff is #791", expiry = "2027-01-31" },
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, no upgrade path: chrono 0.4.45 is the newest release, and it is required transitively by turso 0.8.1 (turso_core 0.9.0-pre.8 requires ^0.4.42) and by arrow/parquet 60.0.0 (60.2.0 requires ^0.4.40), neither of which we can drop; our own direct uses are being removed under #791/#891, and weftdb's remaining two are pinned by the #238 freeze", expiry = "2027-07-31" },
     # RUSTSEC-2026-0595 (2026-11-23): parquet writes bloom filters in plaintext inside
     # encrypted files. No crate here enables parquet's `encryption` feature (workspace pin
     # uses ["arrow", "snap"], weft-xbench ["arrow", "snap", "zstd"]), so no encrypted

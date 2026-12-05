@@ -11983,3 +11983,113 @@ mechanics of typing with the mechanics of each new code's contract test.
 **Recorded deliberately before implementation** so the slice implements a settled decision instead of
 re-deriving it under time pressure, and so a reviewer can check the code against a written contract. If the
 implementer disagrees with 409, they stop and raise it rather than silently choosing 400.
+
+## 2026-12-05 — Re-scoping the `chrono` migration (#791 / #891) around transitive upstream pins and the #238 surface freeze
+
+**Context.** Issue #791 ("move off unmaintained `chrono` onto `time`/`jiff`") was filed on
+2026-11-17 when `RUSTSEC-2026-0543` (`chrono` unmaintained, newest release `0.4.45`) turned
+`cargo deny check advisories` red, and #794 gave the `deny.toml` ignore entry `expiry = "2027-01-31"`
+on the assumption that #791 would clear the advisory by that date (`DECISIONS.md:8662` recorded the
+acceptance, `DECISIONS.md:9143` made the deadline enforced). Re-checking the dependency graph and the
+public surface against `origin/main` (`fb04b70c`) shows that clearing `RUSTSEC-2026-0543` in 1.0 is
+impossible:
+
+- **Transitive mandatory roots.** `cargo deny` resolves `Cargo.lock` with `[graph] all-features = true`
+  (`deny.toml:4`). Even if every workspace crate removed its direct `chrono` dependency,
+  `chrono 0.4.45` remains locked through two non-optional core dependencies: `turso` `0.8.1`
+  (`turso_core`/`turso_ext`, latest `0.9.0-pre.8` still requires `chrono ^0.4.42`), which is
+  `weftdb`'s embedded SQL/metadata engine, and `arrow-*` / `parquet` `60.0.0` (latest `60.2.0`
+  still requires `chrono ^0.4.40` and `chrono-tz ^0.10.3`), which `weft-arrow`, `weft-arrow-store`,
+  and `weft-server` compile unconditionally (`weft-server/Cargo.toml:54-58`). Measured on 2026-12-05 from
+  the crates.io sparse index (`index.crates.io/tu/rs/turso_core`, `index.crates.io/ar/ro/arrow-array`) and
+  `cargo update --dry-run`. Both halves of that claim are moving targets — `0.9.0-pre.8` is a pre-release and
+  `60.2.0` is only the newest 60.x — so re-measure before acting on the numbers: a reviewer re-checking this
+  entry on 2026-12-05 got no response from the index and correctly recorded the two upstream requirements as
+  unverified in review. What does not depend on those numbers is the fact that matters for the gate:
+  `Cargo.lock` on `origin/main` resolves `arrow-array 60.0.0` and `turso_core 0.8.1`, and both pull `chrono`.
+- **Public-surface freeze (#238).** Even setting `turso` and `arrow` aside, `weftdb` cannot drop its
+  direct `chrono` dependency during 1.0 without breaking frozen public types and on-disk formats:
+  `TimeBasedCompressionConfig` (`weftdb/src/types/compression/config.rs:42,47,60,201-225`) exposes
+  `pub pure_duration: chrono::Duration`, `pub tier_duration: chrono::Duration`, `new()`, and
+  `duration_serde` (`{ secs: i64, nanos: i32 }`), and `calculate_tier_aggressiveness`
+  (`weftdb/src/types/compression/mod.rs:257`) takes `chrono::Duration` by value.
+
+**Chosen.**
+
+- **Re-scope #791 from clearing `RUSTSEC-2026-0543` to minimizing direct `chrono` exposure.** The 1.0
+  goal of #791 is eliminating wall-clock `chrono::Utc::now()` reads (#889) and direct `chrono`
+  dependencies in non-frozen workspace crates, confining `chrono` in `weftdb` strictly to the
+  #238-frozen compression surface so post-1.0 removal is isolated once #238 lifts and upstream
+  `turso`/`arrow` migrate.
+- **Re-scope Phase D (#891) rather than closing it.** #891 stays open with its 1.0 exit criterion set
+  to "no direct `chrono` dependencies outside `weftdb`'s #238-frozen compression API," and full
+  removal of `chrono` from `weftdb` and `Cargo.lock` deferred to post-1.0.
+- **Renew the `deny.toml` expiry to `2027-07-31` instead of leaving a known-bad `2027-01-31` cliff or
+  dropping `expiry`.** Per `DECISIONS.md:9143`, an advisory ignore without `expiry` rots silently,
+  whereas leaving `2027-01-31` guarantees an unactionable CI outage on 2027-02-01. `deny.toml` keeps
+  `expiry = "2027-07-31"` with updated upstream and #238 evidence in `reason`, owned by the repo
+  maintainer / release owner.
+- **De-prioritize remaining `chrono` cleanup behind production and 1.0 roadmap work.** Because
+  `RUSTSEC-2026-0543` stays ignored either way, `CHRONO-1A3` (#889) and the `weft-orchestration`
+  `chrono::Duration` fixtures rank behind #1014, #1017, #880/#881, and #984/#985. Counted on
+  `origin/main`: `weft-orchestration` 47 `chrono::Duration` sites (production is only
+  `weft-orchestration/src/lib.rs:837-840`), `weft-tui` 1, `weft-server` 0.
+- **Correction, forced by the goldfish review of this PR: `weftdb` does *not* have "only two"
+  production `chrono::Duration` uses, and the true split is what makes CHRONO-2B2 schedulable now.**
+  Counted by crate-qualified type on `origin/main`, `weftdb`'s production sites are: **frozen by #238**
+  — `weftdb/src/types/event.rs:116 Event::duration() -> chrono::Duration`,
+  `weftdb/src/types/compression/mod.rs:257 calculate_tier_aggressiveness`, and
+  `TimeBasedCompressionConfig`'s fields plus its on-disk `duration_serde` at
+  `weftdb/src/types/compression/config.rs:42,47,60,67,201-225`; **not frozen, therefore movable inside
+  the freeze** — the interpolation path at `weftdb/src/types/database/outputs.rs:457` (builds
+  `chunk_duration`, passes it to `widen_to_brackets` at `:507`) with that helper's private
+  `span: chrono::Duration` parameter at `:1545` and its `span.max(chrono::Duration::milliseconds(1))`
+  floor at `:1547`, and the data-generator constructors `weftdb/src/types/measurement.rs:68
+  Measurement::fake`, `:123 Measurement::random`, `weftdb/src/types/input_measurement.rs:37
+  InputMeasurement::random`. Those three generators are production code only because `fake` is a
+  **runtime** dependency (`weftdb/Cargo.toml:37`, in `[dependencies]`, with the `chrono` feature on):
+  `fake` is a second path by which `chrono` enters `weftdb`'s graph, independent of #238, and a
+  workspace-wide search on `origin/main` finds **no in-tree caller** of any of the three — `fake`'s
+  only other use in `weftdb` is `weftdb/src/types/dataset.rs:3` (a lorem-`Word` faker). Gating those
+  generators and the `fake` dependency behind a `test-util` feature (or deleting the unused ones)
+  removes a whole chrono-bearing subtree from every build of `weftdb`. Filed as **#1021**.
+- Test-only `chrono::Duration` sites, listed so the counts stay checkable: `weftdb/src/types/
+  compression/algorithm.rs:217-220` (file's `#[cfg(test)]` at `:178`), `weftdb/src/types/compression/
+  mod.rs:300,319,325` (`:293`), `weftdb/src/types/event.rs:414,416,430` (`:401`),
+  `weftdb/src/types/occurrence_codec.rs:376,388,389` (`:357`), `weftdb/src/types/compression/
+  config.rs:236-237` (`#[cfg(test)] mod tests` at `:229`, asserting the frozen `pure_duration` /
+  `tier_duration` values through the `use chrono::Duration;` at `:6` — no migration cost, since they test
+  the #238-frozen surface itself), and the doc example at `weftdb/src/lib.rs:163`. The earlier draft of this entry said "`weftdb`'s only two production uses
+  are the two frozen items above"; that sentence was wrong at the time it was drafted and has been
+  replaced here rather than left standing — the mistake is the same class as the six-vs-two `Duration`
+  error recorded at `DECISIONS.md:11594`, and the rule is the same: resolve the type from the import
+  and the enclosing `#[cfg(test)]` boundary, never from the spelling `Duration`.
+
+**Rejected.**
+
+- **Vendoring or `[patch.crates-io]` forks of `arrow-*` and `turso_*`:** Maintaining forks of two
+  large upstream ecosystems to silence an *unmaintained* notice (not a CVE or soundness flaw) creates
+  worse supply-chain and maintenance risk than keeping `chrono 0.4.45`.
+- **Weakening `deny.toml` (`unmaintained = "workspace"` or `"none"`, or removing `expiry`):** Already
+  rejected in `DECISIONS.md:8662` and `9143`; blinds CI to new unmaintained crates or removes periodic
+  review of upstream `arrow`/`turso` releases.
+- **Feature-gating `arrow` to dodge the advisory:** `deny.toml:4` sets `all-features = true`, and
+  `weft-server` depends on `arrow-array`/`arrow-schema`/`arrow-ipc` unconditionally regardless.
+
+**Consequence recorded for the next review:** the `deny.toml` ignore for
+`RUSTSEC-2026-0595` (parquet bloom filters, `deny.toml:28`) carries `expiry = "2026-12-31"` and
+`parquet` is patched at `60.2.0`, which `weft-xbench` pins out (`=60.0.0`). That cliff is 26 days out
+and is a separate, actionable item: an in-major `arrow`/`parquet` `60.0.0 → 60.2.0` bump would retire
+that ignore entry, unlike the `chrono` one.
+
+
+- **Local `cargo-deny` cannot validate this file, and that is not a regression.** The installed
+  `/home/physics515/.cargo/bin/cargo-deny` is **0.20.2**, which predates the `expiry` key and rejects both
+  ignore entries with `error[unexpected-keys]: found 1 unexpected keys, expected: ["id", "reason"]`. The pin
+  that matters is `.github/workflows/ci.yml:487`,
+  `EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5` (acquired by #1000),
+  which runs cargo-deny **0.21.0** and accepts `expiry`; `origin/main:deny.toml:22,28` already carry two
+  `expiry` keys and that leg is green on `main`, so this branch's change — one new date plus a longer reason
+  string — is schema-identical. Also: `cargo-deny -c deny.toml check advisories` and
+  `check advisories --locked` are not valid invocations (`-c` collides with `--color`; the subcommand takes no
+  `--locked`); the working form is `cd <worktree> && cargo-deny check advisories`.
