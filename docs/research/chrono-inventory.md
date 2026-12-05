@@ -267,6 +267,28 @@ The major migration blockers:
 
 2. **Phase B — Duration newtype (internal crates):** Introduce a `weft-physical-type::TimeDelta` (or similar) that wraps `i64` nanoseconds and provides arithmetic ops. Migrate weftdb (non-public), weft-orchestration, weft-server, weft-reduce internal Duration uses. Keep `chrono::Duration` in published API structs (Event) until the next breaking release.
 
+    **Phase B status (2026-12-05).** Phase B splits into three steps with distinct blockers.
+    B1 is the `TimeDelta` type itself, a chrono-free i128-nanosecond newtype in `weft-physical-type`
+    (see Risk 4); merged as `6995687` (PR #994, 2026-12-05). No `weftdb` call site uses it yet.
+    B2 is the `weftdb` call sites. What the public-surface freeze (#238) actually pins is **two**
+    public items typed `chrono::Duration` — `Event::duration` at `weftdb/src/types/event.rs:116`
+    and `calculate_tier_aggressiveness` at `weftdb/src/types/compression/mod.rs:257` — plus the
+    on-disk `duration_serde` at `weftdb/src/types/compression/config.rs:201-225`. Four more
+    `Duration` items are often assumed to be chrono-typed and are not: `STAGING_SWEEP_AGE` at
+    `weftdb/src/types/backup.rs:470` (that file imports no chrono at all) and
+    `DEFAULT_MAINTENANCE_WAIT`, `DEFAULT_MAINTENANCE_BREAKER_COOLDOWN`,
+    `DEFAULT_DECODE_BREAKER_COOLDOWN` at `weftdb/src/types/segment_store.rs:806,877,889` — they are
+    `std::time::Duration` (`use std::time::{Duration, Instant}` at `:81`), so migrating them is
+    already chrono-free and is not blocked by the freeze. Internal `weftdb` duration arithmetic
+    (compression tiers, `analyze_range`, maintenance sweeps) is the rest of B2 and is not frozen.
+    B3 is the remaining call sites outside weftdb (the bulk of the ~77 Duration uses, §3.2),
+    e.g. `weft-orchestration/src/lib.rs:837-840` where `chrono::Duration::hours|days|seconds|minutes`
+    is built from a runtime `i64`; `Duration::days(n)` would panic past 106,751 days if converted to
+    a `TimeDelta::days(n)` call, but chrono's own Duration does not, so a replacement must saturate.
+    Risk 4 already records the i128 sizing and the existing workarounds at
+    `weftdb/src/types/signal.rs`, `weftdb/src/types/database/outputs.rs`, and
+    `weft-orchestration/src/lib.rs`.
+
 3. **Phase C — Instant newtype (internal + published boundary):** Define `weftdb::Instant` as a newtype over `i64` (epoch milliseconds). Replace `DateTime<Utc>` in weftdb's internal signatures and public API types (`InputMeasurement`, `Measurement`, aspect methods). This is semver-breaking and must be scheduled for the next major version of both `weftdb` and `weftdb-client`.
 
 4. **Phase D — Purge `chrono` from workspaces:** After Phases A–C no crate uses chrono types in non-test code, remove the workspace dependency and each crate's individual dependency. The `chrono = "0.4"` workspace entry at `Cargo.toml:54` is deleted. The test-only uses in `weftdb/tests/`, `weft-bench/benches/`, etc. can either migrate to the new types or remain as `[dev-dependencies]`.
@@ -276,7 +298,7 @@ The major migration blockers:
 | Phase | Files touched | New type surface | Breaking? | Effort |
 |-------|---------------|------------------|-----------|--------|
 | A | ~10 (database/inputs.rs, lib.rs, orchestration/src/lib.rs) | None | No | 1–2 days |
-| B | ~25 (orchestration, weftdb compression/outputs/server) | `TimeDelta` in weft-physical-type | No (internal only) | 3–5 days |
+| B | ~25 (orchestration, weftdb compression/outputs/server) | `TimeDelta` in weft-physical-type | B2 partly frozen by #238: 2 public items + `duration_serde` | 3–5 days; B1 merged as `6995687` |
 | C | ~20 (weftdb types, weft-client types.rs) | `Instant` in weftdb or weft-physical-type | Yes (semver major) | 5–10 days |
 | D | Workspace + 9 Cargo.toml | — | No | 1 hour |
 
