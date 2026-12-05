@@ -23,7 +23,7 @@ bigdecimal = "0.4"
 chrono = { version = "0.4", features = ["serde"] }
 # Not used directly: pins the `arrow` that `duckdb` pulls in to the workspace's version, so the
 # seeded lock resolves DuckDB against the same arrow crates WeftDB is built with.
-arrow = { version = "=60.0.0", default-features = false }
+arrow = { version = "=60.2.0", default-features = false }
 duckdb = { version = "1.20000.1", features = ["bundled"] }
 rand = "0.10"
 rand_chacha = "0.10"
@@ -43,7 +43,7 @@ bytes = "1"
 # The QuestDB arms' client, QuestDB's own: QWP over WebSocket both ways (the fairness notes in
 # #393 rule out PG Wire). No Arrow feature: its `arrow` range excludes the workspace's.
 # The InfluxDB 3 arm reads its SQL answers as Parquet, with the workspace's own reader.
-parquet = { version = "=60.0.0", default-features = false, features = ["arrow", "snap", "zstd"] }
+parquet = { version = "=60.2.0", default-features = false, features = ["arrow", "snap", "zstd"] }
 questdb-rs = { version = "7.2", default-features = false, features = ["sync-sender-qwp-ws", "sync-reader-qwp-ws", "ring-crypto", "tls-webpki-certs"] }
 weft-bench = { path = "../weft-bench" }
 weft-line-protocol = { path = "../weft-line-protocol" }

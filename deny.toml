@@ -23,13 +23,7 @@ ignore = [
     # (EmbarkStudios/cargo-deny-action v2 = Dockerfile `deny_version="0.20.2"`) rejected it
     # with `error[unexpected-keys]: found 1 unexpected keys, expected: ["id", "reason"]`,
     # which is why the exception was documentation-only until #794 bumped the pin.
-    { id = "RUSTSEC-2026-0543", reason = "unmaintained, no upgrade path: chrono 0.4.45 is the newest release, and it is required transitively by turso 0.8.1 (turso_core 0.9.0-pre.8 requires ^0.4.42) and by arrow/parquet 60.0.0 (60.2.0 requires ^0.4.40), neither of which we can drop; our own direct uses are being removed under #791/#891, and weftdb's remaining two are pinned by the #238 freeze", expiry = "2027-07-31" },
-    # RUSTSEC-2026-0595 (2026-11-23): parquet writes bloom filters in plaintext inside
-    # encrypted files. No crate here enables parquet's `encryption` feature (workspace pin
-    # uses ["arrow", "snap"], weft-xbench ["arrow", "snap", "zstd"]), so no encrypted
-    # file is ever written. Patched in parquet 60.2.0; weft-xbench pins =60.0.0, so the
-    # exception buys time for that bump rather than living on.
-    { id = "RUSTSEC-2026-0595", reason = "unsound only for encrypted Parquet writes; no crate enables parquet's encryption feature; bump to parquet >= 60.2.0 (weft-xbench pins =60.0.0)", expiry = "2026-12-31" },
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, no upgrade path: chrono 0.4.45 is the newest release, and it is required transitively by turso 0.8.1 (turso_core 0.9.0-pre.8 requires ^0.4.42) and by arrow/parquet 60.2.0 (which requires ^0.4.40), neither of which we can drop; our own direct uses are being removed under #791/#891, and weftdb's remaining two are pinned by the #238 freeze", expiry = "2027-07-31" },
 ]
 
 # An ignore that stops matching is a bug, not a free pass: the entry is stale, the
