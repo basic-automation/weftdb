@@ -1230,6 +1230,43 @@ impl From<weftdb::Headroom> for HeadroomResponse {
 /// # Errors
 ///
 /// As above.
+/// Response body for `GET /api/v1/storage/{aspect}/series` — the resolved series id and its tags.
+#[derive(Debug, Clone, Serialize)]
+pub struct SeriesResolveResponse {
+	/// The resolved series id, or `null` when the selector matched no series.
+	pub series_id: Option<u64>,
+	/// The aspect name.
+	pub aspect: String,
+	/// The series' tags: `{}` for the untagged series, `{key: value}` for a tagged one,
+	/// and `null` when the selector matched no series.
+	pub tags: SeriesTags,
+}
+
+/// Handle `GET /api/v1/storage/{aspect}/series`: resolve the tag selector to one series
+/// (TAG-8) and return its id plus tags (TAG-10).
+///
+/// The query parameters use the same `tag.<key>=value` and `tag_match` syntax every other
+/// stored read route uses (reusing [`SelectorQuery`]). When the selector matches no series
+/// the response carries `series_id: null` and `tags: null`.
+///
+/// # Errors
+///
+/// [`ApiError::unconfigured`] when no store is attached,
+/// [`ApiError::aspect_not_found`] when the aspect is undeclared,
+/// [`ApiError::bad_request`] for an invalid tag key or value, and
+/// [`error::Code::AmbiguousSeries`] when two or more series match the selector.
+pub async fn storage_resolve_series(
+	State(state): State<AppState>,
+	Path(aspect): Path<String>,
+	SelectorQuery(_empty, selector): SelectorQuery<()>,
+) -> Result<Json<SeriesResolveResponse>, ApiError> {
+	let store = state.store().cloned().ok_or_else(ApiError::unconfigured)?;
+	drop(state);
+	let target = resolve_target(&store, &aspect, &selector).await?;
+	drop(store);
+	Ok(Json(SeriesResolveResponse { series_id: target.series.map(|id| id.0), aspect, tags: target.tags }))
+}
+
 pub async fn storage_headroom(State(state): State<AppState>) -> Result<Json<HeadroomResponse>, ApiError> {
 	let store = state.store().cloned().ok_or_else(ApiError::unconfigured)?;
 	drop(state);

@@ -12664,3 +12664,20 @@ inline expressions. Verified against test epochs at `/tmp/before_epochs/src/main
 **Ambiguity 3.** #888 [CHRONO-2] B2/B3 were written as a migration of internal `chrono::Duration` reads to the B1 `TimeDelta(i128)` newtype.
 
 **Chose.** Land no code; fold B2/B3 into Phase C #890 and close #888 with the reasoning. `TimeDelta` refuses negative values and only interops with `std::time::Duration`, so routing `weft-orchestration`'s minute offsets through it would silently break negative spans, and weftdb's own chrono reads sit behind the #238 public-surface freeze. Phase A (the census, PR #1023) and B1 (`weft-physical-type/src/time_delta.rs`) are done. Recorded with the oracle's ruling on run `c1bc1f4b-2383-4377-b0a2-5379cd780ded`.
+
+## 2026-12-05 — B-REST-4 (#881): series resolution and tag lookup over HTTP
+**Route.** `GET /api/v1/storage/{aspect}/series`, registered in
+`register_storage_read_routes` (scope `Read`, stable tier, operation id
+`storage_series_resolve`).
+**Scope.** `Read` — the route reads stored catalog data (series id, tags) and answers
+from the segment store's index, the same way every other stored read route does.
+**Why `resolve_series`/`series_tags` were sufficient.** The two library methods are
+`pub async` on `SegmentStore` and take the same `SeriesSelector` the existing
+read-path `SelectorQuery` extractor already parses from query parameters. No new
+`weftdb` API was needed: the handler calls `resolve_series` to get the `SeriesId`,
+then `series_tags` to get its `TagSet`, both of which are the same calls
+`resolve_target` (the internal helper) makes on every existing stored read. The handler
+reuses `resolve_target` directly, so the response shape (`{ seriesId, aspect, tags }`)
+is exactly what the existing `tags` field in every stored read body reports.
+**OpenAPI golden.** The golden must be regenerated (`WEFT_UPDATE_GOLDENS=1 cargo test -p
+weft-server --lib openapi`). The coordinator will run this and push onto the branch.

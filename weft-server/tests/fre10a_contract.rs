@@ -182,14 +182,14 @@ fn the_contract_coverage_spans_the_whole_registry() {
 	// surface. A route added anywhere moves one of these counts, and the
 	// file that owns its scope is where its contract gets pinned.
 	let table = build_registry().table();
-	assert_eq!(table.entries().len(), 79, "the registry's whole surface — was 76 before the metadata-repair and rollup-backfill trio (#880)");
+	assert_eq!(table.entries().len(), 80, "the registry's whole surface — was 76 before the metadata-repair and rollup-backfill trio (#880)");
 	let halves: [(Scope, &str); 8] = [(Scope::Probe, "fre10a"), (Scope::Metrics, "fre10a"), (Scope::Compute, "fre10a"), (Scope::Read, "fre10b"), (Scope::Ingest, "fre10b"), (Scope::Declare, "fre10b"), (Scope::Maintain, "fre10b"), (Scope::Backup, "fre10b")];
 	let mut seen = BTreeSet::new();
 	for (scope, _) in &halves {
 		assert!(seen.insert(scope), "each scope is claimed by exactly one half");
 	}
 	assert_eq!(seen.len(), Scope::ALL.len(), "every scope in the frozen table is claimed");
-	let sizes: [(Scope, usize); 8] = [(Scope::Probe, 4), (Scope::Metrics, 5), (Scope::Compute, 17), (Scope::Read, 31), (Scope::Ingest, 4), (Scope::Declare, 1), (Scope::Maintain, 14), (Scope::Backup, 3)]; // the metadata-repair and rollup-backfill trio (#880) joins Maintain, was 11
+	let sizes: [(Scope, usize); 8] = [(Scope::Probe, 4), (Scope::Metrics, 5), (Scope::Compute, 17), (Scope::Read, 32), (Scope::Ingest, 4), (Scope::Declare, 1), (Scope::Maintain, 14), (Scope::Backup, 3)]; // the metadata-repair and rollup-backfill trio (#880) joins Maintain, was 11
 	let mut total = 0;
 	for (scope, size) in sizes {
 		assert_eq!(family(scope).len(), size, "scope {} holds {size} routes", scope.as_str());
