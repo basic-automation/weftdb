@@ -1054,7 +1054,7 @@ fn run_soak(name: &str, seed: u64, duration_secs: u64, ticks: u64, _window_ticks
 	// ingest rows that straddle the expiry cutoff, run sweep + purge, and record
 	// the outcome on the verdict.
 	let ttl_secs = 3600u64;
-	let now_ns = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+	let now_ns = match SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
 		Ok(d) => d.as_nanos().try_into().unwrap_or(i64::MAX),
 		Err(e) => {
 			eprintln!("{PROG}: soak-run: clock error before TTL lane: {e:#}");

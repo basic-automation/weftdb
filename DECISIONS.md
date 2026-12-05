@@ -12238,3 +12238,33 @@ PR whose diff matches the `paths:` filter.
 **Bounds.** 180 minutes is inside the 6 h hard job limit; the job runs on one runner, so the
 only cost is queue time on the weekly schedule leg. No other workflow file is affected
 (`soak.yml:81` at 60 and `ci.yml:265` at 75 are separate legs with different durations).
+
+## 2026-12-05 — #1011 follow-up: fix the unused-SystemTime import that would fail CI `-D warnings` (fix/main-soak-pacing-1011)
+**What was found.** The commit `991b50e` added `SystemTime` to the import
+in `weft-bench/src/main.rs:32` but the only usage at `:1057` used the
+fully-qualified `std::time::SystemTime::now()` instead of
+`SystemTime::now()`, making the import unused. This triggers a warning
+under `+1.95` (and nightly). When composite CI legs run
+`-D warnings` — as the `msrv (1.95)`, the OS test legs, and the crash
+matrix leg all do via `RUSTFLAGS` or `clippy` — the warning becomes a
+compile error, exactly matching the CI failure pattern.
+
+**What was fixed.** Replaced `std::time::SystemTime::now()` on
+`weft-bench/src/main.rs:1057` with the imported `SystemTime::now()`.
+`cargo +1.95 check -p weft-bench --all-targets --locked` now passes
+with zero warnings. All 530 lib tests pass, 64 main tests pass, and
+both integration suites pass.
+
+**Reproduction notes.** `cargo +1.95 check --workspace --all-targets
+--locked` completes cleanly across the whole workspace. The only
+pre-existing flaky test is `sampler_thread_collects_and_stops_promptly`
+which fails under extreme load (load average 16+) on a tight timing
+assertion (`stop waited out the interval`) — it passed 3/3 in isolation
+and 1/1 in the full run. No other CI failures were reproducible.
+
+**crash-soak.sh gate analysis confirmed.** The elapsed-time gate in
+phase 3 correctly fails a pre-v9 report (no `elapsed_secs` key via
+`.get()` → `None` → `elapsed_ok = False`). The tolerance
+`duration_secs / ticks` matches one tick interval, consistent with the
+last tick starting one interval before the planned end. Shell syntax
+passes `bash -n`.
