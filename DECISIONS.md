@@ -12536,3 +12536,24 @@ made three missing paths look like zero-match files, which is what nearly launch
 Remaining chrono work is now #888 (Phase B, `chrono::Duration` inside `weftdb`), #890 (Phase C, 394
 `Instant::now`/`SystemTime::now` matches across 96 files) and #891 (Phase D, blocked by the transitive
 lock), so the queue order set earlier today is unchanged apart from dropping #889 from it.
+
+## 2026-12-05 — the #889 census numbers in `docs/research/chrono-inventory.md` were wrong in three ways, and a fresh-context review caught all three
+
+**Ambiguity.** A corrected census table claimed `355 matches across 88 files` for the wide clock-read
+pattern, split `296 / 48 / 18`, and cited four example files as the non-convertible sites. A reviewer
+working only from the diff disproved the count and the paths. **Choice.** Re-measure everything, then
+state the measurement recipe next to every number instead of asserting a single total.
+**Why.** `git grep -cE 'Utc::now|Utc::today|Local::now|Instant::now|SystemTime::now' HEAD -- '*.rs'` sums
+to **401 across 97 files** on current main (394/96 at the `8604217` snapshot the slice measured), so the
+`355` figure was not reproducible by any pattern; and the split did not sum to its own total (296+48+18 =
+362). The cited files `weftdb/examples/query_examples.rs`, `soa_demo.rs`, `benchmark_quick.rs` and
+`custom_pipeline.rs` **do not exist at any revision** (`git ls-tree -r 8604217 --name-only | grep -c` is 0
+for all four); the real example sites are `weft-orchestration/examples/fanctl_soak.rs:394` and
+`weftdb/examples/capture_rss.rs:37`, both of which subtract a `chrono::Duration` and so are Phase B sites,
+exactly as the section argued but for different files. The per-API rows were also mixing patterns:
+`Utc::now\(` raw is **47**, of which the §3.3.1 classification calls 18 are real calls (**0 production**),
+so the 18 is a classified figure while 47 is a raw one and both now say so. `arrow-array`/`parquet` was
+corrected 60.0.0 → **60.2.0** because #1027 moved the pin, and `chrono::Duration` gained its own count
+(**107 across 21 files**) since it is the largest Phase B block. **Lesson for future census docs:** every
+count in a research doc must name its pattern and its scope, because a bare integer cannot be checked by a
+reader and will drift with the next dependency bump.
