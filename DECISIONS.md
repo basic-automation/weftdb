@@ -12511,3 +12511,28 @@ call-site wiring (in `weft-server/src/stored_interpolate.rs`) is a separate phas
 **Chose.** Correct both to 53 here. The count is derived from the registry, which #880 grew by three `Maintain` routes; the tests enumerate `Read + Ingest + Declare + Maintain + Backup` and the per-scope sizes in the same file were already pinned at their post-#880 values, so 53 is the registry's own number and 50 is the stale half. `main` has carried this failure since #880 merged, so it belongs on the lane whose job is to make `main` green; #1040 will raise it again to its own count when it lands.
 
 **Evidence, not a rebuild.** Run 47651805259 printed `left: 53 / right: 50` at both line numbers on two platforms, and `20 passed; 2 failed` in that test binary, so nothing else in the file disagrees. `rg -n '\b50\b'` finds exactly these two assertions in `fre10b_contract.rs` and none in `fre10a_contract.rs`.
+
+## 2026-12-05 — #889 (CHRONO-1 Phase A) closes with zero production chrono clock reads, and the tracker site list was fiction
+Closed #889 as completed rather than implementing it. A scripted census over `origin/main` (method and
+full table in `docs/research/chrono-inventory.md` §7, appended in this PR) classifies all **48
+`Utc::now`/`Local::now` matches in 22 files** and finds **0 in production code**: 15 inline unit tests,
+2 test-only whole files, 16 integration tests, 12 doc comments, 2 examples, 1 bench. The last shipping
+reads were taken by #1001/#1003 (`weft-server/src/clock.rs`) and, earlier, by `weft-bench/src/clock.rs:11`
+and `weft-tui/src/ui.rs:914`.
+**The judgement call:** close it now instead of briefing the slice the issue described. Its remaining-site
+list names three files that do not exist on `origin/main` (`weftdb/src/sync/peer.rs`,
+`weft-xbench/src/seed_log.rs`, `weftdb/tests/experiment_matrix_fuzz.rs`), so the slice had nothing to
+edit; a census that only counted `mod tests {` blocks also mis-attributed
+`weft-orchestration/src/pattern_fix_test.rs:10` because `#[cfg(test)]` sits on the line above a
+`mod x;` declaration (`weft-orchestration/src/lib.rs:446-449`).
+Closing Phase A does not remove the dependency. `chrono` stays locked transitively through `turso_core`
+0.8.1 and `arrow-array`/`parquet` 60.0.0 — the point of the #791 re-scope — and the `deny.toml` ignore for
+RUSTSEC-2026-0543 stays. What Phase A does remove is the last reason to keep reaching for `chrono` in new
+code: a new clock read in shipping code is now a regression, not a convenience.
+**Operational rules that came out of this:** (1) verify a tracker's file list with `git cat-file -e` /
+`git grep` against current `origin/main` before writing any brief; (2) never redirect a git command's
+stderr to `/dev/null` when the absence of a match is the finding — `git show … | grep …  2>/dev/null`
+made three missing paths look like zero-match files, which is what nearly launched the phantom slice.
+Remaining chrono work is now #888 (Phase B, `chrono::Duration` inside `weftdb`), #890 (Phase C, 394
+`Instant::now`/`SystemTime::now` matches across 96 files) and #891 (Phase D, blocked by the transitive
+lock), so the queue order set earlier today is unchanged apart from dropping #889 from it.
