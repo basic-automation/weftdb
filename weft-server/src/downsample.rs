@@ -60,7 +60,6 @@ use axum::{
 };
 use bigdecimal::{BigDecimal, ToPrimitive};
 use chrono::{DateTime, Utc};
-use crate::clock::now_utc;
 use serde::{Deserialize, Serialize};
 use splimes::{Point, Resolution};
 // The reduction core is the vendor-neutral `weft-reduce` crate — shared with the
@@ -70,7 +69,7 @@ pub use weft_reduce::Aggregation;
 use weft_reduce::{reduce_width, BucketWidth, Fill};
 
 use crate::{
-	error::{self, ApiError, Code, StrictJson, StrictQuery}, interpolate::{InputPoint, InterpolateConfig, ResolutionSpec}, metrics::SharedMetrics
+	clock::now_utc, error::{self, ApiError, Code, StrictJson, StrictQuery}, interpolate::{InputPoint, InterpolateConfig, ResolutionSpec}, metrics::SharedMetrics
 };
 
 /// Request body for `POST /api/v1/downsample`.
