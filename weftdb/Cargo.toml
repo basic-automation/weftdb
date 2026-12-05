@@ -70,6 +70,10 @@ tracing = { workspace = true }
 memmap2 = { workspace = true, optional = true }
 
 [dev-dependencies]
+# `test-util` is what pulls `fake` in: the crate's own unit tests build with
+# `cfg(test)` but without the feature, and a self dev-dependency is the only way to
+# enable it for that target (feature flags are additive per-target in cargo).
+weftdb = { path = ".", features = ["test-util"] }
 csv = { workspace = true }
 criterion = { workspace = true , features = ["html_reports"] }
 tempfile = { workspace = true }
