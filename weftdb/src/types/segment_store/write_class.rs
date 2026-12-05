@@ -7,6 +7,17 @@
 //! thresholds are the audit's best estimate (see the constant citations below)
 //! and may be tuned once the selector is wired.
 
+// `write_class` and its thresholds have no production consumer yet: slice 984b
+// pairs them with the ingest wiring and its integration tests, and the oracle
+// ruling for #984 holds the public surface back until then (a `pub` selector
+// frozen before it is consumed pins the variant names and the meaning of
+// "cardinality" across the #238 freeze). CI runs `cargo check --all-targets`
+// with `RUSTFLAGS: -D warnings` (ci.yml:27), where the private-but-unwired
+// items would otherwise be dead-code errors, so the lint is allowed here with
+// the reason stated rather than by deleting the thresholds the next slice
+// needs. Precedent: `weftdb/src/types/aspect.rs:2009`.
+#![allow(dead_code)]
+
 /// A size class for an ingest batch.
 ///
 /// The class is **advisory only** — a later slice (984b) will wire the selector
