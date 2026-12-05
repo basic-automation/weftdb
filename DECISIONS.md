@@ -12191,3 +12191,22 @@ intervals) is arithmetically stale — 900 × 60 ms is 54 s, not 15 min;
 the paced interval is ~1 s/tick. That comment is left for a follow-up
 edit: workflow files cannot go through the connector push path (403),
 so this PR does not touch `.github/workflows/soak.yml`.
+## 2026-12-05 — #1014's embedded-integrator shutdown recipe, packaging half already satisfied (#1014 docs slice)
+**Context.** Issue #1014 asked for a measured close cost and a documented
+shutdown sequence an embedded integrator (like `omarchy-fancontrol`) can
+follow. The measurement half was delivered by PR #1028
+(`docs/research/close-cost-1014.md`, `weftdb/benches/close_cost.rs`).
+What was missing was the documentation of the pre-exit sequence in
+`docs/operations.md`.
+**Chosen.** The packaging half of #1014 was already satisfied: the
+shipped unit at `packaging/systemd/weft-server.service:105-106` sets
+`TimeoutStopSec=90` with `KillSignal=SIGTERM`, and `docs/operations.md`
+already explains that stop budget at lines 147-152. The gap was the
+embedded-integrator shutdown recipe: the shutdown order (release own
+resources → `close_idle_databases(ZERO)` → exit), the measured close
+cost (flat ~15 µs per handle, ~30 ms for 2,100 handles), the tuning
+knobs, and what a SIGKILL costs on the next start (42 of 50 stores with
+non-empty `-wal` after `kill -9` mid-open). This slice adds that recipe
+as an `## Embedded shutdown recipe` section in `docs/operations.md`,
+between the `## systemd` and `## Container` sections. No code, no
+`config-schema.md` changes, no edits to the shipped unit.
