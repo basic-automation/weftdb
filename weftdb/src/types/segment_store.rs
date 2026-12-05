@@ -4965,6 +4965,28 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn split_segment_unknown_id_returns_typed_store_error() {
+		let dir = TempDir::new().expect("tempdir");
+		let store = SegmentStore::open(dir.path()).await.expect("opens");
+		store.declare("a", &schema()).await.expect("declares");
+		let d = store.seal("a", &schema(), &[10_i64, 20, 30], &[bd("1"), bd("2"), bd("3")]).await.expect("seals");
+		// A segment id the aspect does not hold.
+		let err = store.split_segment("a", d.id + 1000, 25).await.expect_err("unknown segment is refused");
+		let typed = err.downcast_ref::<crate::StoreError>().expect("the error is a typed StoreError");
+		match typed {
+			crate::StoreError::UnknownSegment { aspect, segment } => {
+				assert_eq!(aspect, "a", "the typed error names the aspect");
+				assert_eq!(*segment, d.id + 1000, "the typed error names the segment");
+			}
+			_ => panic!("expected UnknownSegment, got {typed:?}"),
+		}
+		assert!(err.to_string().contains("has no segment"), "the Display text is unchanged: {err}");
+		let count = store.segment_count("a").await.expect("counts");
+		drop(store);
+		assert_eq!(count, 1, "a refused split leaves the store untouched");
+	}
+
+	#[tokio::test]
 	async fn split_segment_preserves_a_paged_nullable_frame() {
 		let dir = TempDir::new().expect("tempdir");
 		let store = SegmentStore::open(dir.path()).await.expect("opens");

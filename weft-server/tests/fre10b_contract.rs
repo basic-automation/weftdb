@@ -312,8 +312,7 @@ fn family_request(entry: &RouteEntry, key: Option<&str>, parquet: &[u8]) -> Requ
 		return post_empty("/api/v1/storage/price/compact?target_rows=10", key);
 	}
 	// The split pass names a segment the seed does not have, so the request
-	// reaches the handler and is refused there: the contract asks only that
-	// the scope gate holds, and #997 will give the refusal a typed code.
+	// reaches the handler and is refused there with the §4 `404 segment_not_found` (#997).
 	if path == "/api/v1/storage/price/split" {
 		return post_empty("/api/v1/storage/price/split?segment=18446744073709551615&at=1", key);
 	}
@@ -354,11 +353,10 @@ fn grafana_query_body() -> serde_json::Value {
 fn expected_pass_status(entry: &RouteEntry) -> StatusCode {
 	match entry.spec.operation_id {
 		"storage_aspect_declare" | "storage_ingest_points" | "storage_ingest_ilp" | "storage_ingest_csv" | "storage_ingest_parquet" => StatusCode::CREATED,
-		"storage_quarantine_release" | "storage_quarantine_purge" | "storage_restore_drill" | "storage_restore_into" => StatusCode::NOT_FOUND,
 		// The contract request above names a segment id the seed never has, and
-		// the library reports that as an unstructured error, so the answer at the
-		// gate is the opaque 500 the split decision pinned (#879, #997).
-		"storage_split_aspect" => StatusCode::INTERNAL_SERVER_ERROR,
+		// the library now reports that as a typed [`StoreError::UnknownSegment`], so
+		// the answer at the gate is the §4 `404 segment_not_found` (#997).
+		"storage_quarantine_release" | "storage_quarantine_purge" | "storage_restore_drill" | "storage_restore_into" | "storage_split_aspect" => StatusCode::NOT_FOUND,
 		_ => StatusCode::OK,
 	}
 }
@@ -396,7 +394,11 @@ async fn check_route_gate(router: Router, entry: &RouteEntry, parquet: &[u8]) {
 			Some(_) => {
 				assert_eq!(status, expected_pass_status(entry), "{name} {label}: past the gate, the handler answers: {body}");
 				if status == StatusCode::NOT_FOUND {
-					assert_eq!(body["code"], "aspect_not_found", "{name} {label}: the missing resource has its §4 code: {body}");
+					if entry.spec.operation_id == "storage_split_aspect" {
+						assert_eq!(body["code"], "segment_not_found", "{name} {label}: the missing segment has its §4 code: {body}");
+					} else {
+						assert_eq!(body["code"], "aspect_not_found", "{name} {label}: the missing resource has its §4 code: {body}");
+					}
 				}
 			}
 		}
@@ -1102,6 +1104,11 @@ async fn refusals_carry_the_contract_codes() {
 	let (status, _headers, body) = send_json(router.clone(), post_empty("/api/v1/storage/backup?label=backup-123", None)).await;
 	assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 	assert_eq!(body["code"], "bad_request", "{body}");
+
+	// A declared aspect with a segment id it does not have: the §4 `404 segment_not_found` (#997).
+	let (status, _headers, body) = send_json(router.clone(), post_empty("/api/v1/storage/price/split?segment=18446744073709551615&at=1", None)).await;
+	assert_eq!(status, StatusCode::NOT_FOUND, "body: {body}");
+	assert_eq!(body["code"], "segment_not_found", "body: {body}");
 
 	// Operator routes naming resources that do not exist.
 	let (status, _headers, body) = send_json(router.clone(), post_empty("/api/v1/storage/restore/drill?label=fre10b-no-such-backup", None)).await;
