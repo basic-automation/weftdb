@@ -5812,6 +5812,7 @@ dependencies = [
  "weft-line-protocol",
  "weft-physical-type",
  "weft-reduce",
+ "weftdb",
  "wide",
 ]
 

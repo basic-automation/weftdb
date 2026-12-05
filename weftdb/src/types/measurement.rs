@@ -1,7 +1,12 @@
 use std::fmt::Display;
 
-use bigdecimal::{BigDecimal, FromPrimitive};
-use chrono::{TimeZone, Utc};
+use bigdecimal::BigDecimal;
+#[cfg(any(test, feature = "test-util"))]
+use bigdecimal::FromPrimitive;
+#[cfg(any(test, feature = "test-util"))]
+use chrono::TimeZone;
+use chrono::Utc;
+#[cfg(any(test, feature = "test-util"))]
 use fake::Fake;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -64,6 +69,7 @@ impl Measurement {
 	}
 
 	/// Generate fake measurement data for testing
+	#[cfg(any(test, feature = "test-util"))]
 	#[must_use]
 	pub fn fake(dataset_id: DatasetId) -> Self {
 		let offset_secs: i64 = fake::Faker.fake();
@@ -119,6 +125,7 @@ impl Measurement {
 	}
 
 	/// Generate a random Measurement for testing
+	#[cfg(any(test, feature = "test-util"))]
 	#[must_use]
 	pub fn random() -> Self {
 		let offset_secs: i64 = fake::Faker.fake();
