@@ -12093,3 +12093,38 @@ that ignore entry, unlike the `chrono` one.
   string — is schema-identical. Also: `cargo-deny -c deny.toml check advisories` and
   `check advisories --locked` are not valid invocations (`-c` collides with `--color`; the subcommand takes no
   `--locked`); the working form is `cd <worktree> && cargo-deny check advisories`.
+
+## 2026-12-05 — Density-adaptive interpolation margin: caller-invoked helper over auto-widening (#985)
+
+**Context.** Issue #985 calls for a density-adaptive interpolation margin so a caller who hits
+`TooManyRows` or `NoSample` on sparse data can widen the read window. The oracle-reviewed design
+(slice B-RES-985A) adds two opt-in helpers `suggest_interpolation_margin` and
+`suggest_interpolation_margin_of` that estimate a symmetric margin from observed non-null density.
+
+**Chosen.** A caller-invoked helper (the two `pub async fn` methods on `SegmentStore`) over three
+rejected alternatives:
+
+- **(a) Auto-widening inside `interpolate_range*`:** Rejected — it would silently turn `NoSample`
+  into extrapolated output and risk unbounded reads (the widened window might still be sparse, or
+  a caller relying on the original bounds would get different data). Must never happen inside
+  `interpolate_range*`, pre- or post-1.0.
+- **(b) Enriching the error payload** (e.g., adding a `suggested_margin` field to
+  `StoredWindowError`): Rejected — breaking under the #238 public-surface freeze. Adding a field
+  to an existing variant is a match-break even on `#[non_exhaustive]` enums when the variant is
+  matched exhaustively.
+- **(c) A `Display`-only change** (e.g., adding density info to the error message text): Rejected
+  — the server layer already says "widen `start`..`end` or `margin`" and library message text is
+  asserted at `interpolate_range.rs:433,457` (now `:433,458`). The caller still has no numeric
+  estimate to work with.
+
+**Consistency with the audit.** `docs/research/write-retry-audit.md` (present on `origin/main` at
+`a9a7d1f`, re-landed `e9c076d`) confirms no density-based extension exists and describes the two
+caps (output grid before read, `MAX_KNOTS` during read). The helpers added here address the
+"adaptive/density-based extension" gap without touching the caps, the server layer
+(`weft-server/src/stored_interpolate.rs`), or any frozen surface. The audit's
+`stored_interpolate.rs:174-190` references mean the file at `weft-server/src/stored_interpolate.rs`,
+not `weftdb` — verified on `origin/main`.
+
+**Scope note.** This phase adds only the helper half of the B-resilience clause; the corresponding
+call-site wiring (in `weft-server/src/stored_interpolate.rs`) is a separate phase. The
+`ROADMAP.md` B-resilience line stays unticked for this clause.
