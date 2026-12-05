@@ -2759,7 +2759,7 @@
   "info": {
     "description": "The weft-server HTTP API, generated from the route registry. This is the contract candidate for the 1.0 beta (FRE-9b): every operation documents its parameters, request body and success response. With authentication on (`WEFT_AUTH=keys`), every route except the probes requires `Authorization: Bearer <key>`; the probes answer anonymously. With authentication off, every route answers anonymously.",
     "title": "weft-server",
-    "version": "1.0.0-beta.1"
+    "version": "1.0.0-beta.2"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -16068,7 +16068,7 @@
         ],
         "summary": "Storage split aspect",
         "tags": [
-          "Storage Reads"
+          "Maintenance"
         ],
         "x-weft-admission-class": "maintenance",
         "x-weft-audit": "attempt_outcome",

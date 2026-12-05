@@ -246,34 +246,52 @@ fn operation_summary(id: &str) -> String {
 	buf
 }
 
-/// Derive a tag from the operation id, grouping operations by API area.
-fn operation_tag(id: &str) -> &'static str {
-	if id.starts_with("get_health") || id.starts_with("get_ready") {
-		"Probes"
-	} else if id == "get_version" {
-		"Version"
-	} else if id.starts_with("get_metrics") || id.starts_with("get_debug") {
-		"Metrics"
-	} else if id.starts_with("storage_") {
-		if id.contains("ingest") {
-			"Ingest"
-		} else if id.starts_with("storage_aspect_declare") {
-			"Declare"
-		} else if id.contains("reconcile") || id.contains("quarantine") || id.contains("squash") || id.contains("compact") || id.contains("fsck") || id.contains("expire") {
-			"Maintenance"
-		} else if id.contains("backup") || id.contains("restore") {
-			"Backup"
-		} else {
-			"Storage Reads"
+/// Derive a tag from the route's declared scope, grouping operations by API area.
+///
+/// Most scopes map directly to a tag. Two scopes need exceptions: [`Scope::Read`]
+/// covers storage reads plus `get_version` and the Grafana datasource API, and
+/// [`Scope::Metrics`] carries `storage_headroom` and the two bench-run reads, which
+/// publish their own tags. Those are pinned by `operation_id` in [`TAG_PINS`] rather
+/// than derived. The pins are not an escape hatch — they are the guard against the
+/// mirror image of the bug this file's classifier fixes. `#1012` was a tag assigned
+/// by guessing at a route's shape; a classifier that derived every tag from scope
+/// alone would silently retire `Benchmarks` (a tag this document publishes) because
+/// `routes.rs:872-873` register both bench reads as `Scope::Metrics`, and would move
+/// `storage_headroom` out of `Storage Reads` the same way (`routes.rs:864` registers
+/// it as `Metrics` too). A published tag may only move by decision, and the tag-set
+/// test fails when it moves, so the decision is forced.
+const TAG_PINS: &[(&str, &str)] = &[("get_version", "Version"), ("list_bench_runs", "Benchmarks"), ("get_bench_run", "Benchmarks"), ("storage_headroom", "Storage Reads")];
+
+/// `operation_tag`'s other `Scope::Read` case: the Grafana datasource API, three
+/// operations under one prefix, all Read, none of them storage reads.
+const GRAFANA_PREFIX: &str = "grafana";
+
+/// Derive a tag from the route's declared scope, grouping operations by API area.
+fn operation_tag(id: &str, scope: Scope) -> &'static str {
+	// The pins are consulted before the scope match, not inside one arm: three of
+	// the four pinned operations are `Scope::Metrics`, so a pin placed in the
+	// `Scope::Read` arm would never be read — which is what the first cut of this
+	// classifier did, and `published_tag_set_is_closed` caught it.
+	if let Some((_, tag)) = TAG_PINS.iter().find(|(pinned, _)| *pinned == id) {
+		return tag;
+	}
+	match scope {
+		Scope::Probe => "Probes",
+		Scope::Metrics => "Metrics",
+		Scope::Compute => "Compute",
+		Scope::Ingest => "Ingest",
+		Scope::Declare => "Declare",
+		Scope::Maintain => "Maintenance",
+		Scope::Backup => "Backup",
+		Scope::Read => {
+			// The Grafana datasource API shares Read scope with the storage reads
+			// but publishes its own tag; see GRAFANA_PREFIX.
+			if id.strip_prefix(GRAFANA_PREFIX).is_some_and(|rest| !rest.is_empty()) {
+				"Grafana"
+			} else {
+				"Storage Reads"
+			}
 		}
-	} else if id.starts_with("interpolate") || id.starts_with("downsample") {
-		"Compute"
-	} else if id.starts_with("grafana") {
-		"Grafana"
-	} else if id.starts_with("list_bench") || id.starts_with("get_bench") {
-		"Benchmarks"
-	} else {
-		"Other"
 	}
 }
 
@@ -427,7 +445,7 @@ fn error_response_entry(status: u16) -> Value {
 fn build_operation(spec: &RouteSpec) -> Value {
 	let annotation = annotation_for(spec.operation_id).expect("every registered operation carries an FRE-9b annotation; add one to annotation_for");
 	let summary = operation_summary(spec.operation_id);
-	let tag = operation_tag(spec.operation_id);
+	let tag = operation_tag(spec.operation_id, spec.scope);
 
 	let mut responses: Map<String, Value> = Map::new();
 	for success in annotation.success {
@@ -2276,6 +2294,82 @@ mod tests {
 					_ => assert_eq!(success, ["200"], "operation `{op_id}` must answer `200` only, got {success:?}"),
 				}
 			}
+		}
+	}
+
+	/// Every route declared with [`Scope::Maintain`] carries the `"Maintenance"`
+	/// tag. Table-driven from the registry — not a hand-maintained list — so a
+	/// maintain route added or renamed cannot come in mis-tagged again.
+	#[test]
+	fn maintenance_routes_are_tagged_maintenance() {
+		let table = build_registry().table();
+		let document = generated();
+		let paths = document["paths"].as_object().expect("the document has a paths section");
+		for entry in table.entries() {
+			if entry.spec.scope != Scope::Maintain {
+				continue;
+			}
+			let methods = paths[entry.path].as_object().unwrap_or_else(|| panic!("path `{}` is not in the document", entry.path));
+			let method_key = match entry.method {
+				Method::GET => "get",
+				Method::POST => "post",
+				_ => panic!("unexpected method for {}", entry.spec.operation_id),
+			};
+			let tags = methods[method_key]["tags"].as_array().unwrap_or_else(|| panic!("operation `{}` has no `tags`", entry.spec.operation_id));
+			let tag_strs: Vec<&str> = tags.iter().map(|t| t.as_str().unwrap_or("?")).collect();
+			assert!(tags.iter().any(|t| t.as_str().is_some_and(|s| s == "Maintenance")), "`{}` has scope `Scope::Maintain` but its tags are {:?}; expected `\"Maintenance\"`", entry.spec.operation_id, tag_strs);
+		}
+	}
+
+	/// The registry may re-scope a route, and that must move the route's tag.
+	/// What it must not do is move the **tag set**: `Benchmarks` and the rest are
+	/// names a consumer filters on, so retiring one is a breaking change to the
+	/// document, not a side effect of an internal `Scope` edit. This pins the set
+	/// closed — adding a tag to `operation_tag` means editing this list, in a diff
+	/// a reviewer sees, and dropping one fails here until the drop is chosen.
+	#[test]
+	fn published_tag_set_is_closed() {
+		const PUBLISHED: &[&str] = &["Backup", "Benchmarks", "Compute", "Declare", "Grafana", "Ingest", "Maintenance", "Metrics", "Probes", "Storage Reads", "Version"];
+		let document = generated();
+		let paths = document["paths"].as_object().expect("the document has a paths section");
+		let mut used: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+		let mut operations = 0usize;
+		for (path, item) in paths {
+			let methods = item.as_object().unwrap_or_else(|| panic!("`{path}` is not an object"));
+			for (method, operation) in methods {
+				if method == "parameters" {
+					continue;
+				}
+				operations += 1;
+				let tags = operation["tags"].as_array().unwrap_or_else(|| panic!("`{path} {method}` has no `tags`"));
+				assert_eq!(tags.len(), 1, "`{path} {method}` carries {} tags, expected exactly one", tags.len());
+				used.insert(tags[0].as_str().expect("a tag is a string"));
+			}
+		}
+		// Every published tag is actually used, so a tag cannot survive here as a
+		// name no route answers to.
+		let table = build_registry().table();
+		assert_eq!(operations, table.entries().len(), "the document answers {operations} operations, the registry registers {}", table.entries().len());
+		for tag in PUBLISHED {
+			assert!(used.contains(tag), "tag `{tag}` is published but no route carries it");
+		}
+		for tag in &used {
+			assert!(PUBLISHED.contains(tag), "tag `{tag}` is on a route but not in the published set");
+		}
+	}
+
+	/// The route the bug was about, and the reads a scope-only classifier would
+	/// otherwise move. Pinned individually so a tag move cannot pass by also
+	/// moving the pin.
+	#[test]
+	fn re_scoped_reads_keep_their_published_tags() {
+		let document = generated();
+		let paths = document["paths"].as_object().expect("the document has a paths section");
+		for (operation_id, want) in [("storage_split_aspect", "Maintenance"), ("storage_headroom", "Storage Reads"), ("list_bench_runs", "Benchmarks"), ("get_bench_run", "Benchmarks")] {
+			// Every method, not just `post`: three of these four reads are `GET`s,
+			// and a lookup limited to `post` reports them as missing.
+			let found = paths.values().filter_map(|item| item.as_object()).flat_map(|methods| methods.values().filter(|operation| operation.is_object())).find(|operation| operation["operationId"].as_str() == Some(operation_id)).unwrap_or_else(|| panic!("`{operation_id}` is not in the generated document"));
+			assert_eq!(found["tags"][0].as_str(), Some(want), "`{operation_id}` must be tagged `{want}`");
 		}
 	}
 }
