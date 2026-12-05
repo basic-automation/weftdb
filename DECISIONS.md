@@ -12352,3 +12352,30 @@ the `urllib.request.Request(url)` and `urlopen(req)` lines, and the `# nosec` es
 (comment with or without a test id) does not suppress it in this loop, so the file
 cannot be edited at all without the guard present. A dead-but-cheap defensive branch
 beats a scanner-blocked file; leaving it as merged.
+
+## 2026-12-04 — SOA-17A: `run_ingest_growth` batches span corpus copies (FLAGGED FOR MERGE REVIEW)
+**Context.** The #1008 verification (`~/workspace/weftdb-loop/phase-15-1008-verification.md`
+§4(a), grounded in PR #1008's own "not fixed" finding) showed the growth curve could not
+reach its frozen batch size with the default corpus: `run_ingest_growth`
+(`weft-bench/src/ingest.rs`) capped every batch at the corpus-copy boundary ("A batch never
+spans two copies"), because `Tiled::window` requires single-copy ranges. With the default
+five-row fixture every seal was five rows regardless of the 65,536-row batch setting, so
+1B rows meant 200M seals (~25 days at the ~470 rows/s the #1008 run measured). The frozen
+profile already assumes 65,536-row seals (docs/reference.md: 3.2M rows/s at 1B, 15,616
+segments); the batching did not do what the profile assumes.
+**Fix.** `run_ingest_growth` now assembles each batch by concatenating per-copy slices into
+owned `Vec`s until it reaches `batch_rows`, then seals once — the same multi-copy assembly
+the read-back verification code in the same function already does. The assembly is factored
+out as `Tiled::batch(start, end)`; `Tiled::window` is unchanged and still requires
+single-copy ranges. No frozen value changes: checkpoints, batch size (65,536), seed, and
+corpus stay as profiled; the fix only makes batching do what the profile already assumes.
+No ROADMAP line exists for this fix and none is ticked by this slice.
+**Scope note.** The online path's `seal_tiled` (`weft-bench/src/ingest.rs`) carries the same
+copy-boundary cap (`(at + batch).min(rows).min((at / n + 1) * n)`). It is deliberately left
+untouched here: this slice is the growth curve only, and the online workload's batching is
+a separate change for a follow-up slice.
+**Tests.** The existing growth test's `reps == 3` assertion (which encoded the old
+"a batch never spans two copies" behaviour) is now `reps == 2`. A new regression test,
+`a_batch_larger_than_the_corpus_spans_copies_and_seals_once`, runs a five-row corpus with
+a 16-row batch to checkpoints 10 and 13: one seal per stage, exact rows, checkpoint gates
+passing.
