@@ -38,6 +38,20 @@ The comparison reports three classes of finding:
    one. A run stamped `soak_schema_version = 0` counts as unstamped and is
    compared, not refused.
 
+## Tick pacing and elapsed wall-clock (SOA-17B)
+
+The soak driver paces its ticks to the clock: tick `i` starts at
+`start + i * (duration_secs / ticks)`, sleeping only the remaining time,
+and the run sleeps out the rest of the planned duration after the last
+tick, so a 900 s / 900-tick nightly actually takes ~15 minutes and a
+36000 s / 36000-tick calibration actually takes ~10 hours. The harness
+records the elapsed wall-clock seconds from start to finish on the run
+record (`SoakRun.elapsed_secs`, soak schema v9), and the report carries
+it in `run.elapsed_secs`. `scripts/crash-soak.sh` phase 3 gates on it:
+elapsed must reach the planned duration within one tick interval, or
+the phase fails. A slow tick is never followed by a catch-up sleep — the
+run falls behind its schedule instead of compounding the delay.
+
 ## What is NOT tested: TTL lane
 
 The soak workflow's honesty section reports SOA-15's TTL lane as

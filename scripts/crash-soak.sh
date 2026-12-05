@@ -25,6 +25,9 @@
 #      read off the SoakReport's R1-R8 rules, not its overall outcome (see
 #      the profiles file: coverage is Insufficient by construction because
 #      the stock soak-run runs no oracle, derived-read, or backup lane).
+#      The soak ticks are paced to the clock (SOA-17B) and the phase also
+#      gates on the report's recorded elapsed wall-clock reaching the
+#      planned duration within one tick interval.
 #   4. Drift: with --baseline, `weft-bench soak-compare` judges metric drift
 #      against the previous calibration's soak report at the frozen
 #      tolerances. Without a baseline this run becomes the baseline and the
@@ -338,25 +341,40 @@ fi
 # The verdict reads the rules, not the report's overall outcome: coverage is
 # Insufficient by construction (the stock soak-run runs no oracle,
 # derived-read, or backup lane), so the overall outcome would fail every
-# calibration. Pass needs R7 Pass and no evaluated rule Fail.
-if ! python3 - "$soak_report" <<'PY' > "$stage/soak/soak-summary.json"
+# calibration. Pass needs R7 Pass and no evaluated rule Fail — and, since
+# SOA-17B, the soak must actually have occupied its planned duration: the
+# report's `run.elapsed_secs` (wall-clock from harness start to finish)
+# must reach `duration_secs` within one tick interval. The tolerance is one
+# interval because the last tick starts one interval before the planned
+# end; a run that paced exactly but was cut at the last tick's start still
+# counts. A report with no `elapsed_secs` (a pre-v9 binary) fails the gate
+# rather than passing on an unmeasured duration.
+if ! python3 - "$soak_report" "$duration_secs" "$ticks" <<'PY' > "$stage/soak/soak-summary.json"
 import json, sys
 doc = json.load(open(sys.argv[1]))
+duration_secs = float(sys.argv[2])
+ticks = int(sys.argv[3])
 rules = {r["id"]: r["outcome"] for r in doc["slo"]["rules"]}
 failed = sorted(rid for rid, outcome in rules.items() if outcome == "fail")
 not_evaluated = sorted(rid for rid, outcome in rules.items() if outcome == "not-evaluated")
-ok = not failed and rules.get("R7") == "pass"
+elapsed = doc["run"].get("elapsed_secs")
+tolerance = duration_secs / ticks if ticks else 0.0
+min_elapsed = duration_secs - tolerance
+elapsed_ok = elapsed is not None and elapsed >= min_elapsed
+ok = not failed and rules.get("R7") == "pass" and elapsed_ok
 print(json.dumps({"ok": ok, "rules": rules, "failed": failed,
                   "not_evaluated": not_evaluated,
+                  "elapsed_secs": elapsed, "duration_secs": duration_secs,
+                  "min_elapsed_secs": min_elapsed,
                   "overall_outcome": doc["slo"]["outcome"],
                   "overall_summary": doc["slo"]["summary"]}, indent=2))
 sys.exit(0 if ok else 1)
 PY
 then
-	echo "crash-soak: phase 3 FAILED: a soak rule failed or R7 did not pass (see $stage/soak/soak-summary.json)" >&2
+	echo "crash-soak: phase 3 FAILED: a soak rule failed, R7 did not pass, or the soak did not occupy its planned duration (see $stage/soak/soak-summary.json)" >&2
 	exit 1
 fi
-echo "crash-soak: phase 3 PASS: R7 passed, no evaluated rule failed (NotEvaluated rules are recorded in the verdict, not counted as passes)"
+echo "crash-soak: phase 3 PASS: R7 passed, no evaluated rule failed, soak elapsed covers its planned duration (NotEvaluated rules are recorded in the verdict, not counted as passes)"
 
 # --- Phase 4: drift against the baseline ----------------------------------
 drift_status="no baseline: this run becomes the baseline; the drift check starts on the next run"
@@ -411,7 +429,7 @@ md = ["# SOA-17 calibration verdict", "",
       f"- seed: `{verdict['seed']}`, corpus sha256 `{corpus_sha[:12]}`",
       f"- growth: {'PASS' if growth['ok'] else 'FAIL'} ({', '.join(str(c) for c in growth['checkpoints'])} rows)",
       "- crash: PASS (every cell green)",
-      f"- soak: R7 {'Pass' if soak['rules'].get('R7') == 'pass' else soak['rules'].get('R7')}, failed: {soak['failed'] or 'none'}, not evaluated: {', '.join(soak['not_evaluated']) or 'none'}",
+      f"- soak: R7 {'Pass' if soak['rules'].get('R7') == 'pass' else soak['rules'].get('R7')}, failed: {soak['failed'] or 'none'}, not evaluated: {', '.join(soak['not_evaluated']) or 'none'}, elapsed: {soak.get('elapsed_secs')}s of {soak.get('duration_secs')}s planned",
       f"- drift: {drift}",
       f"- quiesce: {quiesce} (governor {governor})",
       f"- overrides: {'; '.join(overrides) if overrides else 'none'}",

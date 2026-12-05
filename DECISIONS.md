@@ -12127,3 +12127,67 @@ The pre-implementation record above held without amendment: `409`, `StoreError::
 - The status grouping is one `|`-chain, not a match arm per code: `Self::SchemaConflict | Self::AlreadyExists | Self::Busy | Self::IdempotencyConflict | Self::SegmentNotSorted => StatusCode::CONFLICT`.
 
 **Process, recorded because it changes how slices get briefed from here:** four `parallel-worker` runs on this buildout died at the same wall — `Subagent timed out after 5400000ms` (`fe192cfc…`, `42add58f…`, `d7f135e5…`, and one earlier) — each mid-`cargo`, none leaving a commit or a `## Handoff`. A weft-server test build in a fresh worktree takes over 30 minutes on this box under load, so a 90-minute worker budget is mostly spent compiling, and the "land by minute 60" instruction cannot be honoured when a build is in flight at that point. **Decision: build-heavy slices are no longer delegated.** The coordinator does the edit and the push, and lets CI (19-21 legs, ~25 min) be the compile gate, with at most one local `cargo test -p <crate> --lib` for the assertions that CI reports poorly. Worker slots go to edits that need no build (docs, briefs, inventories) and to reviews.
+## 2026-12-04 — SOA-17B: pace `soak-run` ticks to the clock, record elapsed wall-clock (FLAGGED FOR MERGE REVIEW)
+**Context.** PR #1008's "not fixed" finding (b), verified in
+`~/workspace/weftdb-loop/phase-15-1008-verification.md` §4(b): `run_soak`
+ran `ticks` bare counter increments with no sleep, so the "~10 h" soak
+(36000 s / 36000 ticks) finished in about a second and carried no
+endurance coverage; `SoakConfig.duration_secs` was only validated as >0
+and never enforced; the `SoakReport` carried no wall-clock field at all.
+No ROADMAP line exists for this fix, so nothing is ticked by this PR.
+**What changed.**
+- `run_soak` (`weft-bench/src/main.rs`) paces the tick loop: tick `i`
+  starts at `start + i * (duration_secs / ticks)`, sleeping only the
+  remaining time, and never sleeping past a deadline a slow tick already
+  passed. After the last tick the run sleeps out the remainder of the
+  planned duration (the last tick starts one interval before the end), so
+  the run occupies the full duration. The pacing helpers
+  (`soak_tick_deadline`, `sleep_until`) are unit-tested, including the
+  900 s / 900-tick nightly shape and the 36000 s / 36000-tick
+  calibration shape.
+- The harness records elapsed wall-clock seconds from `start` to
+  `finish`/`abort` on the run record (`SoakRun.elapsed_secs`, f64 seconds;
+  `0.0` for a run that never started and for pre-v9 records, which
+  deserialize via `#[serde(default)]`). The elapsed span includes the
+  TTL lane, which runs after the tick loop and before `finish`. Adding
+  the field moves `SOAK_SCHEMA_VERSION` to v9, on the soak's own version
+  line; `soak-compare` refuses metric-drift comparison across a run
+  schema mismatch (established behaviour — the same as the v8 bump), so
+  the first nightly after this merges compares a v9 report against a v8
+  baseline and reports the mismatch instead of a drift figure. The
+  report carries the field at `run.elapsed_secs`; `docs/soak.md` documents
+  the pacing.
+- `scripts/crash-soak.sh` phase 3 gates on the elapsed time before
+  writing the verdict: `run.elapsed_secs` must reach `duration_secs`
+  within one tick interval, or the phase fails. The tolerance is one
+  interval because the last tick starts one interval before the planned
+  end; a run paced exactly but cut at the last tick's start still counts.
+  A report with no `elapsed_secs` (a pre-v9 binary) fails the gate rather
+  than passing on an unmeasured duration. The elapsed/duration figures
+  are recorded in `soak-summary.json` and in the verdict's soak line.
+**R7-vacuity position (for merge review).** Pacing alone does not make
+the soak verdict meaningful, because R7 passes by construction:
+`run_soak` still passes `progress_new_sealed = ticks * 4` to
+`SoakReport::evaluate`, so `evaluate_r7` computes an average of 4.0
+against a 0.999 threshold and passes for any run. The stock driver
+ingests nothing (NullServer; `docs/soak.md` records that it wires no
+workload lane), so there is no real progress to measure. This slice
+records the honest position rather than wiring a fake source: **R7 as
+evaluated by the stock driver is vacuous, and the soak's value is the
+elapsed-time gate plus the TTL lane plus framework-regression coverage
+(the nightly comparison machinery), not liveness.** Wiring a real
+progress source means a driver that actually ingests and seals — a
+follow-up slice, not this one; until then no calibration verdict should
+be read as liveness evidence, and the phase-3 gate is the elapsed time,
+not R7. (The verification report's option (i), a real progress source,
+is the follow-up; option (ii), this record, is what lands here.)
+**Nightly runtime change.** The nightly (900 s / 900 ticks) now actually
+takes ~15 minutes as its design intent states, instead of seconds. No
+verdict changes: the rules, thresholds, and comparison are untouched.
+The job's 60-minute timeout still fits (build ~5 min + soak ~15 min +
+comparison ~5 min + overhead). Note the workflow's own comment
+(`soak.yml:29,118-119`, "~900 ticks … for ~15 min of soak" at "~60ms"
+intervals) is arithmetically stale — 900 × 60 ms is 54 s, not 15 min;
+the paced interval is ~1 s/tick. That comment is left for a follow-up
+edit: workflow files cannot go through the connector push path (403),
+so this PR does not touch `.github/workflows/soak.yml`.
