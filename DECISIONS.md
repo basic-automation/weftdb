@@ -11954,3 +11954,32 @@ re-briefed run.
 **Verified blast radius: zero.** `split_segment_held` (`maint.rs:991`) is `pub(crate)`, reached only through `split_segment` (`maint.rs:983-988`), whose only production caller is `weft-server/src/maintain.rs:563`; every other caller is a test asserting on the message text (`weftdb/src/types/segment_store.rs:4964` `assert!(err.to_string().contains("out of order"), "error identifies the aspect: {err}")`). That is why the new variant's `Display` must be byte-identical to today's message.
 
 **Recorded risks for the slice.** `clippy::doc_markdown` needs backticks around `segment`/`aspect` in the new doc comments (the crates carry `#![forbid(clippy::pedantic, clippy::nursery, clippy::all)]`); the golden table assertion `assert_eq!(TABLE.len(), 45, …)` at `weft-server/src/error.rs:1156` becomes 46, and the stale comment above it ("The table is the plan's table: 44 codes", `:1153-1154`) is a separate P2 rather than something to fix opportunistically; and #1012 owns `weft-server/src/openapi.rs` in another worktree, so the two slices must not share a worktree or a wave.
+
+### The out-of-order split refusal is a 409, decided before it is built
+
+Issue **#1017**. `split_segment_held` (`weftdb/src/types/segment_store/maint.rs:991`, `pub(crate)`, reached
+only from `split_segment` at `:983`, whose sole production caller is `weft-server/src/maintain.rs:563`) refuses
+an unsorted segment with a bare `anyhow!` at `:999-1000`, so the route answers a redacted **500**. The oracle
+run (`62bf7de3-7ba3-4277-a0f1-ff4a49264f42`) was asked to choose among 409 / 400 / 422 / reuse, and chose
+**`409 Conflict`** with **`Code::SegmentNotSorted`** (`"segment_not_sorted"`) and
+**`StoreError::UnsortedSegment { aspect: String, segment: u64 }`**: `weft-server/src/error.rs:112-119,244` make
+409 the class for valid requests refused by incompatible store state (`SchemaConflict`, `UpsertKeysConflict`,
+`Busy`, `IdempotencyConflict`), `:64-83` reserve 400 for malformed input, and `:124-128` restrict 422 to
+`ResultTooLarge` and `ValueNotRepresentable`. The tempting 400 analogue `SealError::OutOfOrder` (`:1066`) is
+*ingest payload* ordering, not stored-segment state. Chose one new code over reuse because the table's rule is
+one name per condition and `"segment_invalid"` is a deliberately dropped C6 synonym enforced absent by
+`the_dropped_synonyms_stay_dropped` (`:34,:1244`); `Busy` would imply a `Retry-After` (`:117`) and tell clients
+to retry when they must reconcile. Zero OpenAPI diff — 409 is already in `ERROR_STATUSES`
+(`weft-server/src/openapi.rs:42`). Blast radius is zero: no library or HTTP caller matches on the message, and
+the only assertion on the text is `err.to_string().contains("out of order")` at
+`weftdb/src/types/segment_store.rs:4964`, which the new `Display` keeps byte-identical.
+
+Chose **not** to sweep the seven other `anyhow!` sites in `maint.rs` (`:454` syncing I/O, `:569` purge failure
+list, `:657`/`:725`/`:860` backup destination, `:801` snapshot row naming a frame outside `segments/`, `:916`
+`reconcile_segment_held` — that one has no per-segment route), mirroring how #997 was scoped to one refusal
+(`78c33535d`, recorded at `DECISIONS.md:11424-11438`). A slice that types seven refusals at once mixes the
+mechanics of typing with the mechanics of each new code's contract test.
+
+**Recorded deliberately before implementation** so the slice implements a settled decision instead of
+re-deriving it under time pressure, and so a reviewer can check the code against a written contract. If the
+implementer disagrees with 409, they stop and raise it rather than silently choosing 400.
