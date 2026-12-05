@@ -12210,3 +12210,31 @@ non-empty `-wal` after `kill -9` mid-open). This slice adds that recipe
 as an `## Embedded shutdown recipe` section in `docs/operations.md`,
 between the `## systemd` and `## Container` sections. No code, no
 `config-schema.md` changes, no edits to the shipped unit.
+## 2026-12-05 — crash-matrix workflow timeout raised from 120 to 180 (#979)
+**Context.** The `crash matrix` workflow (`.github/workflows/crash-matrix.yml`) set
+`timeout-minutes: 120` at line 49, but the soak it runs has repeatedly needed longer on
+`ubuntu-latest` runners: successful runs measured **1 h 33 m** (run 46797073868, PR #975)
+and **1 h 51 m** (run 46528835636), against **five** cancels at exactly 2 h (runs
+46774189992 / 46701979067 / 46793578817 / 46791315544 / 46791257430, with
+`Terminate orphan process: pid (…) (weft-bench)` in the cleanup tail of job 143164618400).
+A PR check that gates a merge must not be a coin flip.
+Raise `timeout-minutes` from `120` to `180` for all triggers (pull_request, schedule,
+workflow_dispatch). 180 leaves ~57% headroom over the slowest measured success (1 h 51 m
+→ 1.85 × 97 m), the value needed to stop the 2 h cancel being the default outcome for any
+PR whose diff matches the `paths:` filter.
+- **Option 2 (shard the matrix):** requires a knob in `scripts/crash-matrix.sh`, which today
+  has none — the only parameters are `--stage` and `RUSTUP_TOOLCHAIN`. Adding a sharding
+  axis changes the durability matrix itself, which is exactly what the PR check is supposed
+  to characterise.
+- **Option 3 (run a subset on PRs):** same dependency on `scripts/crash-matrix.sh` as
+  option 2; the brief gave it the same rejection for the same reason.
+- **Option 4 (skip soak for docs-only PRs):** needs a path-filter action or a hand-rolled
+  `paths-ignore`, and GitHub's `paths:` cannot distinguish a test-only diff from a
+  production diff. Adding a third-party action is a supply-chain decision for the owner.
+- **Splitting the value by trigger (120 for pull_request, 180 for schedule/workflow_dispatch):**
+  the leg that gates a merge *is* the `pull_request` leg, and the issue's own evidence shows
+  it is the one that cancels. Keeping 120 for PRs preserves the status quo while fixing the
+  scheduled run; the coin-flip on merges would remain.
+**Bounds.** 180 minutes is inside the 6 h hard job limit; the job runs on one runner, so the
+only cost is queue time on the weekly schedule leg. No other workflow file is affected
+(`soak.yml:81` at 60 and `ci.yml:265` at 75 are separate legs with different durations).
