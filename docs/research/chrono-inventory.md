@@ -364,7 +364,33 @@ are now `weft-server/src/clock.rs` (`#1001`, `#1003`), whose `now_utc() -> DateT
 `DateTime::<Utc>::from(SystemTime::now())` and carries a test that it agrees with `chrono::Utc::now()`
 within 100 ms. `weft-bench/src/clock.rs:11` and `weft-tui/src/ui.rs:914` go through `SystemTime` too.
 
-**What is still open is not clock reads.** Monotonic and epoch reads — `Instant::now()`,
+**What is still open is not clock reads.**
+
+Corrected current counts, measured the same way: **18 `Utc::now()` call sites remain repo-wide** — 16
+under `*/tests/` and 2 in `weftdb/examples/` (`query_examples.rs:204`, `soa_demo.rs:201`) — and **0 in
+production**. The wider pattern `Utc::now|Utc::today|Local::now|Instant::now|SystemTime::now` returns
+**355 matches across 88 files**, and the split by what the *call* is is:
+
+| what the call is | matches | where |
+| --- | --- | --- |
+| `Instant::now()` — monotonic | 296 | `weft-bench` harnesses (45 each in `bin/cold_open_matrix.rs` and `bin/phase14_cold_open_matrix.rs`, 32 in `src/matrix.rs`), `weft-server` daemons (32 in `reconcile_daemon.rs`, 16 in `query.rs`), and test deadlines (`weftdb/tests/coordinated_shutdown.rs` 30, `weftdb/tests/wal_wear.rs` 19) |
+| `SystemTime::now()` — epoch | 48 | 33 in `weftdb/src` (28 in `database/mod.rs`, 4 in `backup.rs`), `weftdb/tests/query_bench_load.rs` 4, the rest scattered |
+| `Utc::now()` — chrono clock read | **18** | 16 in `*/tests/`, 2 in `weftdb/examples/`, **0 production** |
+
+Two of the remaining 18 are **not convertible**: `weftdb/examples/benchmark_quick.rs:105` and
+`weftdb/examples/custom_pipeline.rs:155` use `chrono::Duration::seconds(3600)`, i.e. they are Phase B
+(`#888`) sites wearing a clock-read costume.
+
+`weft-orchestration`'s clock reads are **16, not 5** — all 16 are in `#[cfg(test)]` code (`lib.rs` test
+module plus the `mod memory_test;` / `mod pattern_fix_test;` files §3.2 counted as production). Its
+`DateTime<Utc>` surface is Phase C (#890): `weft-orchestration/src/sync/ingest.rs:129,144,153`
+(`pub fn to_iso8601(&self) -> String`, `pub fn from_iso8601(s: &str) -> Result<DateTime<Utc>>`, and a
+`DateTime<Utc>` field) and `weft-orchestration/src/pipeline.rs:2725`
+(`query_probability(&self, &EventID, &SignalType, DateTime<Utc>)`), whose doc example at
+`pipeline.rs:406` still writes `Utc::now()`.
+
+**The reason those 18 are not scheduled yet:** the test and example sites build `DateTime<Utc>` values for APIs that still *take* `DateTime<Utc>`. Converting them now would be cosmetic; they move when Phase C (#890) moves the public type. That is the difference between Phase A being finished and the dependency being gone.
+ Monotonic and epoch reads — `Instant::now()`,
 `SystemTime::now()` — are **394 matches across 96 files**, concentrated in `weft-bench`'s harnesses, the
 `weft-server` daemons and test deadlines: that is Phase C (#890). `chrono::Duration` arithmetic inside
 `weftdb` is Phase B (#888). Phase D (#891, dropping the dependency) stays blocked because `chrono` is
