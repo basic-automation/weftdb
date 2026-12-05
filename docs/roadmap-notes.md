@@ -1437,3 +1437,70 @@ A was rejected, and a pointer to #951 for the code half once #238 lifts.
 
 **Code half deferred to #951** — per-aspect `ManifestFile` entries, new manifest format version, and a restore
 path that recreates aspect subdirectories. Blocked on the #238 surface freeze.
+
+## 2026-12-05 — The crash matrix's wall-clock, and the tagged cells cut to their twins' work (TAG-12, #979)
+
+**Measured from the hosted runs, not guessed.** The 2026-11-17 TAG-12 entry left the matrix's CI
+wall-clock unmeasured. Two `crash matrix` runs of 2026-12-05, read cell by cell from
+`gh run view --log` (each cell line is stamped when its seed finishes; the logs are in this run's
+scratch dir as `crash-matrix-<run>.log`):
+
+| run | build | untagged cells | tagged cells | fault-injection tail | step |
+| --- | --- | --- | --- | --- | --- |
+| 47468471384 | 7.3 min | 20.1 min | 73.1 min (ingest 19.7, compaction 30.1, corrupt 23.3) | 7.9 min | 108.6 of 120 min |
+| 47487947298 | 4.5 min | 12.5 min | 43.5 min | 4.7 min | 65.4 of 120 min |
+
+The tagged cells are 78% of the cell time in both. Each fed every one of its three series
+`--rows` (100,000), so it did three times its twin's ingest and took 3.2–3.9 times as long. #979
+records five runs of 2026-12-01/02 cancelled at exactly 2 h.
+
+**What changed.** `weft-bench --failure-tagged-rows` and `scripts/crash-matrix.sh --tagged-rows`
+(default ⌈rows / 3⌉ = 33,334) give every tagged cell its twin's total work. The reasons, and the
+remedies #979 lists but this does not take, are in `DECISIONS.md` (2026-12-05). If a tagged cell's
+time scales with its rows, the two runs above would have taken about 60 and 36 minutes.
+
+**Local check that the time does scale with the rows** (debug build, one rep, load 27–70, so only
+the ratios mean anything): each tagged cell was timed at 30,000 rows per series and at 10,000, beside its untagged twin at
+30,000. Every cell passed.
+
+| cell | untagged | tagged, 30,000 per series | tagged, 10,000 per series | load (1 min) |
+| --- | --- | --- | --- | --- |
+| kill-ingest | 139 s | 362 s | 93 s | 68 / 69 / 64 |
+| kill-compaction | 215 s | 653 s | 146 s | 70 / 64 / 48 |
+| corrupt-segment | 123 s | 376 s | 79 s | 48 / 27 / 27 |
+
+At full rows per series a tagged cell took 2.6–3.1 times its twin, as on CI. At a third it took
+0.21–0.26 of its full time and 0.64–0.68 of its twin's. The load fell during the run, which
+flatters the later pairs, and the `kill-ingest` pair ran at 64–69 throughout. Evidence:
+`/mnt/deepmem/Development/weftdb-routine/runs/20261205-025747/cells/` (`timings.txt`, one log and
+report per cell). Two earlier attempts are kept in that directory and quoted nowhere: the first ran a
+binary left over from the mutant test (its split cell's series held 13,245 rows, over the 10,000
+cap; `stale-mutant-binary/`), and both it and the second printed load averages in place of times,
+because `bc` is not installed and the empty elapsed field shifted `printf`'s arguments
+(`discarded-bad-timer/`).
+
+**The script now runs on a host with its own target directory.** `scripts/crash-matrix.sh` ran
+`./target/release/weft-bench`, so with `build.target-dir` set (as on DeepThought) it built the
+binary and exited 127; it now asks `cargo metadata`. `--rows 3000 --reps 1 --seeds 1
+--skip-fault-injection` then passed all six cells in 182 s, with every tagged cell holding
+`[1000, 1000, 1000]` (`script-new.log`; `origin/main`'s script: `script-main.log`, exit 127).
+
+**Research: the non-Linux SIGKILL exclusion still stands, for a new reason.**
+[tursodatabase/turso#7480](https://github.com/tursodatabase/turso/issues/7480) closed on
+2026-11-19, when [turso#9770](https://github.com/tursodatabase/turso/pull/9770) ("complete an
+interrupted TRUNCATE checkpoint when the log is empty") merged as `526f501b`. The GitHub compare
+API says that commit is an ancestor of `v0.9.0-pre.8` (2026-12-02) but **not** of `v0.8.4`, the
+stable release cut from its own branch the next day (`diverged`: 36 ahead, 2,991 behind). The
+[v0.8.4 release notes](https://github.com/tursodatabase/turso/releases/tag/v0.8.4) list five fixes
+and none of them is this. The fix is therefore in the 0.9 pre-releases only. This workspace pins
+`turso = "0.8"` (`Cargo.lock`: `turso_core 0.8.1`), so `crash_matrix_tests.rs` keeps excluding
+the SIGKILL cells off Linux. [turso#9749](https://github.com/tursodatabase/turso/issues/9749),
+the passive-checkpoint open failure behind the maintainers' interim advice, is still open (no
+comments; updated 2026-12-02). Re-check when a 0.9.0 stable ships, or if #9770 is backported to
+0.8.x.
+
+**Next (tomorrow).**
+1. Read the first `crash matrix` run after this lands: per-cell times from its log, the job time
+   against the 120-minute cap, then close #979 or reopen the remedy question with the figures.
+2. On a quiet host: `cargo bench -p weftdb --bench latest_read`, then the release-build TSBS-query
+   run over the full file (TAG-12; both still waiting on a quiet host, load 48–69 all of this run).
