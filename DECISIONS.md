@@ -12238,3 +12238,39 @@ PR whose diff matches the `paths:` filter.
 **Bounds.** 180 minutes is inside the 6 h hard job limit; the job runs on one runner, so the
 only cost is queue time on the weekly schedule leg. No other workflow file is affected
 (`soak.yml:81` at 60 and `ci.yml:265` at 75 are separate legs with different durations).
+
+## 2026-12-05 — #1011 follow-up: fix the unused-SystemTime import that would fail CI `-D warnings` (fix/main-soak-pacing-1011)
+**What was found.** The commit `991b50e` added `SystemTime` to the import
+in `weft-bench/src/main.rs:32` but the only usage at `:1057` used the
+fully-qualified `std::time::SystemTime::now()` instead of
+`SystemTime::now()`, making the import unused. This triggers a warning
+under `+1.95` (and nightly). When composite CI legs run
+`-D warnings` — as the `msrv (1.95)`, the OS test legs, and the crash
+matrix leg all do via `RUSTFLAGS` or `clippy` — the warning becomes a
+compile error, exactly matching the CI failure pattern.
+
+**What was fixed.** Replaced `std::time::SystemTime::now()` on
+`weft-bench/src/main.rs:1057` with the imported `SystemTime::now()`.
+`cargo +1.95 check -p weft-bench --all-targets --locked` now passes
+with zero warnings. All 530 lib tests pass, 64 main tests pass, and
+both integration suites pass.
+
+**Reproduction notes.** `cargo +1.95 check --workspace --all-targets
+--locked` completes cleanly across the whole workspace. The only
+pre-existing flaky test is `sampler_thread_collects_and_stops_promptly`
+which fails under extreme load (load average 16+) on a tight timing
+assertion (`stop waited out the interval`) — it passed 3/3 in isolation
+and 1/1 in the full run. No other CI failures were reproducible.
+
+**crash-soak.sh gate analysis confirmed.** The elapsed-time gate in
+phase 3 correctly fails a pre-v9 report (no `elapsed_secs` key via
+`.get()` → `None` → `elapsed_ok = False`). The tolerance
+`duration_secs / ticks` matches one tick interval, consistent with the
+last tick starting one interval before the planned end. Shell syntax
+passes `bash -n`.
+## 2026-12-05 — the claims-registry leg was red because #1022 left the OpenAPI baseline copy stale; synced it (no Rust)
+**Context.** Main has been red on three legs since #1022 merged as `4e4cfb5`: `claims registry`, `msrv (1.95)`, `test (ubuntu-latest)` (plus `test (windows-latest)` on some pushes). CI logs are not retrievable through the connector (`gh run view <id> --log-failed` returns 81 bytes; the `…/actions/jobs/<id>/logs` and `/checks/jobs/<id>/annotations` endpoints 404), so I reproduced the whole `claims registry` job locally in a scratch worktree at `origin/main` `46792db` by running its 17 steps as a script (`/mnt/deepmem/.briefs/run_claim_steps.sh`): 16 pass, one fails — `scripts/ci/test_check_openapi_breaking.py::SmokeTest::test_committed_is_identical_to_baseline`, "baseline and committed spec differ; was the baseline regenerated without updating the copy?".
+**Verified facts.** `compat/openapi/baseline/README.md` defines the baseline as "a byte-identical copy of `../weftdb.json`" and says `scripts/ci/check-baseline-control.py` enforces "(1) the baseline is a byte-identical copy of the committed spec, and (2) the classifier is clean against the base branch's baseline". On main: spec sha `b06a66891810afa4…`, baseline sha `3ab5c7260ec71446…`, and the committed digest `compat/openapi/baseline/weftdb.json.sha256` matches the **baseline**, so the digest step passes while byte-identity does not. Both files say `info.version: 1.0.0-beta.2`. `git show --stat 4e4cfb5 -- compat/openapi/…` shows `baseline/weftdb.json` changed by 10 lines while `weftdb.json` changed by 4 — #1022 was a three-commit stack (`90d760f` → `c2f5a6b` → `a7a5266`) whose tag flips went `Storage Reads → Metrics → Storage Reads`, and the intermediate state leaked into the baseline copy. The goldfish review of #1022 called this leg "pre-existing, not caused by this PR": **that was wrong**, #1022 caused it; the earlier `claims registry` failure predates #1022's own head but is the same test.
+**Decision.** Fix by steps 3–4 of the README's own "Moving the baseline" procedure only: `cp compat/openapi/weftdb.json compat/openapi/baseline/weftdb.json` then `sha256sum … > …weftdb.json.sha256`. Chose that over (a) regenerating the spec with `WEFT_UPDATE_GOLDENS=1`, which would have overwritten the deliberate `beta.2` value, and (b) treating it as a freeze-cut question, because both files already carry `1.0.0-beta.2` — the version bump landed with #1022, so this is a stale copy, not a surface decision. Steps 1, 2 and 5 of the procedure do not apply (no route edit, no regeneration, no new bump), and I did not touch `docs/stability.md` because the freeze-cut date has not moved.
+**Verification.** Re-ran after the copy: `check-openapi-breaking.py` clean, the 47-test openapi-breaking unit suite clean, `check-baseline-control.py --digest-file compat/openapi/baseline/weftdb.json.sha256` clean, and the remaining claims steps unchanged. Pre-existing caveat recorded in #993's entry still holds: `test_check_openapi_breaking.py::test_unreadable_baseline_exits_2` fails when run as root (`chmod 000` does not block root reads); it fails identically on pristine main files, and I ran as non-root so it passed here. No Rust compiled — the diff is two files under `compat/openapi/` plus this entry.
+**Needs human (unchanged from before).** The `msrv (1.95)` leg is a separate break: `Cargo.toml:40` declares `rust-version = "1.95"` and the job runs `cargo check --workspace --all-targets --locked`, while arrow/parquet 60.2.0 (from #1027) declare `rust-version = "1.88"`, so the dependency bump is not the cause; the local 1.95 check is running out-of-band to find the construct. `test (ubuntu-latest)` is the #1011 soak-pacing lane. Also note #1011 merged with 5 red legs because required checks are not enforced on this repo — a human should turn branch protection on, or the loop will keep landing red commits.
