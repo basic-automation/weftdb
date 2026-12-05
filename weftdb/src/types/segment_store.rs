@@ -2134,6 +2134,7 @@ mod read;
 pub mod row_expiry;
 mod seal;
 mod stats;
+mod write_class;
 
 impl SegmentStore {
 	/// The durability class `/ready` reports (design section 2, via the directory
