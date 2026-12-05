@@ -1134,10 +1134,12 @@ async fn refusals_carry_the_contract_codes() {
 	let router2 = app_with_state(AppState::new().with_store(Arc::clone(&unsorted_store)));
 	let (status, _headers, body) = send_json(router2.clone(), post_json("/api/v1/storage/aspects", None, &declare_body())).await;
 	assert_eq!(status, StatusCode::CREATED, "declaration: {body}");
-	unsorted_store.seal("price", &weft_physical_type::AspectSchema::new(PhysicalType::F64, "0".parse().unwrap(), TimeUnit::Seconds), &[30_i64, 10, 20], &["3".parse().unwrap(), "1".parse().unwrap(), "2".parse().unwrap()]).await.expect("seals unsorted");
-	let (status, _headers, body) = send_json(router2, post_empty("/api/v1/storage/price/split?segment=1&at=15", None)).await;
+	let d = unsorted_store.seal("price", &weft_physical_type::AspectSchema::new(PhysicalType::F64, "0".parse().unwrap(), TimeUnit::Seconds), &[30_i64, 10, 20], &["3".parse().unwrap(), "1".parse().unwrap(), "2".parse().unwrap()]).await.expect("seals unsorted");
+	let uri = format!("/api/v1/storage/price/split?segment={}&at=15", d.id);
+	let (status, _headers, body) = send_json(router2, post_empty(&uri, None)).await;
 	assert_eq!(status, StatusCode::CONFLICT, "body: {body}");
 	assert_eq!(body["code"], "segment_not_sorted", "body: {body}");
+	drop(unsorted_store);
 }
 
 /// ROB-18 phase 1 admission, driven over HTTP (FRE-10b, #721).
