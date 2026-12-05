@@ -246,34 +246,31 @@ fn operation_summary(id: &str) -> String {
 	buf
 }
 
-/// Derive a tag from the operation id, grouping operations by API area.
-fn operation_tag(id: &str) -> &'static str {
-	if id.starts_with("get_health") || id.starts_with("get_ready") {
-		"Probes"
-	} else if id == "get_version" {
-		"Version"
-	} else if id.starts_with("get_metrics") || id.starts_with("get_debug") {
-		"Metrics"
-	} else if id.starts_with("storage_") {
-		if id.contains("ingest") {
-			"Ingest"
-		} else if id.starts_with("storage_aspect_declare") {
-			"Declare"
-		} else if id.contains("reconcile") || id.contains("quarantine") || id.contains("squash") || id.contains("compact") || id.contains("fsck") || id.contains("expire") {
-			"Maintenance"
-		} else if id.contains("backup") || id.contains("restore") {
-			"Backup"
-		} else {
-			"Storage Reads"
+/// Derive a tag from the route's declared scope, grouping operations by API area.
+///
+/// Most scopes map directly to a tag. [`Scope::Read`] is the exception: it
+/// covers storage reads plus a few unrelated operations (version, grafana)
+/// that keep distinct tags by operation id.
+fn operation_tag(id: &str, scope: Scope) -> &'static str {
+	match scope {
+		Scope::Probe => "Probes",
+		Scope::Metrics => "Metrics",
+		Scope::Compute => "Compute",
+		Scope::Ingest => "Ingest",
+		Scope::Declare => "Declare",
+		Scope::Maintain => "Maintenance",
+		Scope::Backup => "Backup",
+		Scope::Read => {
+			// Version and Grafana share the Read scope but have distinct
+			// API-surface tags; classify them by operation id.
+			if id == "get_version" {
+				"Version"
+			} else if id.starts_with("grafana") {
+				"Grafana"
+			} else {
+				"Storage Reads"
+			}
 		}
-	} else if id.starts_with("interpolate") || id.starts_with("downsample") {
-		"Compute"
-	} else if id.starts_with("grafana") {
-		"Grafana"
-	} else if id.starts_with("list_bench") || id.starts_with("get_bench") {
-		"Benchmarks"
-	} else {
-		"Other"
 	}
 }
 
@@ -427,7 +424,7 @@ fn error_response_entry(status: u16) -> Value {
 fn build_operation(spec: &RouteSpec) -> Value {
 	let annotation = annotation_for(spec.operation_id).expect("every registered operation carries an FRE-9b annotation; add one to annotation_for");
 	let summary = operation_summary(spec.operation_id);
-	let tag = operation_tag(spec.operation_id);
+	let tag = operation_tag(spec.operation_id, spec.scope);
 
 	let mut responses: Map<String, Value> = Map::new();
 	for success in annotation.success {
@@ -2276,6 +2273,30 @@ mod tests {
 					_ => assert_eq!(success, ["200"], "operation `{op_id}` must answer `200` only, got {success:?}"),
 				}
 			}
+		}
+	}
+
+	/// Every route declared with [`Scope::Maintain`] carries the `"Maintenance"`
+	/// tag. Table-driven from the registry — not a hand-maintained list — so a
+	/// maintain route added or renamed cannot come in mis-tagged again.
+	#[test]
+	fn maintenance_routes_are_tagged_maintenance() {
+		let table = build_registry().table();
+		let document = generated();
+		let paths = document["paths"].as_object().expect("the document has a paths section");
+		for entry in table.entries() {
+			if entry.spec.scope != Scope::Maintain {
+				continue;
+			}
+			let methods = paths[entry.path].as_object().unwrap_or_else(|| panic!("path `{}` is not in the document", entry.path));
+			let method_key = match entry.method {
+				Method::GET => "get",
+				Method::POST => "post",
+				_ => panic!("unexpected method for {}", entry.spec.operation_id),
+			};
+			let tags = methods[method_key]["tags"].as_array().unwrap_or_else(|| panic!("operation `{}` has no `tags`", entry.spec.operation_id));
+			let tag_strs: Vec<&str> = tags.iter().map(|t| t.as_str().unwrap_or("?")).collect();
+			assert!(tags.iter().any(|t| t.as_str().is_some_and(|s| s == "Maintenance")), "`{}` has scope `Scope::Maintain` but its tags are {:?}; expected `\"Maintenance\"`", entry.spec.operation_id, tag_strs);
 		}
 	}
 }
