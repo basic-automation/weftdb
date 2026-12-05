@@ -73,7 +73,6 @@ use axum::{
 };
 use bigdecimal::ToPrimitive;
 use chrono::{DateTime, Utc};
-use crate::clock::now_utc;
 use serde::{Deserialize, Serialize};
 /// The engine's own provenance type: `raw` (the grid point coincides with an input
 /// observation), `interpolated` (strictly inside the observed span) or `extrapolated`
@@ -88,7 +87,7 @@ use weft_line_protocol::TimestampPrecision;
 use weftdb::ValueKind;
 
 use crate::{
-	downsample::wire_value, error::{ApiError, Code, StrictJson, StrictQuery}, metrics::SharedMetrics
+	clock::now_utc, downsample::wire_value, error::{ApiError, Code, StrictJson, StrictQuery}, metrics::SharedMetrics
 };
 
 /// One input sample on the wire.

@@ -6,8 +6,9 @@
 //! but removing chrono from the clock-read path. Phase D (#891) removes the
 //! dependency entirely.
 
-use chrono::{DateTime, Utc};
 use std::time::SystemTime;
+
+use chrono::{DateTime, Utc};
 
 /// Now, as a UTC timestamp. `DateTime::<Utc>::from(SystemTime::now())` and
 /// `chrono::Utc::now()` read the same system clock; going through `SystemTime`
@@ -18,8 +19,9 @@ pub(crate) fn now_utc() -> DateTime<Utc> {
 
 #[cfg(test)]
 mod tests {
-	use chrono::{DateTime, Utc};
 	use std::time::SystemTime;
+
+	use chrono::{DateTime, Utc};
 
 	use super::now_utc;
 
@@ -33,10 +35,7 @@ mod tests {
 		let helper_ns = now_utc().timestamp_nanos_opt().unwrap_or_default();
 		let diff_ns = (chrono_ns - helper_ns).abs();
 		// 100 ms = 100_000_000 ns
-		assert!(
-			diff_ns < 100_000_000,
-			"expected |chrono::Utc::now() - now_utc()| < 100 ms, got {diff_ns} ns"
-		);
+		assert!(diff_ns < 100_000_000, "expected |chrono::Utc::now() - now_utc()| < 100 ms, got {diff_ns} ns");
 	}
 
 	#[test]
@@ -44,9 +43,6 @@ mod tests {
 		let system_ns = DateTime::<Utc>::from(SystemTime::now()).timestamp_nanos_opt().unwrap_or_default();
 		let helper_ns = now_utc().timestamp_nanos_opt().unwrap_or_default();
 		let diff_ns = (system_ns - helper_ns).abs();
-		assert!(
-			diff_ns < 100_000_000,
-			"expected |DateTime::<Utc>::from(SystemTime::now()) - now_utc()| < 100 ms, got {diff_ns} ns"
-		);
+		assert!(diff_ns < 100_000_000, "expected |DateTime::<Utc>::from(SystemTime::now()) - now_utc()| < 100 ms, got {diff_ns} ns");
 	}
 }
