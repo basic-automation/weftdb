@@ -12352,3 +12352,31 @@ the `urllib.request.Request(url)` and `urlopen(req)` lines, and the `# nosec` es
 (comment with or without a test id) does not suppress it in this loop, so the file
 cannot be edited at all without the guard present. A dead-but-cheap defensive branch
 beats a scanner-blocked file; leaving it as merged.
+
+## 2026-12-05 — 984a oracle ruling: strip WriteSelector and make write_class pub(crate)
+Oracle ruling on issue #984 ("B-resilience: size-tiered write selector") said: stage the size-tiered
+write classifier as a `pub(crate)` module in 984a and defer the `SegmentStoreOptions` public surface
+to 984b, because (a) frame cutting, page height and compaction budgets are `weftdb` concerns shared
+by embedded and HTTP callers, (b) issue #238 freezes the public API, and an unconsumed `pub`
+selector would freeze variant names, the threshold shape and the meaning of "cardinality" while
+shipping a silent no-op option, and (c) CI safety: a pure `pub(crate)` module leaves `commit()` /
+idempotency untouched until 984b pairs the wiring with integration tests and per-tier telemetry.
+`ROADMAP.md:215` (B-resilience box) stays unchecked either way.
+### 984b hazards that must be handled when the surface is finally exposed
+(i) `IngestBatch`'s ledger fingerprint at `weftdb/src/types/ingest.rs:28-31` **hashes
+`rows_per_page`**, so compute the fingerprint against the batch's `rows_per_page` **as offered**
+before applying any tier-derived page height, or retries hit `StoreError::IdempotencyConflict`.
+(ii) The equal-timestamp run invariant at `weftdb/src/types/ingest.rs:39` means a smaller tier frame
+target must never split a run of equal timestamps and must let a single oversized row seal.
+(iii) `SegmentStoreOptions` (`weftdb/src/types/segment_store.rs:418`, `impl Default` at `:602`)
+derives **`Copy`** and uses `pub const fn` builders, so the eventual policy field must be `Copy`,
+`#[non_exhaustive]`, default **disabled** (mirror `CheckpointPolicy` / `TransposedPolicy`), parsed
+from `WEFT_WRITE_SELECTOR` in `SegmentStoreOptions::from_env()` and
+`weft-server/src/store_open.rs:86 store_options_from_env()`, with per-tier observability mandatory
+before any post-1.0 default flip — and that `ROADMAP.md:215` stays unchecked.
+
+- `write_class.rs` carries `#![allow(dead_code)]` with the reason inline: the selector is
+  intentionally unwired in 984a, and `RUSTFLAGS: -D warnings` (`.github/workflows/ci.yml:27`)
+  makes the `feature matrix` leg (`cargo check -p weft-physical-type -p weftdb --all-targets
+  --locked`, ci.yml:403) fail on it otherwise. Deleting the thresholds would have removed the
+  tuning inputs 984b needs.
