@@ -46,7 +46,12 @@ jobs:
   crash-matrix:
     name: crash matrix
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    # 180 because the soak has landed between 1:33 and 1:51 on successful
+    # PR runs (run 46797073868 / 46528835636), and the 120 cap cancelled
+    # five PR checks at exactly 2 h (runs 46774189992, 46701979067,
+    # 46793578817, 46791315544, 46791257430).  The merged check must sit
+    # above the slowest measured success, not below it.
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Read the release toolchain
