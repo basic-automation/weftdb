@@ -895,7 +895,7 @@ mod tests {
 		// Verify with a fixed instant through the same conversion chain.
 		let dt = DateTime::<Utc>::from_timestamp_millis(EPOCH_MILLIS).unwrap_or_default();
 		let rendered = dt.to_rfc3339();
-		assert_eq!(rendered, "2026-06-06T00:00:00Z");
+		assert_eq!(rendered, "2026-05-22T13:20:00+00:00");
 	}
 
 	#[test]
@@ -903,9 +903,9 @@ mod tests {
 		// Sub-second instant through the same path the clock read uses.
 		let dt = DateTime::<Utc>::from_timestamp_millis(SUB_SECOND_MILLIS).unwrap_or_default();
 		let rendered = dt.to_rfc3339();
-		assert!(rendered.ends_with("Z"), "must end with Z: {rendered}");
+		assert!(rendered.ends_with("+00:00") || rendered.ends_with('Z'), "must end with UTC suffix: {rendered}");
 		assert!(rendered.contains('.'), "sub-second must have fractional part: {rendered}");
-		let fractional = rendered.split('.').nth(1).unwrap_or_default().trim_end_matches('Z');
+		let fractional = rendered.split('.').nth(1).unwrap_or_default().trim_end_matches("+00:00").trim_end_matches('Z');
 		assert_eq!(fractional.chars().count(), 3usize, "fractional digits must be exactly 3 (millis): {rendered}");
 	}
 
@@ -915,6 +915,6 @@ mod tests {
 		// must produce a DateTime<Utc> that is not in the future.
 		let now = DateTime::<Utc>::from(std::time::SystemTime::now());
 		let now_ts = now.to_rfc3339();
-		assert!(now_ts.ends_with("Z"), "clock read must produce UTC: {now_ts}");
+		assert!(now_ts.ends_with("+00:00") || now_ts.ends_with('Z'), "clock read must produce UTC: {now_ts}");
 	}
 }

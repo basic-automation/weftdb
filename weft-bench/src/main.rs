@@ -29,7 +29,7 @@
 #![allow(clippy::multiple_crate_versions)]
 
 use std::{
-	path::{Path, PathBuf}, process::ExitCode, time::SystemTime
+	path::{Path, PathBuf}, process::ExitCode
 };
 
 use splimes::{Resolution, Spline};
