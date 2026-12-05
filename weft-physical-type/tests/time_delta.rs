@@ -40,7 +40,7 @@ fn range_span_of_a_million_years() {
 	let td = TimeDelta::days(365_000_000).expect("365M days fits i128 ns");
 	match td.num_days() {
 		d if d == days => (),
-		_ => panic!("expected {days} days but got {td.num_days()}"),
+		d => panic!("expected {days} days but got {d}"),
 	}
 }
 
@@ -49,7 +49,7 @@ fn range_utc_span_fits() {
 	// weftdb's DateTime<Utc> defends about ±262,000 years (~95M days), which
 	// must fit without overflow.
 	let days_in_262ky = 262_000 * 365;
-	let td = TimeDelta::days(days_in_262ky).expect("{days_in_262ky} days fits i128 ns");
+	let td = TimeDelta::days(days_in_262ky).expect("262,000 years of days fits i128 ns");
 	assert_eq!(td.num_days(), i128::from(days_in_262ky));
 }
 
@@ -94,7 +94,7 @@ fn millis_round_trip_negative() {
 #[test]
 fn seconds_round_trip_positive() {
 	let v = TimeDelta::seconds(42).expect("42 s fits");
-	assert_eq!(v.num_nanoseconds(), i128::from(42_000_000_000));
+	assert_eq!(v.num_nanoseconds(), 42_000_000_000_i128);
 	assert_eq!(v.num_seconds(), i128::from(42));
 }
 
@@ -107,7 +107,7 @@ fn seconds_round_trip_negative() {
 #[test]
 fn minutes_round_trip_positive() {
 	let v = TimeDelta::minutes(5).expect("5 min fits");
-	assert_eq!(v.num_nanoseconds(), i128::from(5 * 60 * 1_000_000_000));
+	assert_eq!(v.num_nanoseconds(), 5_i128 * 60 * 1_000_000_000);
 	assert_eq!(v.num_minutes(), i128::from(5));
 }
 
@@ -120,7 +120,7 @@ fn minutes_round_trip_negative() {
 #[test]
 fn hours_round_trip_positive() {
 	let v = TimeDelta::hours(3).expect("3 h fits");
-	assert_eq!(v.num_nanoseconds(), i128::from(3 * 3600 * 1_000_000_000));
+	assert_eq!(v.num_nanoseconds(), 3_i128 * 3600 * 1_000_000_000);
 	assert_eq!(v.num_hours(), i128::from(3));
 }
 
@@ -166,7 +166,7 @@ fn negative_truncation_toward_zero() {
 
 	// num_days() on negative partial day: -(12*3600+1)s → 0 days (not -1).
 	let partial = TimeDelta::nanos(-(12_i64 * 3600_i64 + 1_i64) * 1_000_000_000_i64);
-	assert_eq!(partial.num_days(), i128::ZERO, "num_days truncates toward zero for negative partial day");
+	assert_eq!(partial.num_days(), 0_i128, "num_days truncates toward zero for negative partial day");
 }
 
 // ---------------------------------------------------------------------------
@@ -230,7 +230,7 @@ fn checked_mul_overflow() {
 fn checked_mul_ok() {
 	let a = TimeDelta::nanos(1_000_000_000); // 1 second
 	let b = a.checked_mul(5).expect("1s * 5 fits");
-	assert_eq!(b.num_nanoseconds(), i128::from(5_000_000_000));
+	assert_eq!(b.num_nanoseconds(), 5_000_000_000_i128);
 }
 
 #[test]
@@ -271,14 +271,8 @@ fn checked_neg_min_is_none() {
 
 #[test]
 fn checked_neg_ok_and_zero() {
-	assert_eq!(
-		TimeDelta::nanos(-2_500).checked_neg().map(TimeDelta::num_nanoseconds),
-		Some(i128::from(2_500)),
-	);
-	assert_eq!(
-		TimeDelta::ZERO.checked_neg().map(TimeDelta::num_nanoseconds),
-		Some(i128::ZERO),
-	);
+	assert_eq!(TimeDelta::nanos(-2_500).checked_neg().map(TimeDelta::num_nanoseconds), Some(i128::from(2_500)),);
+	assert_eq!(TimeDelta::ZERO.checked_neg().map(TimeDelta::num_nanoseconds), Some(0_i128),);
 }
 
 #[test]
@@ -294,14 +288,8 @@ fn checked_rem_min_by_neg_one_is_none() {
 #[test]
 fn checked_rem_ok_truncates_toward_zero() {
 	// Matches Rust's `%` sign rule: the remainder takes the dividend's sign.
-	assert_eq!(
-		TimeDelta::nanos(-7).checked_rem(4).map(TimeDelta::num_nanoseconds),
-		Some(i128::from(-3)),
-	);
-	assert_eq!(
-		TimeDelta::nanos(7).checked_rem(-4).map(TimeDelta::num_nanoseconds),
-		Some(i128::from(3)),
-	);
+	assert_eq!(TimeDelta::nanos(-7).checked_rem(4).map(TimeDelta::num_nanoseconds), Some(i128::from(-3)),);
+	assert_eq!(TimeDelta::nanos(7).checked_rem(-4).map(TimeDelta::num_nanoseconds), Some(i128::from(3)),);
 }
 
 // ---------------------------------------------------------------------------
@@ -368,7 +356,7 @@ fn try_from_duration_max_nanos() {
 	let dur = Duration::from_nanos(u64::MAX);
 	// u64::MAX fits i128::MAX trivially (i128::MAX > u64::MAX).
 	let td = TimeDelta::try_from(dur).expect("u64::MAX ns fits i128");
-	assert!(td.num_nanoseconds() == i128::from(u64::MAX));
+	assert_eq!(td.num_nanoseconds(), i128::from(u64::MAX));
 }
 
 #[test]
@@ -428,9 +416,15 @@ fn millis_i64_inside_range() {
 
 #[test]
 fn millis_i64_overflow_returns_none() {
-	// ~1.07e11 days produces > i64::MAX milliseconds.
-	let td = TimeDelta::days(10_000_000_000).expect("10B days fits i128");
-	assert!(td.millis_i64().is_none(), "10B days overflows i64 ms");
+	// 107,000,000,000 days is the smallest round day count whose millisecond count
+	// exceeds i64::MAX: 1.07e11 d x 8.64e7 ms/d = 9.2448e18 ms, against
+	// i64::MAX = 9.223372036854775807e18 ms. (The value this test used before the
+	// i128 widening, 10e9 days, is only 8.64e17 ms and fits i64 - it overflowed
+	// back when the backing store was itself an i64 nanosecond count.)
+	let td = TimeDelta::days(107_000_000_000).expect("107B days fits i128 ns");
+	assert!(td.millis_i64().is_none(), "107B days = 9.24e18 ms overflows i64 ms");
+	let huge = TimeDelta::days(i64::MAX).expect("i64::MAX days fits i128 ns");
+	assert!(huge.millis_i64().is_none(), "i64::MAX days is ~8e23 ms, far past i64");
 }
 
 #[test]
@@ -480,9 +474,7 @@ fn display_max() {
 #[test]
 fn display_full_breakdown() {
 	// Compute in i64 / u64 since the values are small, then pass to nanos(i64).
-	let ns = 2_i64 * 86_400_000_000_000_i64 + 3_i64 * 3_600_000_000_000_i64
-		+ 4_i64 * 60_000_000_000_i64 + 5_i64 * 1_000_000_000_i64
-		+ 6_i64 * 1_000_000_i64 + 7_i64 * 1000_i64 + 8_i64;
+	let ns = 2_i64 * 86_400_000_000_000_i64 + 3_i64 * 3_600_000_000_000_i64 + 4_i64 * 60_000_000_000_i64 + 5_i64 * 1_000_000_000_i64 + 6_i64 * 1_000_000_i64 + 7_i64 * 1000_i64 + 8_i64;
 	let td = TimeDelta::nanos(ns);
 	let s = format!("{td}");
 	assert_eq!(s, "2d 3h 4m 5s 6ms 7µs 8ns");
@@ -590,16 +582,13 @@ fn neg_zero() {
 #[test]
 fn zero_is_default() {
 	assert_eq!(TimeDelta::ZERO, TimeDelta::default());
-	assert_eq!(TimeDelta::ZERO.num_nanoseconds(), i128::ZERO);
+	assert_eq!(TimeDelta::ZERO.num_nanoseconds(), 0_i128);
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-const NANOS_PER_MICRO: i128 = 1000;
-const NANOS_PER_MILLI: i128 = 1_000_000;
-const NANOS_PER_SECOND: i128 = 1_000_000_000;
-const NANOS_PER_MINUTE: i128 = 60 * NANOS_PER_SECOND;
-const NANOS_PER_HOUR: i128 = 60 * NANOS_PER_MINUTE;
-const NANOS_PER_DAY: i128 = 24 * NANOS_PER_HOUR;
+// (No local unit constants: every expectation is written as an `i128` literal or
+// computed from the accessors themselves, so a duplicated table of `NANOS_PER_*`
+// here would be dead code that drifts from the crate.)
