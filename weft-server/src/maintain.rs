@@ -792,15 +792,7 @@ pub struct AspectMetadataResponse {
 
 impl From<weftdb::AspectMetadata> for AspectMetadataResponse {
 	fn from(meta: weftdb::AspectMetadata) -> Self {
-		Self {
-			segment_count: meta.segment_count,
-			total_rows: meta.total_rows,
-			total_nulls: meta.total_nulls,
-			total_bytes: meta.total_bytes,
-			unsorted_segments: meta.unsorted_segments,
-			time_range: meta.time_range,
-			value_range: meta.value_range.map(|(lo, hi)| (lo.to_string(), hi.to_string())),
-		}
+		Self { segment_count: meta.segment_count, total_rows: meta.total_rows, total_nulls: meta.total_nulls, total_bytes: meta.total_bytes, unsorted_segments: meta.unsorted_segments, time_range: meta.time_range, value_range: meta.value_range.map(|(lo, hi)| (lo.to_string(), hi.to_string())) }
 	}
 }
 
