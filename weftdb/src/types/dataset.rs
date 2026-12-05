@@ -1,5 +1,6 @@
 use std::{fmt::Display, str::FromStr};
 
+#[cfg(any(test, feature = "test-util"))]
 use fake::{faker::lorem::en::Word, Fake};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -102,6 +103,7 @@ impl Dataset {
 	}
 
 	/// Generate a random Dataset for testing
+	#[cfg(any(test, feature = "test-util"))]
 	#[must_use]
 	pub fn random() -> Self {
 		Self {

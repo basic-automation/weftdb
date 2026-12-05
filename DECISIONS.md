@@ -12352,3 +12352,39 @@ the `urllib.request.Request(url)` and `urlopen(req)` lines, and the `# nosec` es
 (comment with or without a test id) does not suppress it in this loop, so the file
 cannot be edited at all without the guard present. A dead-but-cheap defensive branch
 beats a scanner-blocked file; leaving it as merged.
+
+passes `bash -n`.
+## 2026-12-05 — #1021: cut `fake` from weftdb's runtime dependency graph via feature-gating
+**Goal.** `fake` (v5) was a mandatory runtime dependency that dragged `bigdecimal`/`uuid` fakers
+into every build, while the only consumers are four public data-generator constructors that nothing
+in the workspace actually calls. This moves `fake` behind an optional feature so it is absent from
+production builds and the published crate's default dependency graph.
+**Use sites gated (four constructors in three files).**
+- `weftdb/src/types/measurement.rs:5` `use fake::Fake;` → `:68` `pub fn fake(dataset_id)` → `:123` `pub fn random()`
+- `weftdb/src/types/input_measurement.rs:3` `use fake::Fake;` → `:37` `pub fn random()`
+- `weftdb/src/types/dataset.rs:3` `use fake::{faker::lorem::en::Word, Fake};` → `:106` `pub fn random()`
+  (The issue text omitted `Dataset::random` — this gating covers it the same as the other three.)
+**Cargo.toml shape chosen.**
+- `fake` stays in `[dependencies]` as `optional = true` (following the existing `memmap2` pattern
+  at weftdb/Cargo.toml:66). This is the correct shape because `dep:` references in `[features]`
+  can only reach `[dependencies]`, not `[dev-dependencies]`, and the constructors need to compile
+  both during `test` runs and for downstream consumers that opt in explicitly.
+- A new `test-util` feature in `[features]` lists `["dep:fake"]`, again following the existing
+  `mmap-reads = ["dep:memmap2"]` pattern at `:29`.
+- Each import and constructor is gated with `#[cfg(any(test, feature = "test-util"))]` matching
+  the crate's existing `#[cfg(test)]` style. This ensures `cargo test` (which implicitly enables
+  `test` cfg) still works without passing any feature flag, while production builds and the
+  `--lib` test runs in the feature-matrix job (which pass `--features bitsliced-codec` but not
+  `--features test-util`) skip them.
+**CI feature matrix.** The feature-matrix job (`ci.yml:389`) does NOT enumerate features
+explicitly; it runs `cargo check -p weftdb --all-targets --locked` with default features, then
+spot-tests `bitsliced-codec` and runs `cargo test -p weftdb --lib --locked` without any
+`--features` flag. So `test-util` is not added to any CI matrix row — the `test` cfg branch of
+`#[cfg(any(test, …))]` already covers the workspace `cargo test` run and the `--lib` run both
+reach the constructors during test compilation.
+**No callers found outside weftdb.** `git grep '::random()\|::fake(' -- '*.rs'` outside the three
+definition files returned nothing across the whole workspace. No target outside weftdb needs
+`test-util` enabled.
+**Option 2 (deleting the constructors) stays gated** on an owner decision by the #238 freeze
+owner, per the issue scope agreement. This feature-gating approach is additive and does not
+need that sign-off.
