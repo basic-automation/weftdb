@@ -11795,3 +11795,77 @@ two-slot rule: the third slot stays reserved for the reviewer, which builds noth
 **Context.** The CHRONO-1B worker on PR #1003 timed out after 90 minutes and left three modified, uncommitted files in its worktree (`weft-server/src/clock.rs`, `downsample.rs`, `interpolate.rs`), a local head that did not match the pushed branch sha, and the crate still failing with 29 compile errors in the lib test target.
 
 **Chosen: revive the lane once, with a rewritten 40-minute brief that starts from that checkpoint** instead of re-running the original brief or finishing the slice by hand. The new brief states the inherited state explicitly (keep the three dirty files — they are the predecessor's fixes, do not discard them; reconcile local `5e52da4` against pushed `39c6a6a`), names the already-known diagnosis (test call sites still reference the pre-`clock.rs` chrono names), orders the gate as clippy → test → `+nightly fmt` → commit `-s` → push only after the rebase completes, and requires a `## Handoff` section in untracked `progress.md` at minute 35 so a second revival does not have to rediscover the state. **Consequence:** a timed-out worker's dirty worktree is treated as part of the handoff, and the mid-rebase `git push --force-with-lease` hazard (it prints success while pushing a stale ref) is now written into the brief itself rather than learned again.
+
+## 2026-12-05 — the surface freeze permits a typed not-found variant now; #997 is not a post-rc.1 item
+
+**Context.** `weft-server` answers `500 internal` for an unknown segment id on
+`POST /api/v1/storage/{aspect}/split` because `weftdb/src/types/segment_store/maint.rs:997` reports
+the condition with an unstructured `anyhow::anyhow!`, and `error::classify_typed`
+(`weft-server/src/error.rs:978`) only recognises typed errors. PR #996 pinned that behaviour
+honestly and its commit note, repeated at `weft-server/src/maintain.rs:531`, assumed the fix had to
+wait: "Issue #997 gives the condition a code, after the freeze." Before spending a worker on the
+slice, the coordinator asked the oracle whether adding a published error item is legal while the
+public-surface freeze (#238, `ROADMAP.md:186`) is open until the `rc.1` cut.
+
+**Chosen.** The freeze does not block it, and the note's assumption was wrong. The settled rule in
+this file (`:1049`, `:5375`, `:7966`, and the 2026-12-02 entry landed by PR #993) forbids new
+top-level public items, new `SegmentStore` methods, and changes to exhaustive types, while treating a
+new variant on an already-`#[non_exhaustive]` public enum as semver-additive — which is exactly the
+precedent of `StoreError::UnknownAspect` (`weftdb/src/types/error.rs:209`) inside
+`#[non_exhaustive] pub enum StoreError` (`weftdb/src/types/error.rs:126`). So the slice adds
+`StoreError::UnknownSegment { aspect: String, segment: u64 }` with the existing `Display` text
+preserved, one `classify_typed` arm, and `Code::SegmentNotFound` (`404`, `segment_not_found`) with a
+row in the golden table at `weft-server/src/error.rs:1143` (its length assertion moves 44 → 45).
+The out-of-order refusal at `maint.rs:999` stays a separate condition with its own status decision;
+lumping a missing resource and a caller ordering bug into one variant would make the transport
+unable to tell "reconcile first" from "that id does not exist".
+
+**Consequence.** Two facts about the blast radius were verified rather than assumed, and both
+change how the slice should be judged. First, adding a `404` produces a **zero diff** in
+`compat/openapi/weftdb.json`: `ERROR_STATUSES` (`weft-server/src/openapi.rs:42`) and
+`build_operation` (`:466`) already attach all fifteen error statuses, including `"404"`, to every
+operation. If that file moves at all in the #997 PR, something leaked and the baseline must not be
+regenerated to hide it. Second, the OpenAPI defect on the same route family — issue #1012, the split
+operation tagged `"Storage Reads"` instead of `"Maintenance"` because the `storage_` branch of
+`operation_tag` (`weft-server/src/openapi.rs:262`) lists verbs and omits `split` and `expire` — is
+the change that does move the baseline, and it is deliberately a separate slice so a baseline
+advance never rides along with a runtime error-typing change. There is no public-API snapshot in CI
+to lean on (no `cargo-public-api` leg, no `.api` file, per `:9057`), which is why the freeze rule has
+to be read from the prose in this file rather than from a gate.
+
+## 2026-12-05 — a merged rewrite of a shared research doc supersedes a lane's edit to it (#888)
+
+**Context.** The CHRONO-2B1 lane (#888, PR #994) carried nine lines of edits to
+`docs/research/chrono-inventory.md`: a Phase B split (B1 done, B2 ~29 weftdb sites, B3 ~47
+orchestration sites) and corrected site counts. PR #1002 then rewrote that census on main and merged
+while #994 was still open, so the rebase of #994 conflicted in that one file.
+
+**Chosen.** Resolve in favour of main and drop the lane's delta. The two versions did not disagree
+about a fact — they counted different things: main's census is the version a reviewer verified
+line by line against the tree, while the lane's counts came from a different counting pass, and
+publishing both in one document would hand a future migrator two incompatible site counts for the
+same phase. A lane does not get to keep a research edit once the document it edits has been
+rewritten by a merged slice; the lane's job is the code.
+
+**Consequence.** Main's census now describes Phase B as a single ~25-site step and does not record
+that B1 (the `TimeDelta` type) is merged and that B2/B3 (the call-site migrations) are what remain.
+That gap is real and is worth its own small docs slice against #888 rather than a smuggled-in edit
+on an unrelated branch. The standing rule for rebases is now written into worker briefs: on a
+conflict in a shared research or census document, take main's version, and if the lane still
+believes the dropped content matters, say so in the PR description and open a docs issue.
+
+## 2026-12-05 — gates on `weft-xbench` are out of scope for local and worker verification runs
+
+**Context.** A worker on PR #1001 reported that it could not run any gate on `weft-xbench` because
+that standalone workspace compiles DuckDB from C++ and exceeded five minutes, contributing to its
+timeout.
+
+**Chosen.** Briefs now forbid building, testing or linting `weft-xbench` for a lane whose change
+there is mechanical, and say why: CI's own `weft-xbench lock` leg only checks that the lockfile
+matches, so the crate's compile cost buys nothing on a change of one or two lines. The same briefs
+keep `CARGO_TARGET_DIR=/mnt/deepmem/cargo-target nice -n 19 ... -j 2` and one cargo command at a
+time, because roughly 15 GiB is free while the model runner and two workers are resident.
+
+**Consequence.** A mechanical `weft-xbench` edit is accepted on review-plus-CI evidence rather than
+a local build. The corollary is that a `weft-xbench` change which is *not* mechanical needs its own
+slice with a real build budget, and cannot be verified alongside anything else on this machine.
