@@ -8,6 +8,24 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 
 ## [Unreleased]
 
+### Added
+
+- **`weft-bench --failure-tagged-rows N` sizes each series of a tagged failure test (#979).**
+  `kill-ingest-tagged`, `kill-compaction-tagged` and `corrupt-segment-tagged` write three series,
+  and each was fed `--failure-rows`, so a tagged test did three times the work of its untagged
+  twin. Without the flag nothing changes. A failure report's `input_points` now counts the rows
+  fed across every series: a tagged test fed 100,000 rows per series reported 100,000 and now
+  reports 300,000.
+
+### Changed
+
+- **`scripts/crash-matrix.sh` feeds each series of a tagged cell a third of `--rows` (#979).**
+  The default is `--tagged-rows 33334` beside `--rows 100000`, so every tagged cell does its
+  untagged twin's total work. On the hosted runner the three tagged cells took 78% of the
+  matrix, and the `crash matrix` job took 65 to 109 of its 120 minutes on 2026-12-05 and was
+  cancelled at the cap on 2026-12-01/02. A `--rows` with a k/M/B suffix now needs an explicit
+  `--tagged-rows`.
+
 ## [1.0.0-beta.2] - 2026-12-04
 
 Built on weftdb 0.4.2, whose dictionary save no longer rewrites every pattern on each run (one thread at 100% CPU and growing memory on large stores; see 0.4.2 in CHANGELOG.md).

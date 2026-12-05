@@ -80,7 +80,7 @@ async fn every_failure_at_every_matrix_seed_holds_what_it_acknowledged() {
 	std::fs::File::create(&uci).and_then(|mut f| f.write_all(FIXTURE.as_bytes())).expect("fixture");
 	let corpus = load_uci_corpus(&uci, DEFAULT_UCI_COLUMN, usize::MAX).expect("loads");
 	let profile = IngestProfile::new("it", "global_active_power", 16);
-	let params = FailureParams { uci: uci.clone(), column: DEFAULT_UCI_COLUMN.to_string(), corpus_rows: usize::MAX, rows: 400, reps: 1, compact_to: 200, kill_within: std::time::Duration::from_millis(20), seed: 5, exe: env!("CARGO_BIN_EXE_weft-bench").into() };
+	let params = FailureParams { uci: uci.clone(), column: DEFAULT_UCI_COLUMN.to_string(), corpus_rows: usize::MAX, rows: 400, tagged_rows: None, reps: 1, compact_to: 200, kill_within: std::time::Duration::from_millis(20), seed: 5, exe: env!("CARGO_BIN_EXE_weft-bench").into() };
 
 	let failures = failures_for_platform();
 
@@ -108,7 +108,7 @@ async fn an_empty_seed_list_is_not_a_vacuous_pass() {
 	std::fs::File::create(&uci).and_then(|mut f| f.write_all(FIXTURE.as_bytes())).expect("fixture");
 	let corpus = load_uci_corpus(&uci, DEFAULT_UCI_COLUMN, usize::MAX).expect("loads");
 	let profile = IngestProfile::new("it", "global_active_power", 16);
-	let params = FailureParams { uci: uci.clone(), column: DEFAULT_UCI_COLUMN.to_string(), corpus_rows: usize::MAX, rows: 400, reps: 1, compact_to: 200, kill_within: std::time::Duration::from_millis(20), seed: 5, exe: env!("CARGO_BIN_EXE_weft-bench").into() };
+	let params = FailureParams { uci: uci.clone(), column: DEFAULT_UCI_COLUMN.to_string(), corpus_rows: usize::MAX, rows: 400, tagged_rows: None, reps: 1, compact_to: 200, kill_within: std::time::Duration::from_millis(20), seed: 5, exe: env!("CARGO_BIN_EXE_weft-bench").into() };
 	assert!(run_matrix(&profile, &corpus.timestamps, &corpus.values, corpus.decimal_scale, &params, &[]).await.is_err());
 	assert!(!all_passed(&[]));
 	let _ = std::fs::remove_dir_all(&dir);
