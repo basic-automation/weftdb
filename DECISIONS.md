@@ -12332,3 +12332,23 @@ partition) and depends on `GH_TOKEN` being present.
   ad-hoc.  This was chosen: the archived status of a repo does not change between
   pushes, so a monthly check is sufficient.  The pinning gate itself (`check-action-pinning.py`
   without `--check-archived`) continues to run on every PR as before.
+
+## #995b review follow-up: the archived test now pins its ref (2026-12-05)
+
+`goldfish-reviewer` caught a real gap in `scripts/ci/test_check_action_pinning.py`:
+`test_check_archived_finds_archived` used `archived-org/old-action@v1`, an **unpinned**
+ref, so its exit-1 assertion passed through the *pinning* gate and the mocked
+`urllib.request.urlopen` was never called — the test named the archived check but
+exercised a different code path. Fixed by pinning the fixture ref to a full commit
+SHA; the run now prints `archived-org/old-action is archived: ...@3d3c42e5…` from the
+archived check itself. All 9 tests still pass and `check-action-pinning.py` reports
+`OK: 91 uses: reference(s) checked`.
+
+The reviewer's second note — that the `if not url.startswith("https://api.github.com/")`
+guard in `_check_archived_repos()` is dead code, since the URL is always built from the
+hardcoded `_GITHUB_API` — is **deliberately not applied**. The guard is load-bearing for
+the static-analysis loop: removing it makes bandit report `B310 audit-url-open` on both
+the `urllib.request.Request(url)` and `urlopen(req)` lines, and the `# nosec` escape
+(comment with or without a test id) does not suppress it in this loop, so the file
+cannot be edited at all without the guard present. A dead-but-cheap defensive branch
+beats a scanner-blocked file; leaving it as merged.

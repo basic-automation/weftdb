@@ -204,7 +204,12 @@ jobs:
             self.assertEqual(rc, 0)
 
     def test_check_archived_finds_archived(self) -> None:
-        """Archived repo causes exit 1."""
+        """Archived repo causes exit 1.
+
+        The ref must be a full commit SHA: an unpinned `@v1` ref is rejected by the
+        pinning gate before the archived check runs, so the exit 1 would come from
+        the wrong finding and the mocked API call would never happen.
+        """
         with tempfile.TemporaryDirectory() as tmp:
             workflow_dir = os.path.join(tmp, ".github", "workflows")
             os.makedirs(workflow_dir)
@@ -213,7 +218,7 @@ jobs:
   t:
     runs-on: ubuntu-latest
     steps:
-      - uses: archived-org/old-action@v1
+      - uses: archived-org/old-action@3d3c42e5aac5ba805825da76410c181273ba90b1
 """)
 
             with patch.dict(os.environ, {"GH_TOKEN": "ghp_fake"}, clear=False), \
