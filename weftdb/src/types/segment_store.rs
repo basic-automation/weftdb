@@ -4961,6 +4961,14 @@ mod tests {
 		let count = store.segment_count("a").await.expect("counts");
 		drop(store);
 		assert!(err.to_string().contains("out of order"), "the error names the cause: {err}");
+		let typed = err.downcast_ref::<crate::StoreError>().expect("the error is a typed StoreError");
+		match typed {
+			crate::StoreError::UnsortedSegment { aspect, segment } => {
+				assert_eq!(aspect, "a", "the typed error names the aspect");
+				assert_eq!(*segment, d.id, "the typed error names the segment");
+			}
+			_ => panic!("expected UnsortedSegment, got {typed:?}"),
+		}
 		assert_eq!(count, 1, "a rejected split leaves the store untouched");
 	}
 

@@ -1127,6 +1127,19 @@ async fn refusals_carry_the_contract_codes() {
 	assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{body}");
 	assert_eq!(body["code"], "method_not_allowed", "{body}");
 	assert_eq!(headers[header::ALLOW], "GET, POST", "both verbs the path serves: {body}");
+
+	// An unsorted segment: the §4 `409 segment_not_sorted` (#1017).
+	let dir2 = tempfile::tempdir().expect("tempdir");
+	let unsorted_store = Arc::new(weftdb::SegmentStore::open(dir2.path().join("store")).await.expect("store opens"));
+	let router2 = app_with_state(AppState::new().with_store(Arc::clone(&unsorted_store)));
+	let (status, _headers, body) = send_json(router2.clone(), post_json("/api/v1/storage/aspects", None, &declare_body())).await;
+	assert_eq!(status, StatusCode::CREATED, "declaration: {body}");
+	let d = unsorted_store.seal("price", &weft_physical_type::AspectSchema::new(PhysicalType::F64, "0".parse().unwrap(), TimeUnit::Seconds), &[30_i64, 10, 20], &["3".parse().unwrap(), "1".parse().unwrap(), "2".parse().unwrap()]).await.expect("seals unsorted");
+	let uri = format!("/api/v1/storage/price/split?segment={}&at=15", d.id);
+	let (status, _headers, body) = send_json(router2, post_empty(&uri, None)).await;
+	assert_eq!(status, StatusCode::CONFLICT, "body: {body}");
+	assert_eq!(body["code"], "segment_not_sorted", "body: {body}");
+	drop(unsorted_store);
 }
 
 /// ROB-18 phase 1 admission, driven over HTTP (FRE-10b, #721).
