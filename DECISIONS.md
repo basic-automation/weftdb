@@ -11629,3 +11629,137 @@ signature, not from the spelling of the identifier. Both this repo's chrono cens
 DECISIONS entries inherited one over-count because of that, and the error then propagated into a
 brief, then into a worker's commit message, then into a review. Rule now written into the census
 text itself: name the crate-qualified type next to every counted site.
+
+## Superseding note on the 2026-12-02 coordinator entry (its sections A, B and C)
+
+That entry landed as #983 (`1b5f8dc`). Four days of outcomes, recorded so the entry is not read as
+still-open:
+
+- **A is resolved.** #990 (`f904e78`) taught `scripts/ci/check-baseline-control.py` to accept a baseline
+  move that `scripts/ci/test_check_openapi_breaking.py` classifies as non-breaking. PR #975 closed
+  unmerged; the route it was blocked on landed as #996 (`65f8d96`), which moved the baseline the
+  now-green way and bumped no version.
+- **B is no longer parked.** The owner unblocked SOA-17 on 2026-12-02; the calibration machinery merged as
+  #1004 (`73c6af8`) — `scripts/crash-soak.sh` plus the pinned acceptance profiles — and `ROADMAP.md:160`
+  is deliberately still unticked because the ~10 h calibration run on `/mnt/weftbench` has not happened.
+- **C's chosen next slice ran.** The write-retry evidence audit merged as #986 (`e9c076d`,
+  `docs/research/write-retry-audit.md`), and its verdict parked #984/#985 as `Needs human` under the #238
+  freeze (#993, `f85ddee`). What remains of B-resilience is the size-tiered write selector and the
+  density-adaptive window extension, both still freeze-gated.
+
+## 2026-12-04 — coordinator decisions: a contribution gate that is dead on every PR and fixable only by an admin, a review P1 promoted to a slice, and three tooling judgments
+
+### A. `Contribution terms` fails at startup on every pull request; nothing in this repo can fix it — Needs human
+
+**Ambiguous.** Since 2026-12-03T00:52Z, `.github/workflows/contribution-terms.yml` ends
+`conclusion: startup_failure` on 23/23 `pull_request_target` runs, across every branch in the repo
+(`loop/*`, `phase15/*`, `release/*`, `p16/*`, `routine/*`, `claude/*`), and it is still failing on the
+latest pushes. The failure produces no diagnostics at all: `runs/<id>` has `"error": null`,
+`runs/<id>/jobs` is `total_count: 0`, `runs/<id>/logs` is **HTTP 404**, and the head commit's
+`check-runs` list contains no check run for this workflow. Issue #995 asks which of four causes it is.
+
+**What the evidence rules out.** Not a YAML or semantic parse error: 2 `issue_comment` runs of the *same
+file* in the same window reached `conclusion: skipped`, which requires the run to start and the jobs' `if:`
+to skip them. Not the branch or the PR: it is uniform across every branch. Not a repo-wide Actions outage:
+`CI`, `Host install`, `Container`, `crash matrix`, `Release` and `benchmark regression` all schedule jobs in
+the same window. Not the pins: `actions/checkout@3d3c42e5…` (v7.0.1) resolves by API and is the same pin
+`ci.yml` uses in 17 places on legs that pass, and `contributor-assistant/github-action@ca4a40a7…`
+(v2.6.1) resolves too — its `action.yml` says `runs.using: node20`, so this is not the Node16 runtime
+sunset. And nothing in this repo changed: the workflow file was last touched by `a76cfcf` (2026-11-14) and
+both pins date from `82d8891` (2026-10-13). `actionlint` is green on the main copy.
+
+**The one external fact that lines up.** `contributor-assistant/github-action` is now `archived: true`
+(`pushed_at: 2026-03-23`) and v2.6.1 is its newest tag, so there is no newer version to re-pin to. It is
+the only non-GitHub action in this workflow, and the `cla` job is `if: needs.dco.outputs.satisfied !=
+'true'` — which is why the failure also appears on PRs where every commit is signed off and that job would
+never have run.
+
+**Chosen: report, do not repair.** I posted the elimination on #995
+(`https://github.com/basic-automation/weftdb/issues/995#issuecomment-7427550803`) with a 10-second
+experiment for someone with org admin (delete the `cla` job's `uses:` step on a throwaway branch and see
+whether jobs appear), and I am not changing the contribution-terms workflow myself: that file defines the
+DCO-or-CLA terms under which this project takes code, which is a legal-adjacent owner decision, not a CI
+fix. It is also not a purely mechanical fix available to me — the DCO half is already repo-local
+(`scripts/contrib/dco_check.py`, plus the `contribution-terms checker` leg in `ci.yml`, which passes on
+these same heads), while the third-party action owns the CLA signature flow: `signatures/cla/v1.json` on
+the `cla-signatures` branch, the sign-comment UX, and the CLA text pinned by the protected `cla-v1` tag.
+Dropping it means contributions can satisfy the terms only by DCO sign-off unless the CLA flow is
+reimplemented, which is a policy change.
+
+**Consequences.** Until an admin looks at Settings → Actions → General (the approved-actions/allowlist
+state, or the fork-PR-workflow restrictions), the gate enforces nothing for anyone, and every PR carries a
+red X that a human has to learn to ignore. It does not block merges: branch protection does not require it,
+and #1004, #1006, #1007 and #996 merged while it was red. Tracked under Needs human.
+
+### B. #996 merged on `OK with notes`; the reviewer's P1 became issue #1012 rather than a hotfix
+
+**Ambiguous.** The goldfish review of #996 (`POST /api/v1/storage/{aspect}/split`, issue #879) returned
+`OK with notes`: all eight acceptance items met, CI green with the one known `crash matrix`/macos
+cancellation (#979). Its P1 is a real defect in the published spec — `operation_tag(id)`
+(`weft-server/src/openapi.rs:250`) gives `"Maintenance"` only to ids containing `reconcile`, `quarantine`,
+`squash`, `compact`, `fsck` or `expire` (`openapi.rs:262`), so `storage_split_aspect` falls through to
+`"Storage Reads"` (`openapi.rs:267`) even though `routes.rs:970` declares it `Scope::Maintain` and
+`AdmissionClass::Maintenance`. Confirmed on the merged head: the spec at `65f8d96` reports
+`['Storage Reads']` for that operation.
+
+**Chosen: merge, then slice.** Protocol is merge on `OK with notes` with CI green, and record P1 findings as
+follow-up work, so the route landed and the tag fix is issue #1012 — including the better fix the review
+motivated: stop substring-matching operation ids and group by the scope the route table already declares
+(`RouteSpec::stable(...)` at `routes.rs:970`, reachable through the same `by_operation(...).spec.scope`
+lookup `routes.rs:1049` asserts), because a hand-maintained substring list mis-groups every maintenance
+verb someone forgets to add. A hotfix in the same breath as the merge would have buried that: the defect is
+the list, not the one missing word. #1012 asks for a table-driven test over every `Scope::Maintain` route so
+the class cannot recur.
+
+**Consequences.** `ROADMAP.md:212` (B-rest) stays unticked — #880 and #881 have not landed, and #996's own
+entry says so. The mis-tagged operation is on `main` and in the moved baseline until #1012 lands; a tag is
+not a signature, so the #238 freeze is not the reason to wait.
+
+### C. Rebase policy for my lanes: union-resolve `DECISIONS.md`, and never push a branch ref mid-rebase
+
+**Ambiguous.** Four of my lanes (`loop/idle-close-992`, `loop/docs-chrono-census`,
+`loop/chrono1a2-bench-clocks`, `loop/chrono2b1-timedelta`) went `CONFLICTING` as main moved under them, and
+every conflict is in `DECISIONS.md`, where each PR only appends its own entry.
+
+**Chosen: strip the conflict markers and keep both sides** — upstream's block first, then the lane's
+appended entry — rather than taking one side or rewriting the entries. `DECISIONS.md` is append-per-PR, and
+the standing invariant that a worker PR must show **0 deletions** in
+`git diff --numstat origin/main..HEAD -- DECISIONS.md` is only satisfiable by a union. After `#998` and
+`#1002` went through this: `43 0 DECISIONS.md` and `34 0 DECISIONS.md` respectively.
+
+**A hazard worth recording.** While a rebase is mid-flight, `git push --force-with-lease origin <branch>`
+pushes the branch *ref*, which git has not updated yet — so it silently pushes the pre-rebase state and
+looks like success. That happened on `loop/idle-close-992`: the push printed `PUSHED` while the rebase still
+had 3 commits to apply, and `git ls-remote` showed the remote unchanged at `86d884d`. No damage, but the
+only safe form is to push after `git rebase` reports completion, and to confirm the new SHA with
+`git ls-remote`. Pushed heads now: `loop/docs-chrono-census` `f49f0f0`, `loop/idle-close-992` `6a10d77`.
+
+### D. `weftdb/src/types/database/mod.rs:430`: the tool says a lock is held across an await; it is held across awaits on purpose
+
+**Ambiguous.** pi-lens flags the rebased idle-close branch at `weftdb/src/types/database/mod.rs:430` with
+"Lock guard may be held across await", and the remediation text it prints is JavaScript-shaped
+(`Promise.withResolvers`, `AbortSignal.timeout`), which is the wrong frame for a Rust async-mutex critical
+section.
+
+**Chosen: no change.** `let mut cache = CONNECTION_DATABASES.lock().await;` is deliberately held across
+`Builder::new_local(db_path).build().await?`, `configure_database_for_mvcc(...).await?` and
+`tokio::task::yield_now().await`, and released by `drop(cache)` before returning. That is the critical
+section that serializes cold opens of the same path — the code's own comment says so — and a tokio
+`MutexGuard` held across an await is legal by design. Releasing before the awaits would reintroduce the
+double-open the `WIREFRAMED`/`first_open_of` logic in the same function exists to settle. The structure
+predates the idle-close work, so it is not this lane's to "fix", and the tool's rule targets a JS idiom it
+cannot see correctly here. Logged so a future run does not treat the flag as a finding.
+
+### E. Two workers stay the policy, but this box decides when the second one starts
+
+**Ambiguous.** The working rule is two `parallel-worker`s at once; `free -h` on this box now shows 124 GiB
+total, 109 used, 15 available, with the local model runner holding ~54 GiB RSS and two rust-analyzers ~3.6
+GiB each.
+
+**Chosen: keep one cargo-building worker at a time, and review before launching the next.** #1003's worker
+holds the weft-server build; the second brief (`.briefs/chrono-stale-lanes.md`, lanes #1001 #1002 #994) is
+written and waits for that build to finish rather than racing it for RAM. Both briefs pin
+`CARGO_TARGET_DIR=/mnt/deepmem/cargo-target nice -n 19 … -j 2`, one cargo command at a time, and I do no
+workspace builds myself while a worker is compiling. This is a scheduling constraint, not a change to the
+two-slot rule: the third slot stays reserved for the reviewer, which builds nothing.
+
