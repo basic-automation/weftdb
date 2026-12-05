@@ -934,6 +934,7 @@ fn register_storage_read_routes(routes: &mut Routes) {
 	routes.route(Method::GET, "/api/v1/storage/{aspect}/value-points", RouteSpec::stable(Scope::Read, Audit::None, false, AdmissionClass::Query, "storage_value_points"), get(storage::storage_value_range_json));
 	routes.route(Method::GET, "/api/v1/storage/{aspect}/stats", RouteSpec::stable(Scope::Read, Audit::None, false, AdmissionClass::Query, "storage_aspect_stats"), get(storage::storage_aspect_stats));
 	routes.route(Method::GET, "/api/v1/storage/{aspect}/schema", RouteSpec::stable(Scope::Read, Audit::None, false, AdmissionClass::Query, "storage_aspect_schema"), get(storage::storage_aspect_schema));
+	routes.route(Method::GET, "/api/v1/storage/{aspect}/series", RouteSpec::stable(Scope::Read, Audit::None, false, AdmissionClass::Query, "storage_series_resolve"), get(storage::storage_resolve_series));
 }
 
 /// Point writes, one route per wire format. Mutating, so audited;
@@ -1018,7 +1019,7 @@ mod tests {
 
 	/// Every registered route is one the pre-SEC-3 router served: the
 	/// registry must not lose (or invent) a route in the move. The count
-	/// is 76 method routes over 68 path templates (75/68 before B-REST-2
+	/// is 77 method routes over 69 path templates (76/68 before B-REST-4
 	/// added `POST /api/v1/storage/{aspect}/split`, 74/68 before B-REST-1
 	/// added `POST /api/v1/storage/{aspect}/expire`, 73/67 before #213 added
 	/// `POST /api/v1/storage/restore/into`, 72/66 before ROB-17 added
@@ -1031,11 +1032,11 @@ mod tests {
 	#[test]
 	fn registry_covers_the_whole_surface() {
 		let table = build_registry().table();
-		assert_eq!(table.entries().len(), 76, "the registry must carry every route the old lib.rs chain served");
+		assert_eq!(table.entries().len(), 77, "the registry must carry every route the old lib.rs chain served");
 		let mut operations: Vec<&str> = table.entries().iter().map(|entry| entry.spec.operation_id).collect();
 		operations.sort_unstable();
 		operations.dedup();
-		assert_eq!(operations.len(), 76, "operation ids are unique");
+		assert_eq!(operations.len(), 77, "operation ids are unique");
 		// Every scope in the frozen table is used by at least one route:
 		// an unused scope in a frozen table is a scope nobody can hold.
 		for scope in Scope::ALL {
@@ -1064,7 +1065,7 @@ mod tests {
 		let document = table.openapi_document();
 		assert_eq!(document["openapi"], "3.1.0");
 		let paths = document["paths"].as_object().unwrap();
-		assert_eq!(paths.len(), 70, "one path item per template");
+		assert_eq!(paths.len(), 71, "one path item per template");
 		let health = &paths["/health"]["get"];
 		assert_eq!(health["operationId"], "get_health");
 		assert_eq!(health["x-weft-scope"], "probe");
