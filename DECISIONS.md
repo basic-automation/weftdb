@@ -12314,3 +12314,21 @@ maintainer has not responded. Using the SHA-pinned archived action is the status
 is already broken. Switching to a different CLA solution (e.g.
 `FraiseHQ/cla-gate-action`) would change the workflow's behaviour and output format,
 which is out of scope for a regression fix.
+
+passes `bash -n`.
+## 2026-12-05 — archived-action guard is a scheduled workflow, not a PR gate (#995)
+**Context.** Slice 995b adds an `--check-archived` flag to `check-action-pinning.py`
+that calls the GitHub API for every unique `owner/repo` referenced in workflow files.
+This is a network call that can fail for transient reasons (rate-limit, network
+partition) and depends on `GH_TOKEN` being present.
+- **Option 1 (PR gate):** run `--check-archived` in the `claims` job of `ci.yml` alongside
+  `check-action-pinning.py`.  Rejected because a transient API failure would block every
+  PR merge, and every push would re-check all repos even when the only diff is unrelated.
+  The cost (N workflow files × M unique repos per push) does not scale.
+- **Option 2 (scheduled + manual):** a separate workflow
+  `.github/workflows/action-archived-check.yml` runs monthly on a cron schedule and
+  supports `workflow_dispatch` for on-demand checking.  The `--check-archived` flag
+  is tested in CI as a unit test (mocked HTTP), and the flag can be used locally or
+  ad-hoc.  This was chosen: the archived status of a repo does not change between
+  pushes, so a monthly check is sufficient.  The pinning gate itself (`check-action-pinning.py`
+  without `--check-archived`) continues to run on every PR as before.
