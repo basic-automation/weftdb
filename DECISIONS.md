@@ -11467,3 +11467,45 @@ manifest too or the purge leaves a privately pinned chrono behind.
 **Test-file consequences.** `tests/time_delta.rs` had never compiled on the pinned toolchain either: `i128::ZERO` is not an associated constant; `i128::from(42_000_000_000)` and `i128::from(5_000_000_000)` fall back to `i32` for the bare literal (out of range) and `i128::from(5 * 60 * 1_000_000_000)` and `i128::from(3 * 3600 * 1_000_000_000)` are compile-time `i32` overflow — those expectations are now `i128` literals; `panic!("… {td.num_days()}")` is not a valid inline format argument; two nursery/pedantic findings (`literal_string_with_formatting_args` on `.expect("{days_in_262ky} days fits i128 ns")`, and `assert!` used with `==`); six `NANOS_PER_*` constants in the test file were dead code. `millis_i64_overflow_returns_none` built `TimeDelta::days(10_000_000_000)`, which is 8.64e17 ms and fits `i64` — a leftover of the pre-widening `i64` store; its own comment already had the right order of magnitude (1.07e11 days x 8.64e7 ms/d = 9.2448e18 ms > `i64::MAX` = 9.2234e18), so the test now uses 107,000,000,000 days and adds an `i64::MAX`-days case.
 
 **Lesson.** A lane whose legs have never gone green on the pinned toolchain is not "failing only on flaky legs": reproduce locally with `+1.99.0` (and `+nightly fmt`) on the crate the lane touches before calling a rebase finished. Reading CI logs also needs `gh api --allow-escape-sequences …/logs`, because `gh run view --log` silently drops ANSI-coloured lines.
+## 2026-12-03 — IDLE-992: re-verify connection-pool recency under the pool lock when sweeping idle files (PR #998)
+## 2026-12-02 — #992: the idle sweep closed a file that had just been used, and the test window measured the scheduler
+
+### Symptom
+`a_file_used_through_a_clone_is_not_swept` fails ~1/702 lib tests on `windows-latest` (run 46980162743, attempt 1) with `assert!(..., "a busy file was swept")`.
+
+### Root cause (two independent halves)
+1. **TOCTOU in the sweep.** `sweep_idle` filtered candidates with `conn_pool::used_within(...)` and then removed them without re-checking; `checkout` stamps `last_checkout` **outside** the `POOLS` lock (`weftdb/src/types/database/conn_pool.rs:279`), so a checkout landing between the filter and the removal was invisible. The stamp ordering was `Relaxed` on both sides.
+2. **The test measured the scheduler, not the invariant.** `sweep_one` awaits the process-wide `CONNECTION_DATABASES` async mutex, which other tests hold across cold opens (`Builder::new_local(...).build().await`), five pragma awaits (`weftdb/src/types/database/connection.rs:111-141`) and a `yield_now().await` while holding it. On a saturated Windows runner that wait exceeds the test's 200 ms window.
+
+### Fix
+- **New `pub(crate) fn unregister_if_idle`** (`conn_pool.rs:248-281`): re-checks `last_checkout` under the `POOLS` lock with `Acquire` ordering, leaves refcounts untouched when a recent checkout happened, decrements the refcount when `entry.0 > 1`, otherwise removes the entry and closes the pool.
+- `checkout` stores `last_checkout` with `Release` ordering.
+- `sweep_idle` re-verifies each candidate with a fresh `Instant::now()` through `unregister_if_idle`, returning an accurate `closed` count.
+- All `idle_close_tests` widened from 200/300 ms to 2 s/2.2 s with a doc comment explaining the scheduler-jitter origin.
+
+### Rejected alternatives
+- `#[serial]` does not serialize against the ~700 unannotated tests in the lib suite.
+- Live-handle / strong-weak counting would sweep mid-burst because zero connections are checked out between two clone transactions.
+- A 100-round stress loop in CI re-adds scheduling jitter.
+
+### Public-API discipline
+`unregister_if_idle` is `pub(crate)`, no new public items, no signature changes — the #238 freeze is respected.
+
+### Production consequence
+Without this fix, the file/fd stays open (clones hold the `Arc`), but `pool.open` goes false and `pool.idle` is cleared (`conn_pool.rs:234-235`), so every later transaction opens a cold connection, loses its 2 MiB page cache, and re-triggers Turso 0.8.1's per-dropped-connection MVCC leak described at `conn_pool.rs:4-10`.
+
+### Review follow-up (2026-12-03, goldfish review of #998)
+
+- **P0, fixed.** The declaration was `pub fn unregister_if_idle`, not the `pub(crate)` this entry
+  records. `mod conn_pool` is `pub(crate)` (`weftdb/src/types/database/mod.rs:287`) and the function is
+  not re-exported, so nothing reached a downstream crate — but the #238 freeze forbids new `pub`
+  declarations regardless of module visibility, and the claim above was false until this commit.
+- **P1, closed at the other end.** The sweep's re-check under the `POOLS` lock bounded the race but did
+  not end it: `checkout` cloned the pool `Arc` under that lock and stamped `last_checkout` **after**
+  releasing it, so a checkout that already held a pool reference was still invisible to a sweep that won
+  the lock first. The stamp now happens inside the guard, so no checkout can hold a pool reference
+  without having stamped in a critical section the sweep excludes. Ordering stays `Release` on the store
+  and `Acquire` on the sweep's load.
+- **P2, fixed.** Merging `origin/main` duplicated the #984/#985 entry: this branch's merge-base predates
+  #993, so re-appending the branch's added lines restored a copy of an entry main already carries. The
+  duplicate block is deleted and DECISIONS.md stays additions-only against main.
