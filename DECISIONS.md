@@ -11869,3 +11869,60 @@ time, because roughly 15 GiB is free while the model runner and two workers are 
 **Consequence.** A mechanical `weft-xbench` edit is accepted on review-plus-CI evidence rather than
 a local build. The corollary is that a `weft-xbench` change which is *not* mechanical needs its own
 slice with a real build budget, and cannot be verified alongside anything else on this machine.
+
+## 2026-12-05 — rebase a stale lane before diagnosing its failures (#889, PR #1003)
+
+**Context.** CHRONO-1B (`loop/chrono1b-server-clocks`, PR #1003) sat red for two worker runs: 12
+failing legs and "`weft-server` lib test fails to compile with 29 errors" (`E0425`, `E0433`,
+`E0599`). Both runs spent their budgets trying to fix those errors and neither finished, so the
+branch was left unreviewed at base `538a300` while `origin/main` had moved to `9a363f6`.
+
+**Chosen.** Rebase first, diagnose after. Folding the run's three uncommitted edits into its own
+commit and rebasing onto `9a363f6` produced **no conflicts at all** and a lane that is small and
+coherent: `42 0 DECISIONS.md`, `52 0 weft-server/src/clock.rs`, `6 5` in each of `downsample.rs` and
+`interpolate.rs`, `2 0 lib.rs`. The head is now `95879ff`.
+
+**Why the old base was the whole story.** A branch that lags main by six merged PRs does not merely
+miss their fixes: the diff `origin/main..HEAD` shows it *deleting* their work — `0 236
+compat/openapi/weftdb.json`, `0 267 weft-server/src/maintain.rs`, `42 111 DECISIONS.md`. Every one of
+the 29 lib-test errors was a call site that had moved under the lane, and a worker asked to "fix the
+compile errors" was being asked to reimplement six merged PRs by hand. The rule now in the briefs:
+`git fetch -q origin main` and rebase at the top of any lane run, before reading a single compiler
+message.
+
+**Consequences.** Recorded so a future run does not accept a lane at a stale base. It also explains
+why `mergeable` on every DECISIONS-touching lane flips to `CONFLICTING` after each merge: the repo
+merges several PRs a day and `DECISIONS.md` is append-only for all of them.
+
+## 2026-12-05 — merge order: land the code lanes before the append-only coordination branch (#1013)
+
+**Context.** Five of my lanes were green on `9a363f6` at once — #994, #998, #1001, #1013 and (after
+the rebase above) #1003. #1013 changes only `DECISIONS.md`, but it adds 240 lines to a file every
+other lane also appends to.
+
+**Chosen.** Merge #1013 last, after the code lanes. Merging it first would flip four currently
+mergeable, CI-green branches to `CONFLICTING` and cost four rebases plus four CI cycles to save one.
+
+**Why that ordering is safe.** A coordination branch carries no behaviour, so its merge commit has no
+dependency; the code lanes, once merged, are the ones whose conflicts are expensive to redo. The
+union-resolution rule (keep both sides, delete only the three marker lines) still applies to the one
+rebase #1013 will need, and the 0-deletions check on `git diff --numstat origin/main..HEAD --
+DECISIONS.md` is what proves the union did not eat anyone's entry.
+
+## 2026-12-05 — a mis-typed tool call cost an hour of wall-clock; recorded as an operational rule
+
+**Context.** While trying to stop an over-budget worker (per the revival policy — a run that has
+passed its brief budget is stopped, not left to hit its hard timeout) I typed a `save-script` call
+into the MCP gateway tool instead of the subagent `stop` action. The call never returned, the session
+had to be restarted, and both in-flight async runs were lost: after a restart
+`subagent({action:"status"})` reports zero capacity and a review result that had not yet been
+delivered is gone.
+
+**Chosen.** No process change is warranted beyond recording the exact correct call: stopping a child is
+`subagent({ action: "stop", id: "<run-id>" })`. Nothing in this repo needs a saved MCP script, and the
+gateway's script-saving action asks for a code body, which is the tell that it is the wrong tool.
+
+**Consequences.** The restart lost the reviewer run on #994 and the pushed state of #1003; both were
+recreated the same hour at no review-quality cost, because a fresh reviewer is what the protocol wants
+anyway. The cheaper lesson is the one above: never leave a run past its budget, because a lost run is a
+re-briefed run.
