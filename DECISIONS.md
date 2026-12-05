@@ -11221,6 +11221,48 @@ identically on pristine origin/main files and is untouched by this change.
 
 **Decision: park both under Needs human, and keep `ROADMAP.md:214` (B-resilience) unticked.** Every implementation that would satisfy either issue's acceptance text crosses the #238 freeze. For #984, a per-write tier means a new `SegmentStore` method, a new `IngestBatch` field, or a new `WriteTier` enum — all new public items; the only freeze-compatible version is a store-global ceiling, which does not implement three selectable strategies, and landing it while ticking the line would tick a roadmap line for something the line does not claim (the no-false-tick rule). For #985, a nearest-outside knot with a recorded distance needs a place to put the distance, and `weftd-protocol` read response shapes are published and frozen, so the compat gate rejects the change; without per-call opt-in it converts bounded interpolation into unbounded extrapolation, and the scan-before-refusal cost it is meant to remove can only be avoided by index-level pruning that the frozen read surface cannot express. Both belong with the same owner decision that already holds #873, #951, #916, #892 and #863.
 
+## 2026-12-03 — CHRONO-1B: weft-server's window fallbacks read the clock through `SystemTime`
+
+**Context.** #889 Phase A replaces eight `Utc::now` function-reference clock reads in
+`weft-server/src/downsample.rs` and `weft-server/src/interpolate.rs` with a single
+`pub(crate) fn now_utc()` in `weft-server/src/clock.rs` backed by
+`DateTime::<Utc>::from(SystemTime::now())`. This removes chrono from the clock-read path
+without removing chrono as a dependency or `DateTime<Utc>` as a type. Phase D (#891) drops
+the dependency later.
+
+**Verified census for this slice.**
+
+- `weft-server/src/downsample.rs` lines 242, 243, 674, 675 — four `Utc::now` reads, all
+  in function-reference form (`map_or_else(Utc::now, …)` / `unwrap_or_else(Utc::now)`).
+  All four are production (above the `#[cfg(test)]` module at line 696).
+- `weft-server/src/interpolate.rs` lines 441, 442, 884, 885 — four `Utc::now` reads, same
+  function-reference form. All four are production (above the `#[cfg(test)]` module at
+  line 943).
+- **Total for this slice: 8 sites, 0 test sites, 0 `Utc::now()` calls with parentheses.**
+
+**Chosen.** Add exactly one `pub(crate) fn now_utc() -> DateTime<Utc>` in
+`weft-server/src/clock.rs`, declared as `pub mod clock;` in `lib.rs`. The eight call
+sites become `.map_or_else(now_utc, …)` or `.unwrap_or_else(now_utc)`. The helper's
+visibility is `pub(crate)`, never `pub`, per the #238 public-API freeze.
+
+**Rejected.** Putting the helper in an existing module (e.g. `audit.rs` alongside the
+similar `now_ms()`) — that would couple clock semantics to auditing and make the
+module's purpose unclear. A dedicated `clock.rs` is the clearest place.
+
+**Why.** The prior art `audit.rs:160-162` uses `SystemTime::now().duration_since(…))`;
+the new helper follows the same pattern but returns a `DateTime<Utc>` so every call site
+keeps the same type without a wrapping step. The `std::time::SystemTime` read is the
+same system clock `chrono::Utc::now()` reads at its bottom; Phase D can remove chrono
+by inlining the `DateTime::<Utc>::from` call without changing the call sites.
+
+**Wider census (repo-wide, for #889 tracking).** The issue #889 claim of "37" is not
+reproducible against `origin/main` at `f85ddee`. Grepping `Utc::now` across all
+`Cargo.toml`-declared crates yields **51 occurrences**, 32 of them under `src/`:
+weftdb 24, orchestration 16, weft-server 8, weft-bench 1, weft-xbench 1, weft-tui 1.
+This slice addresses the 8 in weft-server. Subsequent Phase A slices own the other
+`src/` hits; Phase C (#893) owns the test-file hits; Phase D (#891) removes the
+dependency.
+
 **Needs human.**
 
 - **#984:** does a store-global `SegmentStoreOptions` frame-target ceiling (optionally skipping the pre-encode copy above target at `weftdb/src/types/segment_store/seal.rs:714`) count as #984, or does per-write tiering wait until #238 lifts? If the former, the issue title and `ROADMAP.md:214` wording should be reworded before any slice is briefed.

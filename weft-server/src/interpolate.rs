@@ -73,6 +73,7 @@ use axum::{
 };
 use bigdecimal::ToPrimitive;
 use chrono::{DateTime, Utc};
+use crate::clock::now_utc;
 use serde::{Deserialize, Serialize};
 /// The engine's own provenance type: `raw` (the grid point coincides with an input
 /// observation), `interpolated` (strictly inside the observed span) or `extrapolated`
@@ -438,8 +439,8 @@ async fn interpolate_inner(request: InterpolateRequest, config: InterpolateConfi
 		}
 	}
 
-	let start = request.start.unwrap_or_else(|| timestamps.iter().copied().min().unwrap_or_else(Utc::now));
-	let end = request.end.unwrap_or_else(|| timestamps.iter().copied().max().unwrap_or_else(Utc::now));
+	let start = request.start.unwrap_or_else(|| timestamps.iter().copied().min().unwrap_or_else(now_utc));
+	let end = request.end.unwrap_or_else(|| timestamps.iter().copied().max().unwrap_or_else(now_utc));
 
 	run_interpolation(timestamps, values, start, end, request.spline.into(), request.resolution.into(), input_points, config).await
 }
@@ -881,8 +882,8 @@ async fn interpolate_ilp_inner(params: &IlpParams, body: &str, config: Interpola
 	if points.len() < 2 {
 		return Err(ApiError::bad_request(format!("need at least two points carrying field `{}` with a timestamp, found {}", params.field, points.len())));
 	}
-	let start = points.first().map_or_else(Utc::now, |p| p.timestamp);
-	let end = points.last().map_or_else(Utc::now, |p| p.timestamp);
+	let start = points.first().map_or_else(now_utc, |p| p.timestamp);
+	let end = points.last().map_or_else(now_utc, |p| p.timestamp);
 	if end <= start {
 		return Err(ApiError::bad_request("the line-protocol series spans zero time"));
 	}
@@ -946,7 +947,7 @@ mod tests {
 		body::Body, http::{Request, StatusCode}
 	};
 	use bigdecimal::{BigDecimal, FromPrimitive};
-	use chrono::TimeZone;
+	use chrono::{TimeZone, Utc};
 	use tower::ServiceExt;
 
 	use super::*;
