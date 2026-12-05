@@ -1,5 +1,9 @@
-use bigdecimal::{BigDecimal, FromPrimitive};
-use chrono::{TimeZone, Utc};
+use bigdecimal::BigDecimal;
+#[cfg(any(test, feature = "test-util"))]
+use bigdecimal::FromPrimitive;
+#[cfg(any(test, feature = "test-util"))]
+use chrono::TimeZone;
+use chrono::Utc;
 #[cfg(any(test, feature = "test-util"))]
 use fake::Fake;
 

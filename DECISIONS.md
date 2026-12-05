@@ -12388,3 +12388,29 @@ definition files returned nothing across the whole workspace. No target outside 
 **Option 2 (deleting the constructors) stays gated** on an owner decision by the #238 freeze
 owner, per the issue scope agreement. This feature-gating approach is additive and does not
 need that sign-off.
+
+## `fake` behind `test-util`: why the crate needs a self dev-dependency (#1021, PR #1037)
+
+Making `fake` optional without breaking weftdb's own unit tests needs three parts, and the
+middle one is not obvious:
+
+1. `test-util = ["dep:fake"]`, with the four generator constructors gated
+   `#[cfg(any(test, feature = "test-util"))]`.
+2. A **self dev-dependency** `weftdb = { path = ".", features = ["test-util"] }`. `cfg(test)`
+   does not enable a cargo feature, so the `lib test` target that `cargo check --all-targets`
+   (the `msrv` and `feature matrix` legs, under `RUSTFLAGS: -D warnings` at
+   `.github/workflows/ci.yml:27`) compiles had no `fake` in scope:
+   `error[E0432]: unresolved import fake` at `weftdb/src/types/dataset.rs:4`,
+   `weftdb/src/types/input_measurement.rs:4`, `weftdb/src/types/measurement.rs:6`. A self
+   dev-dependency is the only way to turn the feature on for that target, because features are
+   resolved per-target and additive.
+3. Import gating that keeps types used in ungated signatures: `chrono::Utc` appears in
+   `DateTime<Utc>` field types, so only `chrono::TimeZone` and `bigdecimal::FromPrimitive`
+   (used solely by the gated `random()`/`fake()` constructors) may be gated. Gating the whole
+   `chrono::{TimeZone, Utc}` import produced `error[E0425]: cannot find type Utc in this scope`
+   at `weftdb/src/types/input_measurement.rs:11,17,22,31`.
+
+Verified locally with the pinned nightly: `cargo check -p weftdb --locked` (feature off) and
+`cargo check -p weftdb --all-targets --locked` both finish with **no weftdb warnings**, and
+`python3 scripts/xbench/check-lock.py` reports "every shared package matches the workspace
+(488 packages)" — the earlier `weft-xbench lock` red was a stale base, not this change.
