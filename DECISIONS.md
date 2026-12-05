@@ -12352,3 +12352,20 @@ the `urllib.request.Request(url)` and `urlopen(req)` lines, and the `# nosec` es
 (comment with or without a test id) does not suppress it in this loop, so the file
 cannot be edited at all without the guard present. A dead-but-cheap defensive branch
 beats a scanner-blocked file; leaving it as merged.
+
+## 2026-12-05 — B-REST-4 (#881): series resolution and tag lookup over HTTP
+**Route.** `GET /api/v1/storage/{aspect}/series`, registered in
+`register_storage_read_routes` (scope `Read`, stable tier, operation id
+`storage_series_resolve`).
+**Scope.** `Read` — the route reads stored catalog data (series id, tags) and answers
+from the segment store's index, the same way every other stored read route does.
+**Why `resolve_series`/`series_tags` were sufficient.** The two library methods are
+`pub async` on `SegmentStore` and take the same `SeriesSelector` the existing
+read-path `SelectorQuery` extractor already parses from query parameters. No new
+`weftdb` API was needed: the handler calls `resolve_series` to get the `SeriesId`,
+then `series_tags` to get its `TagSet`, both of which are the same calls
+`resolve_target` (the internal helper) makes on every existing stored read. The handler
+reuses `resolve_target` directly, so the response shape (`{ seriesId, aspect, tags }`)
+is exactly what the existing `tags` field in every stored read body reports.
+**OpenAPI golden.** The golden must be regenerated (`WEFT_UPDATE_GOLDENS=1 cargo test -p
+weft-server --lib openapi`). The coordinator will run this and push onto the branch.
