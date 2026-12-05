@@ -6,8 +6,8 @@
 //!
 //! Uses the same `tag.<key>=value` / `tag_match` query syntax every other stored read
 //! uses, via [`SelectorQuery`](weft_server::error::SelectorQuery). The response shape
-//! is `{ seriesId, aspect, tags }`; a selector that matches no series yields `null`
-//! for both `seriesId` and `tags`.
+//! is `{ series_id, aspect, tags }`; a selector that matches no series yields `null`
+//! for both `series_id` and `tags`.
 
 use std::sync::Arc;
 
@@ -66,7 +66,7 @@ async fn series_resolve_finds_tagged_series_by_exact_match() {
 	let (status, body) = get(router, "/api/v1/storage/price/series?tag.host=a").await;
 	assert_eq!(status, StatusCode::OK, "body: {body}");
 	// `{host=a}` is the first tagged series; it should resolve to some non-zero id.
-	let sid = body["seriesId"].as_u64().expect("seriesId must be a u64");
+	let sid = body["series_id"].as_u64().expect("series_id must be a u64");
 	assert_ne!(sid, 0, "tagged series must have a non-zero id");
 	assert_eq!(body["aspect"], "price");
 	assert_eq!(body["tags"], serde_json::json!({"host": "a"}), "body: {body}");
@@ -77,7 +77,7 @@ async fn series_resolve_finds_multi_tag_series() {
 	let (_dir, router) = router_with_tagged_price().await;
 	let (status, body) = get(router, "/api/v1/storage/price/series?tag.host=a&tag.region=eu").await;
 	assert_eq!(status, StatusCode::OK, "body: {body}");
-	let sid = body["seriesId"].as_u64().expect("seriesId must be a u64");
+	let sid = body["series_id"].as_u64().expect("series_id must be a u64");
 	assert_ne!(sid, 0);
 	assert_eq!(body["aspect"], "price");
 	assert_eq!(body["tags"], serde_json::json!({"host": "a", "region": "eu"}), "body: {body}");
@@ -89,7 +89,7 @@ async fn series_resolve_returns_untagged_when_no_tags_given() {
 	let (status, body) = get(router, "/api/v1/storage/price/series").await;
 	assert_eq!(status, StatusCode::OK, "body: {body}");
 	// No tag.* parameters = untagged = series id 0.
-	assert_eq!(body["seriesId"], 0, "untagged series must have id 0");
+	assert_eq!(body["series_id"], 0, "untagged series must have id 0");
 	assert_eq!(body["aspect"], "price");
 	assert_eq!(body["tags"], serde_json::json!({}), "body: {body}");
 }
@@ -99,7 +99,7 @@ async fn series_resolve_returns_null_for_non_matching_selector() {
 	let (_dir, router) = router_with_tagged_price().await;
 	let (status, body) = get(router, "/api/v1/storage/price/series?tag.host=nonexistent").await;
 	assert_eq!(status, StatusCode::OK, "body: {body}");
-	assert!(body["seriesId"].is_null(), "no match must give null seriesId: {body}");
+	assert!(body["series_id"].is_null(), "no match must give null series_id: {body}");
 	assert!(body["tags"].is_null(), "no match must give null tags: {body}");
 	assert_eq!(body["aspect"], "price");
 }
@@ -135,7 +135,7 @@ async fn series_resolve_subset_match_finds_single() {
 	// subset match for {host=b} finds only {host=b} — unambiguous.
 	let (status, body) = get(router, "/api/v1/storage/price/series?tag.host=b&tag_match=subset").await;
 	assert_eq!(status, StatusCode::OK, "body: {body}");
-	let sid = body["seriesId"].as_u64().expect("seriesId must be a u64");
+	let sid = body["series_id"].as_u64().expect("series_id must be a u64");
 	assert_ne!(sid, 0);
 	assert_eq!(body["aspect"], "price");
 	assert_eq!(body["tags"], serde_json::json!({"host": "b"}), "body: {body}");
