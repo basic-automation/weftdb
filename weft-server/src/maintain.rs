@@ -544,9 +544,9 @@ pub struct SplitResponse {
 /// [`ApiError::aspect_not_found`] when the aspect is undeclared,
 /// [`ApiError::busy`] when another maintenance operation held the aspect for the
 /// whole wait, `404 segment_not_found` when the segment id does not exist
-/// in the aspect (#997), and [`ApiError::internal`] on a read/seal/control-plane
-/// failure or the out-of-order segment refusal (which remains an unstructured
-/// `anyhow!` for a follow-up slice).
+/// in the aspect (#997), `409 segment_not_sorted` when the segment is not
+/// time-sorted (#1017), and [`ApiError::internal`] on a read/seal/control-plane
+/// failure.
 pub async fn split_segment(State(state): State<AppState>, Path(aspect): Path<String>, StrictQuery(params): StrictQuery<SplitParams>) -> Result<Json<SplitResponse>, ApiError> {
 	let store = state.store().cloned().ok_or_else(ApiError::unconfigured)?;
 	let budget = state.memory_budget().clone();
@@ -1680,7 +1680,7 @@ mod tests {
 	}
 
 	/// B-REST-2 (#879): the split endpoint refuses an out-of-order segment with
-	/// the same error class the library reports.
+	/// the typed `409 segment_not_sorted` (#1017).
 	#[tokio::test]
 	async fn split_segment_endpoint_refuses_an_out_of_order_segment() {
 		let dir = TempDir::new().unwrap();
@@ -1691,15 +1691,13 @@ mod tests {
 		let uri = format!("/api/v1/storage/price/split?segment={}&at=15", d.id);
 		let response = router.oneshot(Request::builder().method("POST").uri(uri).body(Body::empty()).unwrap()).await.unwrap();
 		let status = response.status();
-		// The library returns an error that falls through `maintenance_error` → `classify_typed` →
-		// `ApiError::internal` (500) because it is an unstructured `anyhow::Error`, not a typed one.
-		// The sibling maintenance routes behave the same way for this condition.
-		assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+		// The library now returns a typed `StoreError::UnsortedSegment`, so
+		// `maintenance_error` → `classify_typed` maps it to `409 segment_not_sorted`.
+		assert_eq!(status, StatusCode::CONFLICT);
 		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
 		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-		// Same opaque 500 envelope as the unknown-segment case: code and sentence, not cause text.
-		assert_eq!(json["code"], "internal", "body: {json}");
-		assert_eq!(json["error"], "the server could not complete the request", "body: {json}");
+		assert_eq!(json["code"], "segment_not_sorted", "body: {json}");
+		assert!(json["error"].as_str().unwrap().contains("out of order"), "body: {json}");
 		assert_eq!(store.segment_count("price").await.unwrap(), 1, "a rejected split leaves the store untouched");
 		drop(store);
 		dir.close().unwrap();
