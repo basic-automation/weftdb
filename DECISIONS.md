@@ -12352,3 +12352,49 @@ the `urllib.request.Request(url)` and `urlopen(req)` lines, and the `# nosec` es
 (comment with or without a test id) does not suppress it in this loop, so the file
 cannot be edited at all without the guard present. A dead-but-cheap defensive branch
 beats a scanner-blocked file; leaving it as merged.
+
+## 2026-12-05 — #889 (CHRONO-1 Phase A) closes with zero production chrono clock reads, and the tracker site list was fiction
+Closed #889 as completed rather than implementing it. A scripted census over `origin/main` (method and
+full table in `docs/research/chrono-inventory.md` §7, appended in this PR) classifies all **48
+`Utc::now`/`Local::now` matches in 22 files** and finds **0 in production code**: 15 inline unit tests,
+2 test-only whole files, 16 integration tests, 12 doc comments, 2 examples, 1 bench. The last shipping
+reads were taken by #1001/#1003 (`weft-server/src/clock.rs`) and, earlier, by `weft-bench/src/clock.rs:11`
+and `weft-tui/src/ui.rs:914`.
+**The judgement call:** close it now instead of briefing the slice the issue described. Its remaining-site
+list names three files that do not exist on `origin/main` (`weftdb/src/sync/peer.rs`,
+`weft-xbench/src/seed_log.rs`, `weftdb/tests/experiment_matrix_fuzz.rs`), so the slice had nothing to
+edit; a census that only counted `mod tests {` blocks also mis-attributed
+`weft-orchestration/src/pattern_fix_test.rs:10` because `#[cfg(test)]` sits on the line above a
+`mod x;` declaration (`weft-orchestration/src/lib.rs:446-449`).
+Closing Phase A does not remove the dependency. `chrono` stays locked transitively through `turso_core`
+0.8.1 and `arrow-array`/`parquet` 60.0.0 — the point of the #791 re-scope — and the `deny.toml` ignore for
+RUSTSEC-2026-0543 stays. What Phase A does remove is the last reason to keep reaching for `chrono` in new
+code: a new clock read in shipping code is now a regression, not a convenience.
+**Operational rules that came out of this:** (1) verify a tracker's file list with `git cat-file -e` /
+`git grep` against current `origin/main` before writing any brief; (2) never redirect a git command's
+stderr to `/dev/null` when the absence of a match is the finding — `git show … | grep …  2>/dev/null`
+made three missing paths look like zero-match files, which is what nearly launched the phantom slice.
+Remaining chrono work is now #888 (Phase B, `chrono::Duration` inside `weftdb`), #890 (Phase C, 394
+`Instant::now`/`SystemTime::now` matches across 96 files) and #891 (Phase D, blocked by the transitive
+lock), so the queue order set earlier today is unchanged apart from dropping #889 from it.
+
+## 2026-12-05 — the #889 census numbers in `docs/research/chrono-inventory.md` were wrong in three ways, and a fresh-context review caught all three
+
+**Ambiguity.** A corrected census table claimed `355 matches across 88 files` for the wide clock-read
+pattern, split `296 / 48 / 18`, and cited four example files as the non-convertible sites. A reviewer
+working only from the diff disproved the count and the paths. **Choice.** Re-measure everything, then
+state the measurement recipe next to every number instead of asserting a single total.
+**Why.** `git grep -cE 'Utc::now|Utc::today|Local::now|Instant::now|SystemTime::now' HEAD -- '*.rs'` sums
+to **401 across 97 files** on current main (394/96 at the `8604217` snapshot the slice measured), so the
+`355` figure was not reproducible by any pattern; and the split did not sum to its own total (296+48+18 =
+362). The cited files `weftdb/examples/query_examples.rs`, `soa_demo.rs`, `benchmark_quick.rs` and
+`custom_pipeline.rs` **do not exist at any revision** (`git ls-tree -r 8604217 --name-only | grep -c` is 0
+for all four); the real example sites are `weft-orchestration/examples/fanctl_soak.rs:394` and
+`weftdb/examples/capture_rss.rs:37`, both of which subtract a `chrono::Duration` and so are Phase B sites,
+exactly as the section argued but for different files. The per-API rows were also mixing patterns:
+`Utc::now\(` raw is **47**, of which the §3.3.1 classification calls 18 are real calls (**0 production**),
+so the 18 is a classified figure while 47 is a raw one and both now say so. `arrow-array`/`parquet` was
+corrected 60.0.0 → **60.2.0** because #1027 moved the pin, and `chrono::Duration` gained its own count
+(**107 across 21 files**) since it is the largest Phase B block. **Lesson for future census docs:** every
+count in a research doc must name its pattern and its scope, because a bare integer cannot be checked by a
+reader and will drift with the next dependency bump.
