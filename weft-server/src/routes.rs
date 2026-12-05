@@ -971,6 +971,10 @@ fn register_maintenance_routes(routes: &mut Routes) {
 	routes.route(Method::POST, "/api/v1/storage/quarantine/purge-expired", RouteSpec::stable(Scope::Maintain, Audit::AttemptOutcome, true, AdmissionClass::Maintenance, "storage_quarantine_purge_expired"), post(maintain::purge_expired_quarantine));
 	routes.route(Method::POST, "/api/v1/storage/quarantine/{aspect}/{id}/{gen}/release", RouteSpec::stable(Scope::Maintain, Audit::AttemptOutcome, true, AdmissionClass::Maintenance, "storage_quarantine_release"), post(maintain::quarantine_release));
 	routes.route(Method::POST, "/api/v1/storage/quarantine/{aspect}/{id}/{gen}/purge", RouteSpec::stable(Scope::Maintain, Audit::AttemptOutcome, true, AdmissionClass::Maintenance, "storage_quarantine_purge"), post(maintain::quarantine_purge));
+	// B-REST-3 (#880): metadata repair and rollup backfill.
+	routes.route(Method::POST, "/api/v1/storage/metadata/rebuild", RouteSpec::stable(Scope::Maintain, Audit::AttemptOutcome, true, AdmissionClass::Maintenance, "storage_metadata_rebuild_all"), post(maintain::rebuild_all_metadata));
+	routes.route(Method::POST, "/api/v1/storage/{aspect}/metadata/rebuild", RouteSpec::stable(Scope::Maintain, Audit::AttemptOutcome, true, AdmissionClass::Maintenance, "storage_metadata_rebuild_aspect"), post(maintain::rebuild_aspect_metadata));
+	routes.route(Method::POST, "/api/v1/storage/rollups/backfill", RouteSpec::stable(Scope::Maintain, Audit::AttemptOutcome, true, AdmissionClass::Maintenance, "storage_rollups_backfill"), post(maintain::backfill_missing_rollups));
 }
 
 /// Backup and the restore drill: whole-store operator routes.
@@ -1031,11 +1035,11 @@ mod tests {
 	#[test]
 	fn registry_covers_the_whole_surface() {
 		let table = build_registry().table();
-		assert_eq!(table.entries().len(), 76, "the registry must carry every route the old lib.rs chain served");
+		assert_eq!(table.entries().len(), 79, "the registry must carry every route the old lib.rs chain served");
 		let mut operations: Vec<&str> = table.entries().iter().map(|entry| entry.spec.operation_id).collect();
 		operations.sort_unstable();
 		operations.dedup();
-		assert_eq!(operations.len(), 76, "operation ids are unique");
+		assert_eq!(operations.len(), 79, "operation ids are unique");
 		// Every scope in the frozen table is used by at least one route:
 		// an unused scope in a frozen table is a scope nobody can hold.
 		for scope in Scope::ALL {
