@@ -116,10 +116,18 @@ export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
 export CARGO_PROFILE_RELEASE_LTO=false
 export CARGO_PROFILE_RELEASE_DEBUG=false
 $cargo_cmd build --locked --release -p weft-bench
+# Run the binary from where Cargo put it: a configured build.target-dir or
+# CARGO_TARGET_DIR moves it out of ./target, and the hosted runner's is
+# ./target. metadata prints the target directory as a JSON string, which on
+# these hosts holds no escaped character.
+# shellcheck disable=SC2086
+target_dir="$($cargo_cmd metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
+bench="${target_dir:-target}/release/weft-bench"
+[ -x "$bench" ] || { echo "crash-matrix: no weft-bench at $bench after the build" >&2; exit 1; }
 
 out="$work/out"
 mkdir -p "$out"
-./target/release/weft-bench --ingest --uci "$uci" \
+"$bench" --ingest --uci "$uci" \
 	--crash-matrix --crash-matrix-seeds "$seeds" \
 	--failure-rows "$rows" --failure-tagged-rows "$tagged_rows" \
 	--failure-reps "$reps" --seed "$seed" \

@@ -26,6 +26,13 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
   cancelled at the cap on 2026-12-01/02. A `--rows` with a k/M/B suffix now needs an explicit
   `--tagged-rows`.
 
+### Fixed
+
+- **`scripts/crash-matrix.sh` runs the `weft-bench` it just built when Cargo's target directory
+  is not `./target`.** It ran `./target/release/weft-bench`, so on a host with `build.target-dir`
+  or `CARGO_TARGET_DIR` set it built the binary and then exited 127. It now asks `cargo metadata`
+  where the target directory is. The hosted runner's is `./target`, so CI is unaffected.
+
 ## [1.0.0-beta.2] - 2026-12-04
 
 Built on weftdb 0.4.2, whose dictionary save no longer rewrites every pattern on each run (one thread at 100% CPU and growing memory on large stores; see 0.4.2 in CHANGELOG.md).
