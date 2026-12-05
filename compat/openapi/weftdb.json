@@ -8108,7 +8108,7 @@
         ],
         "summary": "Storage headroom",
         "tags": [
-          "Metrics"
+          "Storage Reads"
         ],
         "x-weft-admission-class": "query",
         "x-weft-audit": "none",
@@ -17794,7 +17794,7 @@
         ],
         "summary": "List bench runs",
         "tags": [
-          "Metrics"
+          "Benchmarks"
         ],
         "x-weft-admission-class": "query",
         "x-weft-audit": "none",
@@ -17976,7 +17976,7 @@
         ],
         "summary": "Get bench run",
         "tags": [
-          "Metrics"
+          "Benchmarks"
         ],
         "x-weft-admission-class": "query",
         "x-weft-audit": "none",
