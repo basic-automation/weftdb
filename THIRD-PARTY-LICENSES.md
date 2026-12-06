@@ -901,17 +901,17 @@ Apache License 2.0
 Used by:
   * weft-arrow 0.3.1
     https://github.com/basic-automation/weftdb
-  * weft-arrow-store 0.3.2
+  * weft-arrow-store 0.3.3
     https://github.com/basic-automation/weftdb
   * weft-bench 0.3.0
     https://github.com/basic-automation/weftdb
   * weftdb-client 0.1.1
     https://github.com/basic-automation/weftdb
-  * weft-line-protocol 0.3.2
+  * weft-line-protocol 0.3.3
     https://github.com/basic-automation/weftdb
-  * weft-orchestration 0.4.0
+  * weft-orchestration 0.4.1
     https://github.com/basic-automation/weftdb
-  * weft-physical-type 0.3.2
+  * weft-physical-type 0.3.3
     https://github.com/basic-automation/weftdb
   * weft-reduce 0.3.1
     https://github.com/basic-automation/weftdb
@@ -919,7 +919,7 @@ Used by:
     https://github.com/basic-automation/weftdb
   * weft-tui 0.3.0
     https://github.com/basic-automation/weftdb
-  * weftdb 0.4.2
+  * weftdb 0.4.3
     https://github.com/basic-automation/weftdb
   * clang-sys 1.9.1
     https://github.com/KyleMayes/clang-sys
