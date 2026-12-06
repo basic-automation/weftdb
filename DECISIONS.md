@@ -12749,3 +12749,65 @@ and `compat/openapi/baseline/weftdb.json` plus its `.sha256` were re-seeded from
 busy with the quiet-host `latest_read` measurement that ROADMAP:136 asks for, and rebuilding
 weft-server's dependency graph would have invalidated the "quiet host" condition those figures
 depend on. The CI legs are the verifier here.
+
+passes `bash -n`.
+## 2026-12-05 — #1021: cut `fake` from weftdb's runtime dependency graph via feature-gating
+**Goal.** `fake` (v5) was a mandatory runtime dependency that dragged `bigdecimal`/`uuid` fakers
+into every build, while the only consumers are four public data-generator constructors that nothing
+in the workspace actually calls. This moves `fake` behind an optional feature so it is absent from
+production builds and the published crate's default dependency graph.
+**Use sites gated (four constructors in three files).**
+- `weftdb/src/types/measurement.rs:5` `use fake::Fake;` → `:68` `pub fn fake(dataset_id)` → `:123` `pub fn random()`
+- `weftdb/src/types/input_measurement.rs:3` `use fake::Fake;` → `:37` `pub fn random()`
+- `weftdb/src/types/dataset.rs:3` `use fake::{faker::lorem::en::Word, Fake};` → `:106` `pub fn random()`
+  (The issue text omitted `Dataset::random` — this gating covers it the same as the other three.)
+**Cargo.toml shape chosen.**
+- `fake` stays in `[dependencies]` as `optional = true` (following the existing `memmap2` pattern
+  at weftdb/Cargo.toml:66). This is the correct shape because `dep:` references in `[features]`
+  can only reach `[dependencies]`, not `[dev-dependencies]`, and the constructors need to compile
+  both during `test` runs and for downstream consumers that opt in explicitly.
+- A new `test-util` feature in `[features]` lists `["dep:fake"]`, again following the existing
+  `mmap-reads = ["dep:memmap2"]` pattern at `:29`.
+- Each import and constructor is gated with `#[cfg(any(test, feature = "test-util"))]` matching
+  the crate's existing `#[cfg(test)]` style. This ensures `cargo test` (which implicitly enables
+  `test` cfg) still works without passing any feature flag, while production builds and the
+  `--lib` test runs in the feature-matrix job (which pass `--features bitsliced-codec` but not
+  `--features test-util`) skip them.
+**CI feature matrix.** The feature-matrix job (`ci.yml:389`) does NOT enumerate features
+explicitly; it runs `cargo check -p weftdb --all-targets --locked` with default features, then
+spot-tests `bitsliced-codec` and runs `cargo test -p weftdb --lib --locked` without any
+`--features` flag. So `test-util` is not added to any CI matrix row — the `test` cfg branch of
+`#[cfg(any(test, …))]` already covers the workspace `cargo test` run and the `--lib` run both
+reach the constructors during test compilation.
+**No callers found outside weftdb.** `git grep '::random()\|::fake(' -- '*.rs'` outside the three
+definition files returned nothing across the whole workspace. No target outside weftdb needs
+`test-util` enabled.
+**Option 2 (deleting the constructors) stays gated** on an owner decision by the #238 freeze
+owner, per the issue scope agreement. This feature-gating approach is additive and does not
+need that sign-off.
+
+## `fake` behind `test-util`: why the crate needs a self dev-dependency (#1021, PR #1037)
+
+Making `fake` optional without breaking weftdb's own unit tests needs three parts, and the
+middle one is not obvious:
+
+1. `test-util = ["dep:fake"]`, with the four generator constructors gated
+   `#[cfg(any(test, feature = "test-util"))]`.
+2. A **self dev-dependency** `weftdb = { path = ".", features = ["test-util"] }`. `cfg(test)`
+   does not enable a cargo feature, so the `lib test` target that `cargo check --all-targets`
+   (the `msrv` and `feature matrix` legs, under `RUSTFLAGS: -D warnings` at
+   `.github/workflows/ci.yml:27`) compiles had no `fake` in scope:
+   `error[E0432]: unresolved import fake` at `weftdb/src/types/dataset.rs:4`,
+   `weftdb/src/types/input_measurement.rs:4`, `weftdb/src/types/measurement.rs:6`. A self
+   dev-dependency is the only way to turn the feature on for that target, because features are
+   resolved per-target and additive.
+3. Import gating that keeps types used in ungated signatures: `chrono::Utc` appears in
+   `DateTime<Utc>` field types, so only `chrono::TimeZone` and `bigdecimal::FromPrimitive`
+   (used solely by the gated `random()`/`fake()` constructors) may be gated. Gating the whole
+   `chrono::{TimeZone, Utc}` import produced `error[E0425]: cannot find type Utc in this scope`
+   at `weftdb/src/types/input_measurement.rs:11,17,22,31`.
+
+Verified locally with the pinned nightly: `cargo check -p weftdb --locked` (feature off) and
+`cargo check -p weftdb --all-targets --locked` both finish with **no weftdb warnings**, and
+`python3 scripts/xbench/check-lock.py` reports "every shared package matches the workspace
+(488 packages)" — the earlier `weft-xbench lock` red was a stale base, not this change.
