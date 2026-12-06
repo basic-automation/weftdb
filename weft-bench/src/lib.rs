@@ -100,6 +100,7 @@ pub mod accuracy;
 pub mod adapter;
 pub mod analytics;
 pub mod baseline_adapter;
+pub mod clock;
 pub mod combine;
 pub mod compare;
 pub mod compressed_query;
