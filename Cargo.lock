@@ -5584,7 +5584,7 @@ dependencies = [
 
 [[package]]
 name = "weft-arrow"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "arrow-array",
  "arrow-ipc",
@@ -5597,7 +5597,7 @@ dependencies = [
 
 [[package]]
 name = "weft-arrow-store"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "anyhow",
  "arrow-array",
@@ -5653,7 +5653,7 @@ dependencies = [
 
 [[package]]
 name = "weft-orchestration"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "bigdecimal",
@@ -5681,7 +5681,7 @@ dependencies = [
 
 [[package]]
 name = "weft-physical-type"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "alp",
  "bigdecimal",
@@ -5774,7 +5774,7 @@ dependencies = [
 
 [[package]]
 name = "weftdb"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5817,7 +5817,7 @@ dependencies = [
 
 [[package]]
 name = "weftdb-client"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "arrow-array",
  "arrow-ipc",

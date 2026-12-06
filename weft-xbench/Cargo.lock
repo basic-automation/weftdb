@@ -4520,7 +4520,7 @@ dependencies = [
 
 [[package]]
 name = "weft-arrow"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "arrow-array",
  "arrow-ipc",
@@ -4574,7 +4574,7 @@ dependencies = [
 
 [[package]]
 name = "weft-orchestration"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "bigdecimal",
@@ -4596,7 +4596,7 @@ dependencies = [
 
 [[package]]
 name = "weft-physical-type"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "bigdecimal",
  "serde",
@@ -4644,7 +4644,7 @@ dependencies = [
 
 [[package]]
 name = "weftdb"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "anyhow",
  "async-trait",
