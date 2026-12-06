@@ -35,7 +35,7 @@
 //! ## Request guard
 //!
 //! When the bound address is a loopback address, every request must be addressed to a
-//! loopback host (`Host: localhost`, `127.0.0.0/8` or `[::1]`, else `421`), and a
+//! loopback host (`Host: localhost`, `127.0.0.0/8` or `[::1]`, else `403`), and a
 //! state-changing request carrying a non-loopback `Origin` is refused (`403`), so web
 //! pages from non-loopback origins, open in a local browser, cannot drive the server
 //! ([`weft_server::host_guard`]).
