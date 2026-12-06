@@ -1437,3 +1437,19 @@ A was rejected, and a pointer to #951 for the code half once #238 lifts.
 
 **Code half deferred to #951** — per-aspect `ManifestFile` entries, new manifest format version, and a restore
 path that recreates aspect subdirectories. Blocked on the #238 surface freeze.
+
+## 2026-12-06 — the `latest_read` figures landed on a loaded host, and what a quiet-host run means (TAG-12)
+
+`cargo bench -p weftdb --bench latest_read` finished on this machine. Medians, per segment count:
+
+| segments | `whole_series_last` | `read_latest_of` | ratio |
+| --- | --- | --- | --- |
+| 1 | 13.618 ms | 3.195 ms | 4.3x |
+| 8 | 20.142 ms | 694.55 µs | 29x |
+| 64 | 57.267 ms | 218.00 µs | 263x |
+
+The bench prints its own host load, and this run's lines read `load=22.46 23.86 25.95` at the start and `20.72 23.63 25.41` at the end. `ROADMAP.md` `:136` asks for the run on a quiet host, and [`docs/benchmark-policy.md`](benchmark-policy.md) requires a claim record for any figure a doc quotes, so these numbers are recorded here as a **non-claim** — no `bench/claims.json` entry, no checkbox flipped — and the load numbers travel with them so the next run has something honest to compare against. The shape (a flat per-read cost for `read_latest_of` against a cost that grows with the segment count for the whole-series read) is what `:135` predicted and what `docs/research/latest-read-path-status.md` argued.
+
+`ROADMAP.md` `:133` — "a release-build run over the full file on a quiet host, published as a report artifact" — was read as if it wanted a CI leg. It cannot be one: the fixture is `/mnt/weftbench/tsbs/cpu-only.lp` at 207,025,857 bytes and is not in the tree, a leg would cost roughly 45 minutes per leg on a shared runner, and a runner has no way to know when the host is quiet. The debug-profile run at `e7e29c65` took 8 min 20 s, of which about 7 min was the first reference replay, so even a warm run does not fit a per-PR budget. What satisfies the box is a host run in a quiet window whose report lands under the repo's bench-reporting path, which is what the `fan-out-2026-12-02` entry in `bench/claims.json` does (host, release profile, toolchain recorded there).
+
+`#888` [CHRONO-2] settled the same way a measurement settles: the oracle re-read the code and the answer was that B2/B3 should not land as code. `TimeDelta` in `weft-physical-type/src/time_delta.rs` refuses negative values and only interops with `std::time::Duration`, so routing the `weft-orchestration` minute offsets through it would silently break negative spans; weftdb's own chrono reads sit behind the #238 surface freeze. Phase A (the census, PR #1023) and B1 (the newtype) are done; B2/B3 fold into Phase C #890, which is where a consumer that needs the type without a chrono round-trip will exist.

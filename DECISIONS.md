@@ -12603,3 +12603,19 @@ inline expressions. Verified against test epochs at `/tmp/before_epochs/src/main
 **Conclusion.** Not fixable in-repo. The leading cause is the org-level Actions allowlist not containing `divmora/cla-assistant-action`, which only an org admin can change. Posted the evidence on issue #995 (comment 7459497704).
 
 **Next.** An org admin must add `divmora/cla-assistant-action` to the org's allowed actions.
+
+## 2026-12-06 — TAG-12 bench tail: a loaded-host measurement, a box that is not a CI leg, and #888 closing as code-not-landing
+
+**Context.** Three loose ends from the TAG-12 tail in `ROADMAP.md` (`:131`, `:133`, `:136`) and issue #888 [CHRONO-2] came up in the same window, and each one was a judgement about what a checkbox is allowed to mean rather than a code change.
+
+**Ambiguity 1.** `cargo bench -p weftdb --bench latest_read` finished with a large and believable margin (`whole_series_last` 13.618 ms / 20.142 ms / 57.267 ms at 1 / 8 / 64 segments against `read_latest_of` 3.195 ms / 694.55 µs / 218.00 µs, i.e. 4.3x / 29x / 263x), which invites ticking `:136` and publishing the numbers. The run's own load lines read `load=22.46 23.86 25.95` at the start and `20.72 23.63 25.41` at the end.
+
+**Chose.** Record the figures in `docs/roadmap-notes.md` with their load numbers attached, as an explicit non-claim, and leave `:136` unticked and `bench/claims.json` untouched. A quiet-host run at a single-digit load is what the box asks for, and `docs/benchmark-policy.md` requires a claim record for any figure a doc quotes; a claim entry is the thing that gets quoted later, so it cannot come from a loaded host.
+
+**Ambiguity 2.** `:133` reads "a release-build run over the full file on a quiet host, published as a report artifact", which can be read as a missing CI leg.
+
+**Chose.** It is a host run, not a leg, and the note says so on the box. The fixture `/mnt/weftbench/tsbs/cpu-only.lp` is 207,025,857 bytes and untracked, a per-PR leg would cost roughly 45 minutes per leg on a shared runner, and a runner cannot tell when the host is quiet. The debug-profile run at `e7e29c65` took 8 min 20 s, about 7 min of it in the first reference replay. The report shape follows the `fan-out-2026-12-02` entry in `bench/claims.json` (host, release profile, toolchain recorded).
+
+**Ambiguity 3.** #888 [CHRONO-2] B2/B3 were written as a migration of internal `chrono::Duration` reads to the B1 `TimeDelta(i128)` newtype.
+
+**Chose.** Land no code; fold B2/B3 into Phase C #890 and close #888 with the reasoning. `TimeDelta` refuses negative values and only interops with `std::time::Duration`, so routing `weft-orchestration`'s minute offsets through it would silently break negative spans, and weftdb's own chrono reads sit behind the #238 public-surface freeze. Phase A (the census, PR #1023) and B1 (`weft-physical-type/src/time_delta.rs`) are done. Recorded with the oracle's ruling on run `c1bc1f4b-2383-4377-b0a2-5379cd780ded`.
