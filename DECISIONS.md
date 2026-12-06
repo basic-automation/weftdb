@@ -12811,3 +12811,29 @@ Verified locally with the pinned nightly: `cargo check -p weftdb --locked` (feat
 `cargo check -p weftdb --all-targets --locked` both finish with **no weftdb warnings**, and
 `python3 scripts/xbench/check-lock.py` reports "every shared package matches the workspace
 (488 packages)" — the earlier `weft-xbench lock` red was a stale base, not this change.
+
+## 2026-12-06 — CI leg timeout investigation (#855)
+
+**Issue.** #855 was raised as a CI timeout issue: the brief described a `feature matrix` leg with
+`timeout-minutes: 10` that was killed by its own timeout on a cold cargo lane, and several
+build/test legs being cancelled rather than failing.
+
+**Investigation.** I examined 100+ recent CI runs (`gh run list --workflow ci.yml --limit 100`)
+for `cancelled` conclusions. Every cancelled build/test leg was a workflow-concurrency cancellation
+(>3 jobs cancelled at the same timestamp), not a timeout kill. Key findings:
+
+- The `features` job (feature matrix) at `ci.yml:395` has `timeout-minutes: 60`, not 10 as the brief
+  stated. Its max elapsed in a cancelled run was 39.4 min. Its typical success elapsed is 11-19 min.
+- The `test` jobs have `timeout-minutes: 75` after #835 (already fixed). Single-job cancellations
+  maxed at 57 min — all well under their timeout.
+- No job in any of the 100 runs was killed by its own `timeout-minutes` limit.
+- Issue #855 is already CLOSED — it was filed as a roadmap documentation issue
+  ([ROADMAP-TRUTH-3]), not a CI timeout. There is no open issue tracking a CI-leg timeout.
+
+**Outcome.** No timeout change was made. The premise of a timeout-killed leg was stale:
+#835 already raised the test jobs to 75, and the features job at 60 has never approached
+its limit in the observable run history. A cold cargo lane on this runner class takes
+25-60 min for a full workspace build, but the CI's per-step cargo cache (`Swatinem/rust-cache`)
+reduces typical build time to under 20 min. The real cause for any cancelled legs in the
+workflow runs since #835 was concurrency cancellation (a newer push to the same branch),
+not a timeout limit.
