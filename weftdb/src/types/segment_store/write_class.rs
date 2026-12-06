@@ -26,7 +26,7 @@
 /// class exists so the wiring slice can decide how to use it without changing
 /// the classification logic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WriteClass {
+pub enum WriteClass {
 	/// A small batch: low row count, low bytes, and few series. A later slice
 	/// may choose a simpler write path, a smaller frame target, or a lower
 	/// concurrency level.
@@ -55,7 +55,7 @@ pub(crate) enum WriteClass {
 /// (`DEFAULT_COMPACT_TARGET_ROWS`, `weft-server/src/startup/daemons.rs`).
 /// A batch at or below 10,000 rows fits well inside that target, so a
 /// small-batch write path could seal it without triggering compaction soon.
-pub(crate) const SMALL_WRITE_THRESHOLD_ROWS: usize = 10_000;
+pub const SMALL_WRITE_THRESHOLD_ROWS: usize = 10_000;
 
 /// The byte-count ceiling for a [`Small`](WriteClass::Small) batch.
 ///
@@ -63,7 +63,7 @@ pub(crate) const SMALL_WRITE_THRESHOLD_ROWS: usize = 10_000;
 /// 128 MiB (`weftdb/src/types/ingest.rs:53`). 1 MiB is well below that
 /// target and represents a batch that fits in a single small frame without
 /// chunking.
-pub(crate) const SMALL_WRITE_THRESHOLD_BYTES: usize = 1_048_576;
+pub const SMALL_WRITE_THRESHOLD_BYTES: usize = 1_048_576;
 
 /// The cardinality ceiling for a [`Small`](WriteClass::Small) batch.
 ///
@@ -72,28 +72,28 @@ pub(crate) const SMALL_WRITE_THRESHOLD_BYTES: usize = 1_048_576;
 /// at 100,000 series per aspect (TAG-11). A batch with 10 or fewer series
 /// is low-cardinality and imposes little series-key overhead in the segment
 /// envelope.
-pub(crate) const SMALL_WRITE_THRESHOLD_CARDINALITY: usize = 10;
+pub const SMALL_WRITE_THRESHOLD_CARDINALITY: usize = 10;
 
 /// The row-count ceiling for a [`Medium`](WriteClass::Medium) batch.
 ///
 /// Audit: the default compaction target is 65,536 rows per segment. A batch
 /// up to 100,000 rows is still a single-segment candidate but may trigger
 /// compaction sooner than a Small batch.
-pub(crate) const MEDIUM_WRITE_THRESHOLD_ROWS: usize = 100_000;
+pub const MEDIUM_WRITE_THRESHOLD_ROWS: usize = 100_000;
 
 /// The byte-count ceiling for a [`Medium`](WriteClass::Medium) batch.
 ///
 /// Audit: [`MAX_ENCODED_FRAME_BYTES`](crate::MAX_ENCODED_FRAME_BYTES) is
 /// 128 MiB. 16 MiB is ⅛ of that target, well within a single frame but
 /// large enough that chunking may be needed for high-cardinality series.
-pub(crate) const MEDIUM_WRITE_THRESHOLD_BYTES: usize = 16_777_216;
+pub const MEDIUM_WRITE_THRESHOLD_BYTES: usize = 16_777_216;
 
 /// The cardinality ceiling for a [`Medium`](WriteClass::Medium) batch.
 ///
 /// Audit: no per-batch cardinality-based dispatch exists. A batch with up to
 /// 1,000 series is moderate cardinality — the series-key envelope overhead is
 /// non-trivial but still manageable within a single frame.
-pub(crate) const MEDIUM_WRITE_THRESHOLD_CARDINALITY: usize = 1_000;
+pub const MEDIUM_WRITE_THRESHOLD_CARDINALITY: usize = 1_000;
 
 /// Classify an ingest batch into a [`WriteClass`].
 ///
@@ -124,7 +124,7 @@ pub(crate) const MEDIUM_WRITE_THRESHOLD_CARDINALITY: usize = 1_000;
 /// currently reads it. This function exists so the wiring slice (984b) can
 /// consume it without redefining the classification logic.
 #[must_use]
-pub(crate) fn write_class(batch_rows: usize, batch_bytes: usize, cardinality: usize) -> WriteClass {
+pub const fn write_class(batch_rows: usize, batch_bytes: usize, cardinality: usize) -> WriteClass {
 	if batch_rows <= SMALL_WRITE_THRESHOLD_ROWS && batch_bytes <= SMALL_WRITE_THRESHOLD_BYTES && cardinality <= SMALL_WRITE_THRESHOLD_CARDINALITY {
 		return WriteClass::Small;
 	}
@@ -196,7 +196,7 @@ mod tests {
 		assert_eq!(write_class(0, 0, 0), WriteClass::Small);
 	}
 
-	/// A batch larger than MAX_ENCODED_FRAME_BYTES is Large (approaching
+	/// A batch larger than `MAX_ENCODED_FRAME_BYTES` is Large (approaching
 	/// the frame target).
 	#[test]
 	fn batch_larger_than_max_frame_is_large() {

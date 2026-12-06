@@ -12416,3 +12416,21 @@ before any post-1.0 default flip — and that `ROADMAP.md:215` stays unchecked.
   makes the `feature matrix` leg (`cargo check -p weft-physical-type -p weftdb --all-targets
   --locked`, ci.yml:403) fail on it otherwise. Deleting the thresholds would have removed the
   tuning inputs 984b needs.
+### Visibility form actually shipped: `pub` inside a private module, not `pub(crate)`
+The ruling's words were "a `pub(crate)` module"; what 984a ships is a **private** module
+(`mod write_class;` at `weftdb/src/types/segment_store.rs:2137`) whose items are declared plain
+`pub`. The effective visibility is identical — nothing reaches outside the crate — but `pub(crate)`
+cannot be written here: `weftdb/src/lib.rs:2` carries `#![forbid(clippy::pedantic, clippy::nursery,
+clippy::all)]`, and `clippy::redundant_pub_crate` (nursery) errors on a `pub(crate)` item in a
+private module. A `forbid` at the crate root cannot be relaxed by any `allow` further down (rustc
+reports the allow as incompatible and overruled), so the lint has to be satisfied rather than
+suppressed. The same convention already holds in the sibling private submodule
+`weftdb/src/types/segment_store/mapped.rs` (`pub enum FrameBytes` :41, `pub fn mmap_reads_from`
+:64, `pub const MMAP_COMPILED` :106). `unreachable_pub` is not enabled anywhere in the workspace
+(no hits in `weftdb/src/lib.rs`, `weftdb/Cargo.toml` or `.cargo/config.toml`), which is what makes
+the `pub` form safe here; **if a later slice enables it, this module must move to `pub(super)` or a
+re-export**. Two more nursery lints fired on the same module and were fixed the same way:
+`missing_const_for_fn` (so `write_class` is now `pub const fn`) and `doc_markdown` (a bare
+`MAX_ENCODED_FRAME_BYTES` in a test-module doc line, now backticked). Hazard for 984b: any new item
+added to a private `weftdb` submodule must follow this form from the start, and the crate-root
+`forbid` means clippy's nursery set is a hard gate on the `clippy` leg.
