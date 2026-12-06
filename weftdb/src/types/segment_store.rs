@@ -505,6 +505,11 @@ pub struct SegmentStoreOptions {
 	/// journal/write/commit (each swap commits on its own, so refusing to start the next
 	/// swap is cancellation-safe).
 	pub max_maintenance_op_seconds: Option<u64>,
+	/// Whether new seals use size-tiered write frame targets (slice 984b):
+	/// when on, a batch is classified by its rows, bytes and aspect cardinality
+	/// and its encoded frame target is chosen per class instead of the default
+	/// 128 MiB. Off by default — every seal uses the classic 128 MiB target.
+	pub size_tiered_writes: bool,
 }
 
 /// The per-aspect series cap `WEFT_MAX_SERIES_PER_ASPECT`'s value names: a positive
@@ -601,7 +606,7 @@ pub const DEFAULT_SUSPECT_FRAME_POLICY: SuspectFramePolicy = SuspectFramePolicy:
 
 impl Default for SegmentStoreOptions {
 	fn default() -> Self {
-		Self { checkpoints: CheckpointPolicy::DISABLED, partials: PartialSidecarPolicy::DISABLED, transposed: TransposedPolicy::DISABLED, breaker: MaintenanceBreaker::default(), decode_breaker: MaintenanceBreaker::default(), suspect_frame_policy: DEFAULT_SUSPECT_FRAME_POLICY, max_series_per_aspect: DEFAULT_MAX_SERIES_PER_ASPECT, max_downsample_buckets: DEFAULT_MAX_DOWNSAMPLE_BUCKETS, max_point_batch: DEFAULT_MAX_POINT_BATCH, mmap_reads: false, disk_reserve_bytes: 0, expiry: row_expiry::RowExpiryPolicy::NoExpiry, max_maintenance_output_bytes: None, max_maintenance_segment_bytes: None, max_maintenance_op_seconds: None }
+		Self { checkpoints: CheckpointPolicy::DISABLED, partials: PartialSidecarPolicy::DISABLED, transposed: TransposedPolicy::DISABLED, breaker: MaintenanceBreaker::default(), decode_breaker: MaintenanceBreaker::default(), suspect_frame_policy: DEFAULT_SUSPECT_FRAME_POLICY, max_series_per_aspect: DEFAULT_MAX_SERIES_PER_ASPECT, max_downsample_buckets: DEFAULT_MAX_DOWNSAMPLE_BUCKETS, max_point_batch: DEFAULT_MAX_POINT_BATCH, mmap_reads: false, disk_reserve_bytes: 0, expiry: row_expiry::RowExpiryPolicy::NoExpiry, max_maintenance_output_bytes: None, max_maintenance_segment_bytes: None, max_maintenance_op_seconds: None, size_tiered_writes: false }
 	}
 }
 
@@ -626,7 +631,7 @@ impl SegmentStoreOptions {
 	/// as it documents. Explicit: nothing in the library calls it.
 	#[must_use]
 	pub fn from_env() -> Self {
-		Self { checkpoints: CheckpointPolicy::from_env(), partials: PartialSidecarPolicy::from_env(), transposed: TransposedPolicy::from_env(), breaker: MaintenanceBreaker::from_env(), decode_breaker: MaintenanceBreaker::decode_from_env(), suspect_frame_policy: std::env::var(SuspectFramePolicy::ENV_NAME).ok().as_deref().and_then(SuspectFramePolicy::parse).unwrap_or(DEFAULT_SUSPECT_FRAME_POLICY), max_series_per_aspect: max_series_per_aspect_from(std::env::var("WEFT_MAX_SERIES_PER_ASPECT").ok().as_deref()), max_downsample_buckets: DEFAULT_MAX_DOWNSAMPLE_BUCKETS, max_point_batch: DEFAULT_MAX_POINT_BATCH, mmap_reads: mapped::mmap_reads_from(std::env::var("WEFT_SEGMENT_MMAP_READS").ok().as_deref()), disk_reserve_bytes: crate::disk_guard::disk_reserve_bytes_from(std::env::var("WEFT_DISK_RESERVE_BYTES").ok().as_deref()), expiry: row_expiry_policy_from(std::env::var("WEFT_ROW_TTL").ok().as_deref()), max_maintenance_output_bytes: maintenance_output_budget_from(std::env::var("WEFT_MAINTENANCE_MAX_OUTPUT_BYTES").ok().as_deref()), max_maintenance_segment_bytes: maintenance_segment_ceiling_from(std::env::var("WEFT_MAINTENANCE_MAX_SEGMENT_BYTES").ok().as_deref()), max_maintenance_op_seconds: maintenance_op_seconds_from(std::env::var("WEFT_MAINTENANCE_MAX_OP_SECONDS").ok().as_deref()) }
+		Self { checkpoints: CheckpointPolicy::from_env(), partials: PartialSidecarPolicy::from_env(), transposed: TransposedPolicy::from_env(), breaker: MaintenanceBreaker::from_env(), decode_breaker: MaintenanceBreaker::decode_from_env(), suspect_frame_policy: std::env::var(SuspectFramePolicy::ENV_NAME).ok().as_deref().and_then(SuspectFramePolicy::parse).unwrap_or(DEFAULT_SUSPECT_FRAME_POLICY), max_series_per_aspect: max_series_per_aspect_from(std::env::var("WEFT_MAX_SERIES_PER_ASPECT").ok().as_deref()), max_downsample_buckets: DEFAULT_MAX_DOWNSAMPLE_BUCKETS, max_point_batch: DEFAULT_MAX_POINT_BATCH, mmap_reads: mapped::mmap_reads_from(std::env::var("WEFT_SEGMENT_MMAP_READS").ok().as_deref()), disk_reserve_bytes: crate::disk_guard::disk_reserve_bytes_from(std::env::var("WEFT_DISK_RESERVE_BYTES").ok().as_deref()), expiry: row_expiry_policy_from(std::env::var("WEFT_ROW_TTL").ok().as_deref()), max_maintenance_output_bytes: maintenance_output_budget_from(std::env::var("WEFT_MAINTENANCE_MAX_OUTPUT_BYTES").ok().as_deref()), max_maintenance_segment_bytes: maintenance_segment_ceiling_from(std::env::var("WEFT_MAINTENANCE_MAX_SEGMENT_BYTES").ok().as_deref()), max_maintenance_op_seconds: maintenance_op_seconds_from(std::env::var("WEFT_MAINTENANCE_MAX_OP_SECONDS").ok().as_deref()), size_tiered_writes: mapped::mmap_reads_from(std::env::var("WEFT_SIZE_TIERED_WRITES").ok().as_deref()) }
 	}
 
 	/// These options with `bytes` as the per-operation maintenance output budget
@@ -729,6 +734,16 @@ impl SegmentStoreOptions {
 	#[must_use]
 	pub const fn with_mmap_reads(mut self, on: bool) -> Self {
 		self.mmap_reads = on;
+		self
+	}
+
+	/// These options with size-tiered write frame targets on or off (slice 984b):
+	/// when on, a batch is classified by its rows, bytes and aspect cardinality
+	/// and its encoded frame target is chosen per class instead of the default
+	/// 128 MiB. Off by default — every seal uses the classic 128 MiB target.
+	#[must_use]
+	pub const fn with_size_tiered_writes(mut self, enabled: bool) -> Self {
+		self.size_tiered_writes = enabled;
 		self
 	}
 
@@ -1924,6 +1939,11 @@ pub struct SegmentStore {
 	/// breaker so decode failures on a damaged frame do not affect the sweep-level
 	/// tripped-aspect list.
 	decode_breaker_state: Mutex<HashMap<String, AspectBreakerState>>,
+	/// Whether the ingest path uses size-tiered frame targets (slice 984b):
+	/// when `true`, the batch is classified by rows, bytes and aspect
+	/// cardinality, and the frame target is chosen per class instead of the
+	/// classic 128 MiB. Off by default ([`SegmentStoreOptions::default`]).
+	size_tiered_writes: bool,
 	/// Segment-index transaction attempts that lost an MVCC conflict; see
 	/// [`index_conflicts`](SegmentStore::index_conflicts).
 	index_conflicts: AtomicU64,
@@ -9140,3 +9160,9 @@ mod row_expiry_tests;
 /// maintenance operation may plan (ROB-20), and what a refusal leaves behind.
 #[cfg(test)]
 mod maintenance_budget_tests;
+
+/// Size-tiered write frame target integration tests (slice 984b): when
+/// `size_tiered_writes` is on, batches are classified and split by their
+/// class-specific target instead of the classic 128 MiB.
+#[cfg(test)]
+mod size_tiered_write_tests;

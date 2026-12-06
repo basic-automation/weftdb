@@ -700,7 +700,6 @@ impl SegmentStore {
 				self.check_series_room(aspect).await?;
 			}
 		}
-		let target = ingest_frame_target(&batch.groups);
 		phase = IngestPhase::Encoding;
 		crate::exec::set_ingest_phase(phase);
 		// Encode the whole batch once, then cut the encoded run at
@@ -709,6 +708,31 @@ impl SegmentStore {
 		// boundary is a segment boundary and nothing else.
 		let whole = encode_ingest_chunk(&schema, &batch.timestamps, &batch.values, batch.rows_per_page).map_err(|e| e.context(format!("ingest of aspect {aspect:?} failed while {phase}")))?;
 		let whole_len = whole.write_to_with(&self.frame_options(whole.row_count(), false, 0.0)).len() as u64;
+		// Size-tiered write target (slice 984b): when the option is on, classify
+		// the batch by rows, bytes and aspect cardinality and use the class's
+		// target instead of the classic 128 MiB. Cardinality is the aspect's
+		// registered series count, queried only when the option is on (an async
+		// lookup). A new series key counts as one more.
+		let target = if self.size_tiered_writes {
+			let rows = batch.timestamps.len();
+			let bytes = whole_len;
+			let cardinality = if let Some(key) = series_key {
+				// Query the registered series count for this aspect.
+				let count = self.index.series_count(aspect).await?;
+				// If this batch's series is new, count it as one more.
+				if self.index.series_id_for(aspect, key).await?.is_none() {
+					count.saturating_add(1)
+				} else {
+					count
+				}.max(1)
+			} else {
+				0
+			};
+			let class = write_class::write_class(rows, usize::try_from(bytes).unwrap_or(usize::MAX), cardinality);
+			write_class::ingest_frame_target_for(&batch.groups, class)
+		} else {
+			ingest_frame_target(&batch.groups)
+		};
 		let chunks = if whole_len <= target {
 			vec![(batch.timestamps.clone(), batch.values.clone())]
 		} else {
@@ -719,7 +743,7 @@ impl SegmentStore {
 				// single timestamp run, the smallest cut there is.
 				let segment = encode_ingest_chunk(&schema, &timestamps, &values, batch.rows_per_page)?;
 				let bytes = segment.write_to_with(&self.frame_options(segment.row_count(), false, 0.0));
-				if bytes.len() as u64 > target && timestamps.len() > 1 {
+				if bytes.len() as u64 > target && timestamps.first().is_some_and(|first| timestamps.iter().any(|t| t != first)) {
 					bail!("an ingest chunk of {} rows still encodes past the {target}-byte frame target", timestamps.len());
 				}
 				chunks.push((timestamps, values));

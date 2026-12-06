@@ -12845,3 +12845,11 @@ not a timeout limit.
 1. **#995, reopened: the `Contribution terms` workflow starts up failing on every pull request.** Since fe03a8c (#1033) replaced the archived `contributor-assistant/github-action` with `divmora/cla-assistant-action@82c0f9527bd840d84716a84fe46eb250ed11b071`, every `pull_request_target` run ends as `startup_failure` with **zero jobs** — including runs on lanes that pass everything else. The replacement fork is live (last push 2026-11-19, tags v3/v3.0.0/v3.0.1) and declares `runs.using: node24`, and the run produces no log and no annotations, so the remaining hypothesis is an **org or repo Actions allowlist** refusing it: that is an admin setting, not a workflow edit. Evidence and ruled-out causes are in `https://github.com/basic-automation/weftdb/issues/995#issuecomment-7457394319`.
 2. **`main` has no branch protection at all** (`GET /repos/basic-automation/weftdb/branches/main/protection` → 404 "Branch not protected"). The comments in `.github/workflows/contribution-terms.yml` about branch protection requiring the `contribution-terms` job are therefore aspirational: nothing is enforced, neither DCO nor CLA, and a red PR merges as easily as a green one. Turning protection on — and deciding *which* CLA route the project actually wants — is an owner call, and it changes what every future lane's CI has to satisfy.
 3. **#867 [B-ILP-2]: still "which InfluxDB, and open-core or paid".** Unchanged from the earlier entry; the implementation slices stay unbriefed until that is answered.
+
+## 2026-12-06 — wire size-tiered write selector (slice 984b)
+
+**Ambiguity.** Does the size-tiered path affect the format version choice (v5 single-block vs v6 paged)?
+
+**Chosen.** No. `batch.rows_per_page` is never overridden, and `SegmentDescriptor` and the frame format are untouched — only the frame-target constant changes.
+
+**Evidence.** `weftdb/src/types/segment_store/seal.rs:703-730` computes `target` after `whole` is encoded, and the chunk cut at `:732-752` is the only consumer. The format version is decided by `encode_ingest_chunk` (`segment_store.rs:1200`) which uses `schema.seal_nullable` or `schema.seal_paged_nullable` based on `rows_per_page` alone — no change here.
