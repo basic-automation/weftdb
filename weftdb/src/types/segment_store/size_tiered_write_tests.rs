@@ -12,7 +12,7 @@ use bigdecimal::BigDecimal;
 use tempfile::TempDir;
 use weft_physical_type::{timestamp::TimeUnit, AspectSchema, PhysicalType};
 
-use super::{SegmentStore, SegmentStoreOptions};
+use super::{chunk_within_bounds, SegmentStore, SegmentStoreOptions};
 use crate::IngestBatch;
 
 fn bd(s: &str) -> BigDecimal {
@@ -235,6 +235,33 @@ async fn size_tiered_writes_equal_timestamp_run_exceeding_target_stays_single_fr
 	assert_eq!(ts.len(), 5000, "all rows present");
 	assert!(ts.iter().all(|t| *t == 100), "all timestamps are 100");
 	drop(store);
+}
+
+/// The bound survives the tiered targets: a 4 MiB target is a target, not a
+/// licence. A chunk that cannot be divided may sit past it, but never past
+/// `MAX_ENCODED_FRAME_BYTES`; a chunk that *can* be divided must come back
+/// under the target, or the cut is wrong. Small-class writes keep the bound as
+/// their target (`ingest_frame_target_for`), so their behaviour is unchanged.
+#[test]
+fn a_target_or_bound_check_governs_chunks_that_cannot_be_divided() {
+	use crate::types::segment_store::write_class::{LARGE_WRITE_FRAME_TARGET_BYTES as large, MEDIUM_WRITE_FRAME_TARGET_BYTES as medium};
+	let bound = crate::MAX_ENCODED_FRAME_BYTES;
+	// Fits the target: legal however it is shaped.
+	assert!(chunk_within_bounds(medium, medium, false));
+	assert!(chunk_within_bounds(medium, medium, true));
+	// Divisible and past the target: the cut failed, so it is refused.
+	assert!(!chunk_within_bounds(medium + 1, medium, false));
+	assert!(!chunk_within_bounds(bound, medium, false));
+	// One equal-timestamp run: past the target is the smallest cut there is,
+	// so it is allowed up to the crate-wide bound and refused past it. This is
+	// the row 984b changed, and the row that could otherwise write a frame of
+	// any size a caller can hold in memory.
+	assert!(chunk_within_bounds(medium + 1, medium, true));
+	assert!(chunk_within_bounds(bound, medium, true));
+	assert!(chunk_within_bounds(bound, large, true));
+	assert!(chunk_within_bounds(bound, bound, true));
+	assert!(!chunk_within_bounds(bound + 1, medium, true));
+	assert!(!chunk_within_bounds(u64::MAX, large, true));
 }
 
 /// A single row whose encoded size exceeds the target stays as a single frame

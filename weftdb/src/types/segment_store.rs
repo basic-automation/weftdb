@@ -2153,6 +2153,19 @@ mod open;
 mod read;
 pub mod row_expiry;
 mod seal;
+
+/// Is a sealed chunk legal for this target?
+///
+/// A chunk above the target is only allowed when it is the smallest cut the
+/// batch admits — a single run of equal timestamps, which no boundary can
+/// divide — and only while it still fits the crate-wide encoded-frame bound.
+/// A size-tiered target (slice 984b: 4 MiB, 32 MiB) is a target, never a
+/// licence to write a frame past `MAX_ENCODED_FRAME_BYTES`, which stays the
+/// invariant behind the disk guard (ROB-17).
+pub(crate) const fn chunk_within_bounds(chunk_bytes: u64, target: u64, unsplittable: bool) -> bool {
+	chunk_bytes <= target || (unsplittable && crate::MAX_ENCODED_FRAME_BYTES >= chunk_bytes)
+}
+
 mod stats;
 mod write_class;
 

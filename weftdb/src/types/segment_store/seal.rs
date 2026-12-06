@@ -719,7 +719,7 @@ impl SegmentStore {
 				// single timestamp run, the smallest cut there is.
 				let segment = encode_ingest_chunk(&schema, &timestamps, &values, batch.rows_per_page)?;
 				let bytes = segment.write_to_with(&self.frame_options(segment.row_count(), false, 0.0));
-				if bytes.len() as u64 > target && timestamps.first().is_some_and(|first| timestamps.iter().any(|t| t != first)) {
+				if !super::chunk_within_bounds(bytes.len() as u64, target, timestamps.iter().all(|t| Some(t) == timestamps.first())) {
 					bail!("an ingest chunk of {} rows still encodes past the {target}-byte frame target", timestamps.len());
 				}
 				chunks.push((timestamps, values));
