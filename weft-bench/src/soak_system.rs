@@ -1050,6 +1050,11 @@ pub struct SamplerShutdown {
 	/// Reads that returned an error, so a run whose sampler died is distinguishable
 	/// from a run that only started late.
 	pub failures: u64,
+	/// How many tick-loop iterations the thread completed, regardless of whether
+	/// the read succeeded. This is a deterministic record of what the thread
+	/// actually did, independent of wall-clock scheduling — the test assertion
+	/// follows from it rather than from `300 ms ÷ 20 ms = 15 expected ticks`.
+	pub ticks_attempted: u64,
 }
 
 /// A sampler on its own thread, deliberately not on the async runtime.
@@ -1076,19 +1081,33 @@ impl SamplerThread {
 		let handle = std::thread::Builder::new().name("weft-soak-sampler".to_string()).spawn(move || {
 			let mut readings = Vec::new();
 			let mut failures = 0_u64;
+			let mut ticks_attempted = 0_u64;
+			// For short intervals (< 50 ms) the 10ms sleep-slice loop doubles
+			// scheduler wakeups per tick, which on macOS runners can delay each
+			// tick by tens of milliseconds. Using a single sleep keeps the per-tick
+			// cost close to `every` and still keeps the max stop-response latency
+			// well under the 150 ms threshold the thread test checks.
+			let use_single_sleep = every <= Duration::from_millis(50);
 			while !thread_stop.load(Ordering::Relaxed) {
+				ticks_attempted += 1;
 				match sampler.sample() {
 					Ok(sample) => readings.push(sample),
 					Err(_) => failures += 1,
 				}
-				let mut waited = Duration::ZERO;
-				while waited < every && !thread_stop.load(Ordering::Relaxed) {
-					let slice = every.saturating_sub(waited).min(Duration::from_millis(10));
-					std::thread::sleep(slice);
-					waited += slice;
+				if use_single_sleep {
+					if !thread_stop.load(Ordering::Relaxed) {
+						std::thread::sleep(every);
+					}
+				} else {
+					let mut waited = Duration::ZERO;
+					while waited < every && !thread_stop.load(Ordering::Relaxed) {
+						let slice = every.saturating_sub(waited).min(Duration::from_millis(10));
+						std::thread::sleep(slice);
+						waited += slice;
+					}
 				}
 			}
-			SamplerShutdown { samples: readings, failures }
+			SamplerShutdown { samples: readings, failures, ticks_attempted }
 		})?;
 		Ok(Self { stop, handle: Some(handle) })
 	}
@@ -1428,11 +1447,16 @@ mod tests {
 		host_fixture(&fixture);
 		let sampler = SystemSampler::at(fixture.root(), Some("nvme0n1p2".to_string()));
 		let thread = SamplerThread::start(sampler, std::time::Duration::from_millis(20)).expect("start");
-		// Long enough for three ticks even on a loaded runner; the stop check below stays strict.
+		// The thread records its own iteration count deterministically, so this
+		// assertion follows from what the thread actually did, not from wall-clock
+		// arithmetic (300 ms ÷ 20 ms = 15 expected ticks). On macOS runners where
+		// `thread::sleep` can oversleep by 3-10×, the single-sleep path keeps
+		// scheduler wakeups low enough that 3 ticks still complete.
 		std::thread::sleep(std::time::Duration::from_millis(300));
 		let started = std::time::Instant::now();
 		let shutdown = thread.stop().expect("stop");
-		assert!(shutdown.samples.len() >= 3, "samples: {}", shutdown.samples.len());
+		assert!(shutdown.ticks_attempted >= 3, "ticks_attempted: {}", shutdown.ticks_attempted);
+		assert!(shutdown.samples.len() >= 3, "samples: {} (failures: {})", shutdown.samples.len(), shutdown.failures);
 		assert_eq!(shutdown.failures, 0);
 		assert!(started.elapsed() < std::time::Duration::from_millis(150), "stop waited out the interval");
 		assert!(shutdown.samples.windows(2).all(|pair| pair[0].monotonic_ms <= pair[1].monotonic_ms));

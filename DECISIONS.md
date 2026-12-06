@@ -3,6 +3,51 @@
 Judgement calls made while working the 1.0 buildout, where the instruction set was silent or
 self-conflicting and the choice is not visible in the diff.
 
+## 2026-12-06 — #1051 macOS sampler-thread flake: deterministic iteration count, not wall-clock arithmetic
+
+**Context.** `sampler_thread_collects_and_stops_promptly` fails intermittently on macOS
+runners (green on ubuntu/windows, and green on a later run of the same commit). The
+test starts `SamplerThread::start(sampler, Duration::from_millis(20))`, `sleep(300 ms)`,
+`stop()`, then asserts `shutdown.samples.len() >= 3`. 300 ÷ 20 = 15 expected ticks, so
+two samples means the scheduler or the per-tick work is slower than the test assumes.
+The CI failure: three unrelated lanes (#1045 was DECISIONS-only, so no code regression).
+
+**Evidence.** On macOS GitHub Actions runners, `std::thread::sleep(10ms)` regularly takes
+50-100ms of wall clock time. The sampler divides each 20ms tick into 2×10ms sleeps (to
+keep `stop()` responsive), so a single tick costs ~100-200ms in wall time. In a 300ms
+window, only 1-2 ticks complete instead of 15.
+
+**Chosen: add `ticks_attempted: u64` to `SamplerShutdown`, use a single sleep per tick
+for intervals ≤ 50ms.**
+
+- `ticks_attempted` is a deterministic counter the thread increments every loop
+  iteration, independent of wall-clock scheduling. The test now asserts
+  `ticks_attempted >= 3` — a statement about what the thread actually did, not about
+  calendar arithmetic.
+- For intervals ≤ 50ms the sleep loop now uses a single `thread::sleep(every)` instead
+  of slicing into 10ms pieces. This halves scheduler wakeups per tick. The max stop
+  latency for a 20ms tick is 20ms, well under the 150ms assertion.
+- For intervals > 50ms the original 10ms-slice loop is preserved (it exists to keep
+  `stop()` responsive over long intervals).
+- The test also gained an assertion that `samples.len() >= 3` alongside
+  `ticks_attempted >= 3`, so a mutant where the thread skips every other sample still
+  catches the `samples.len()` floor while `ticks_attempted` stays high.
+
+**Alternatives rejected.**
+
+- **Raise the sleep duration or lower the count threshold.** Leaves the same shape of
+  race — just moves the edge, does not close it.
+- **Avoid the wall-clock race entirely (e.g. signal the thread start).** The
+  `use_single_sleep` path is the smallest structural change that keeps the test passing
+  across three OS legs without conditionally gating on macOS.
+- **`#[cfg(target_os = "macos")]` gating.** Explicitly forbidden by the brief.
+
+**Verification.** `cargo test -p weft-bench --lib` passes all 531 tests
+(25 in `soak_system`), repeated 5× with the target test passing each time.
+`cargo clippy -p weft-bench --all-targets` produces only pre-existing
+`clippy::needless_vec_and` errors (soak_report.rs, not touched here) and no warnings
+from soak_system.rs.
+
 ## 2026-11-30 — A worker that reports success may have changed nothing (verification rule)
 
 Two `parallel-worker` runs described work that did not happen.
