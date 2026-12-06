@@ -12495,3 +12495,19 @@ call-site wiring (in `weft-server/src/stored_interpolate.rs`) is a separate phas
 **Process note.** The slice was briefed before the standing ruling was found: a worker was sent into #915 and could not land anything. Before briefing any roadmap slice, grep `DECISIONS.md` for the issue number and for the slice's own label first — an earlier escalation may already have settled it.
 
 **What stays open.** #915 (implementing #919's defaulted `PipelineInputs` stage-record method, the `pipeline_stage_records` DDL in `weftdb/src/types/aspect.rs:981` and `:1576`, `delete_pipeline` cleanup, and the mid-run crash reopen tests), #951 (per-aspect `pipeline.db` backup manifest), and `ROADMAP.md:333` / `:339` (`B-snapshot`).
+
+## 2026-12-06 — the contract partition pins had not followed #880 (roadmap loop)
+
+**Ambiguity.** `main` fails `the_contract_coverage_spans_the_whole_registry` on all three OS legs (`weft-server/tests/fre10a_contract.rs:201`, `weft-server/tests/fre10b_contract.rs:262`): `assertion left == right failed: fre10a 4+5+17, fre10b 31+4+1+11+3`, `left: (26, 53)`, `right: (26, 50)`. Nothing said which lane owns the fix — #1040 ([B-REST-4]) adds an 80th route and touches the same lines.
+
+**Chose.** Fix it on #1047, the lane already carrying the regenerated OpenAPI golden and the `maintain.rs` lint fixes. The numbers are #880's (the `Maintain` family went 11 -> 14 when `rebuild_aspect_metadata`, `rebuild_all_metadata` and `backfill_missing_rollups` landed), that golden regeneration is what made the mismatch reachable on every lane, and a lane that makes `main` green unblocks every other PR including #1040. #1040 will carry `(26, 54)` and `family(Scope::Read).len(), 32` once it rebases.
+
+**Evidence, not a rebuild.** The failing run printed the actual tuple `(26, 53)`, and the `sizes` loop earlier in that same test passes on that same tree with `(Scope::Maintain, 14)` — so 31+4+1+14+3 = 53, and the only stale pins are `weft-server/tests/fre10b_contract.rs:235` (11) and the two halves tuples. No local `cargo test -p weft-server`: a fresh worktree rebuilds weft-server's whole dependency graph, and the host already carries two worker cargo builds next to this session.
+
+## 2026-12-06 — two more FRE-10b surface counts had not followed #880 (roadmap loop)
+
+**Ambiguity.** After the partition pins were corrected, `test (ubuntu-latest)` and `test (macos-latest)` still failed on the same lane, on two other assertions in the same file: `the_gate_holds_for_every_route_in_the_families` (`weft-server/tests/fre10b_contract.rs:413`) and `without_a_store_every_storage_and_operator_route_is_unconfigured` (`:1035`), both `assert_eq!(entries.len(), 50, "the whole FRE-10b surface, enumerated from the registry")` with `left: 53`. It was ambiguous whether the registry count or the tests were wrong, and whether the fix belonged on this lane or on the lane that next changes the registry (#1040).
+
+**Chose.** Correct both to 53 here. The count is derived from the registry, which #880 grew by three `Maintain` routes; the tests enumerate `Read + Ingest + Declare + Maintain + Backup` and the per-scope sizes in the same file were already pinned at their post-#880 values, so 53 is the registry's own number and 50 is the stale half. `main` has carried this failure since #880 merged, so it belongs on the lane whose job is to make `main` green; #1040 will raise it again to its own count when it lands.
+
+**Evidence, not a rebuild.** Run 47651805259 printed `left: 53 / right: 50` at both line numbers on two platforms, and `20 passed; 2 failed` in that test binary, so nothing else in the file disagrees. `rg -n '\b50\b'` finds exactly these two assertions in `fre10b_contract.rs` and none in `fre10a_contract.rs`.
