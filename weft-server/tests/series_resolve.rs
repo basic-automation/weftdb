@@ -25,10 +25,14 @@ use weftdb::{IngestBatch, SegmentStore, TagSet};
 /// (100..=140), and ingest three tagged series: `{host=a}` (200, 210), `{host=a, region=eu}` (300),
 /// and `{host=b}` (400).
 async fn tagged_price_store(dir: &TempDir) -> Arc<SegmentStore> {
+	// Named because the fixture's inline type trips `clippy::type_complexity`, which
+	// `#![forbid(clippy::all)]` at the top of this file makes impossible to allow.
+	type TagPairs = &'static [(&'static str, &'static str)];
+	type Rows = &'static [(i64, &'static str)];
 	let store = Arc::new(SegmentStore::open(dir.path()).await.expect("opens store"));
 	store.declare("price", &AspectSchema::new(PhysicalType::F64, BigDecimal::from(0), TimeUnit::Seconds)).await.expect("declares");
 	store.seal_declared("price", &[100_i64, 110, 120, 130, 140], &[bd("1.5"), bd("2.5"), bd("3.5"), bd("4.5"), bd("5.5")]).await.expect("seals untagged");
-	let tagged: [(&[(&str, &str)], &[(i64, &str)]); 3] = [(&[("host", "a")], &[(200, "7"), (210, "8")]), (&[("host", "a"), ("region", "eu")], &[(300, "9")]), (&[("host", "b")], &[(400, "10")])];
+	let tagged: [(TagPairs, Rows); 3] = [(&[("host", "a")], &[(200, "7"), (210, "8")]), (&[("host", "a"), ("region", "eu")], &[(300, "9")]), (&[("host", "b")], &[(400, "10")])];
 	for (n, (tags, rows)) in tagged.into_iter().enumerate() {
 		let groups = TagSet::from_pairs(tags.iter().copied()).expect("valid tags");
 		let (ts, vs): (Vec<i64>, Vec<BigDecimal>) = rows.iter().map(|(t, v)| (*t, bd(v))).unzip();

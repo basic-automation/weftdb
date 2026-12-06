@@ -198,11 +198,7 @@ fn the_contract_coverage_spans_the_whole_registry() {
 	assert_eq!(total, table.entries().len(), "the halves sum to the registry");
 	let first_half: usize = halves.iter().filter(|(_, half)| *half == "fre10a").map(|(scope, _)| family(*scope).len()).sum();
 	let second_half: usize = halves.iter().filter(|(_, half)| *half == "fre10b").map(|(scope, _)| family(*scope).len()).sum();
-	assert_eq!(
-		(first_half, second_half),
-		(26, 54),
-		"fre10a 4+5+17, fre10b 32+4+1+14+3 (the maintain trio from #880, the series lookup from #881)"
-	);
+	assert_eq!((first_half, second_half), (26, 54), "fre10a 4+5+17, fre10b 32+4+1+14+3 (the maintain trio from #880, the series lookup from #881)");
 }
 
 // --- Gate: every route in the families ----------------------------------------
