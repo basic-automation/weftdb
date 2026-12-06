@@ -12475,3 +12475,23 @@ not `weftdb` — verified on `origin/main`.
 **Scope note.** This phase adds only the helper half of the B-resilience clause; the corresponding
 call-site wiring (in `weft-server/src/stored_interpolate.rs`) is a separate phase. The
 `ROADMAP.md` B-resilience line stays unticked for this clause.
+
+## 2026-12-06 — #915 (B-SNAPSHOT-1) remains deferred under the #238 public-surface freeze
+
+**Context.** Re-evaluated ROADMAP slice **#915 [B-SNAPSHOT-1]** (persist per-stage pipeline run records in `pipeline.db` so stage progress survives a mid-run crash) after an implementation attempt hit the crate boundary between `weft-orchestration` (`Pipeline::run` at `weft-orchestration/src/pipeline.rs:706-732`) and `weftdb` (`PipelineInputs::save_pipeline_state` at `weftdb/src/types/database/pipeline.rs:46-74`), where `PipelineState` (`weftdb/src/types/pipeline/state.rs:10-17`) carries only `{last_run, run_count, version}` and `Pipeline::save()` (`weft-orchestration/src/pipeline.rs:652`) runs only after all five stages finish.
+
+**Chosen: Option F — defer #915 until the #238 public-surface freeze lifts, land no code or DDL today, and keep `ROADMAP.md:333` and `:339` unticked.** This confirms and enforces the standing 2026-11-30 ruling (`DECISIONS.md:111-117`):
+
+> "The only seam is a new **defaulted method on the public `PipelineInputs` trait**, which is the shape merged decision **#919 (`4184bca`)** already chose, and a defaulted trait method is itself public surface. So #915 is #238-gated and must not be described as surface-free. #937's precedent does not supply a workaround: it wrote its audit from *inside* `delete_pipeline`, where the aggregate was already in scope, and moved nothing across a boundary. **Nothing executable lands for #915 today**: landing the `pipeline_run_records` DDL on its own would seed an unreferenced table, which is a false tick against the roadmap rule that a tick asserts the world state."
+
+**Alternatives rejected.**
+
+- **A (`PipelineState` field):** `PipelineState` is a public struct without `#[non_exhaustive]`; adding a field violates #238 (`DECISIONS.md:11469-11471`).
+- **B (defaulted `PipelineInputs` method):** already ruled to be public surface under #238 (`DECISIONS.md:113-114`).
+- **C (direct SQLite writes from `weft-orchestration` via `Database::get_pipeline_db`):** `legacy_metadata_write` (`weftdb/src/types/database/mod.rs:240`) is `pub(crate)` and `begin_concurrent` requires `self.cache`; bypassing the `weftdb` traits forks the MVCC/cache serialization discipline, leaves `delete_pipeline` (`weftdb/src/types/database/pipeline.rs:76-115`) unaware of the table, and a second database file worsens #916/#951.
+- **D (inferring stage completion inside `weftdb`):** `save_pipeline_state` is never reached on a mid-run crash, and `weftdb` cannot distinguish an empty-output completed stage from an aborted stage.
+- **E (DDL-only half-slice):** explicitly barred by `DECISIONS.md:116-117` as unreferenced dead schema.
+
+**Process note.** The slice was briefed before the standing ruling was found: a worker was sent into #915 and could not land anything. Before briefing any roadmap slice, grep `DECISIONS.md` for the issue number and for the slice's own label first — an earlier escalation may already have settled it.
+
+**What stays open.** #915 (implementing #919's defaulted `PipelineInputs` stage-record method, the `pipeline_stage_records` DDL in `weftdb/src/types/aspect.rs:981` and `:1576`, `delete_pipeline` cleanup, and the mid-run crash reopen tests), #951 (per-aspect `pipeline.db` backup manifest), and `ROADMAP.md:333` / `:339` (`B-snapshot`).
