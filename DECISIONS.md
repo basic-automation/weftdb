@@ -12495,3 +12495,11 @@ call-site wiring (in `weft-server/src/stored_interpolate.rs`) is a separate phas
 **Process note.** The slice was briefed before the standing ruling was found: a worker was sent into #915 and could not land anything. Before briefing any roadmap slice, grep `DECISIONS.md` for the issue number and for the slice's own label first — an earlier escalation may already have settled it.
 
 **What stays open.** #915 (implementing #919's defaulted `PipelineInputs` stage-record method, the `pipeline_stage_records` DDL in `weftdb/src/types/aspect.rs:981` and `:1576`, `delete_pipeline` cleanup, and the mid-run crash reopen tests), #951 (per-aspect `pipeline.db` backup manifest), and `ROADMAP.md:333` / `:339` (`B-snapshot`).
+
+## 2026-12-06 — the contract partition pins had not followed #880 (roadmap loop)
+
+**Ambiguity.** `main` fails `the_contract_coverage_spans_the_whole_registry` on all three OS legs (`weft-server/tests/fre10a_contract.rs:201`, `weft-server/tests/fre10b_contract.rs:262`): `assertion left == right failed: fre10a 4+5+17, fre10b 31+4+1+11+3`, `left: (26, 53)`, `right: (26, 50)`. Nothing said which lane owns the fix — #1040 ([B-REST-4]) adds an 80th route and touches the same lines.
+
+**Chose.** Fix it on #1047, the lane already carrying the regenerated OpenAPI golden and the `maintain.rs` lint fixes. The numbers are #880's (the `Maintain` family went 11 -> 14 when `rebuild_aspect_metadata`, `rebuild_all_metadata` and `backfill_missing_rollups` landed), that golden regeneration is what made the mismatch reachable on every lane, and a lane that makes `main` green unblocks every other PR including #1040. #1040 will carry `(26, 54)` and `family(Scope::Read).len(), 32` once it rebases.
+
+**Evidence, not a rebuild.** The failing run printed the actual tuple `(26, 53)`, and the `sizes` loop earlier in that same test passes on that same tree with `(Scope::Maintain, 14)` — so 31+4+1+14+3 = 53, and the only stale pins are `weft-server/tests/fre10b_contract.rs:235` (11) and the two halves tuples. No local `cargo test -p weft-server`: a fresh worktree rebuilds weft-server's whole dependency graph, and the host already carries two worker cargo builds next to this session.
