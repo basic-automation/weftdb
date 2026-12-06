@@ -12845,3 +12845,44 @@ not a timeout limit.
 1. **#995, reopened: the `Contribution terms` workflow starts up failing on every pull request.** Since fe03a8c (#1033) replaced the archived `contributor-assistant/github-action` with `divmora/cla-assistant-action@82c0f9527bd840d84716a84fe46eb250ed11b071`, every `pull_request_target` run ends as `startup_failure` with **zero jobs** — including runs on lanes that pass everything else. The replacement fork is live (last push 2026-11-19, tags v3/v3.0.0/v3.0.1) and declares `runs.using: node24`, and the run produces no log and no annotations, so the remaining hypothesis is an **org or repo Actions allowlist** refusing it: that is an admin setting, not a workflow edit. Evidence and ruled-out causes are in `https://github.com/basic-automation/weftdb/issues/995#issuecomment-7457394319`.
 2. **`main` has no branch protection at all** (`GET /repos/basic-automation/weftdb/branches/main/protection` → 404 "Branch not protected"). The comments in `.github/workflows/contribution-terms.yml` about branch protection requiring the `contribution-terms` job are therefore aspirational: nothing is enforced, neither DCO nor CLA, and a red PR merges as easily as a green one. Turning protection on — and deciding *which* CLA route the project actually wants — is an owner call, and it changes what every future lane's CI has to satisfy.
 3. **#867 [B-ILP-2]: still "which InfluxDB, and open-core or paid".** Unchanged from the earlier entry; the implementation slices stay unbriefed until that is answered.
+
+## 2026-12-06 — STATUS-CODE-TABLE audit: every documented HTTP status claim matches error.rs
+
+**Context.** A reviewer caught `docs/reference.md`, `weft-server/src/openapi.rs` and
+`compat/openapi/weftdb.json` describing `ambiguous_series` as `409` where `error.rs`
+returns `400`. The same class of drift was found and fixed on the #1040 lane. This
+entry records a systematic audit of every `NNN code_string` claim across all prose.
+
+**Method.** Wrote a Python script that extracts every `NNN code_string` pattern from
+`docs/reference.md`, `weft-server/src/openapi.rs`, `docs/config-schema.md`,
+`docs/limits-overload-evidence.md`, `docs/operations.md`,
+`docs/maintenance-budgets-plan.md`, `compat/openapi/weftdb.json` and
+`compat/openapi/baseline/weftdb.json`, and cross-references each against the
+authoritative table built from `weft-server/src/error.rs` (`enum Code::status` arms at
+`:244` and `TABLE` at `:1151`).
+
+**Result: zero mismatches.** Every documented `NNN code_string` pair across all
+checked files matches `error.rs`. The previously-known `409 ambiguous_series` drift was
+already corrected (every occurrence now says `400 ambiguous_series`).
+
+**Files audited:**
+- `docs/reference.md` — 108 claims checked, 0 mismatches
+- `weft-server/src/openapi.rs` — 8 claims checked, 0 mismatches
+- `docs/config-schema.md` — 12 claims checked, 0 mismatches
+- `docs/limits-overload-evidence.md` — 16 claims checked, 0 mismatches
+- `docs/operations.md` — 3 claims checked, 0 mismatches
+- `docs/maintenance-budgets-plan.md` — 4 claims checked, 0 mismatches
+- `compat/openapi/weftdb.json` (raw text + description fields) — ~60 claims checked, 0 mismatches
+- `compat/openapi/baseline/weftdb.json` (raw text + description fields) — ~60 claims checked, 0 mismatches
+
+**No prose changes were needed.** The commit is a DECISIONS.md-only entry and a
+PR with the audit report. No OpenAPI regeneration was required.
+
+**Open risk:** The audit checks only documented `NNN code_string` pairs (e.g. `409
+schema_conflict`, `400 ambiguous_series`). Bare status numbers (e.g. "refused with 409"
+without naming the code) and prose that describes an error by status alone are not
+audited here — the code_string is the link to the error table, and a bare number says
+nothing about which code it means.
+
+
+
