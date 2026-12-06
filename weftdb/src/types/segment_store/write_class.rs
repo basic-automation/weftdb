@@ -91,7 +91,7 @@ pub const MEDIUM_WRITE_THRESHOLD_CARDINALITY: usize = 1_000;
 /// The encoded-frame target for a [`Medium`](WriteClass::Medium) batch when
 /// size-tiered writes are on: 4 MiB. The audit at
 /// `docs/research/write-retry-audit.md:115` confirms "no per-tier override of
-/// MAX_ENCODED_FRAME_BYTES", so this target exists here, not on the option
+/// `MAX_ENCODED_FRAME_BYTES`", so this target exists here, not on the option
 /// struct.
 ///
 /// **Why below the classification ceiling.** [`MEDIUM_WRITE_THRESHOLD_BYTES`]
@@ -100,12 +100,12 @@ pub const MEDIUM_WRITE_THRESHOLD_CARDINALITY: usize = 1_000;
 /// and never split. Setting the target at 4 MiB ensures a Medium batch whose
 /// encoded frame exceeds 4 MiB is split into multiple frames while a batch
 /// below 4 MiB stays in one.
-pub(crate) const MEDIUM_WRITE_FRAME_TARGET_BYTES: u64 = 4 * 1024 * 1024;
+pub const MEDIUM_WRITE_FRAME_TARGET_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The encoded-frame target for a [`Large`](WriteClass::Large) batch when
 /// size-tiered writes are on: 32 MiB. The audit at
 /// `docs/research/write-retry-audit.md:121` confirms "no per-tier override of
-/// MAX_ENCODED_FRAME_BYTES", so this target exists here, not on the option
+/// `MAX_ENCODED_FRAME_BYTES`", so this target exists here, not on the option
 /// struct.
 ///
 /// **Why below the classification ceiling.** [`MEDIUM_WRITE_THRESHOLD_BYTES`]
@@ -116,7 +116,7 @@ pub(crate) const MEDIUM_WRITE_FRAME_TARGET_BYTES: u64 = 4 * 1024 * 1024;
 /// (16 MiB), so a Large batch between 16 MiB and 32 MiB stays in one frame
 /// while one above 32 MiB splits. A [`Small`](WriteClass::Small) batch keeps
 /// [`crate::MAX_ENCODED_FRAME_BYTES`] (128 MiB) — small writes never fragment.
-pub(crate) const LARGE_WRITE_FRAME_TARGET_BYTES: u64 = 32 * 1024 * 1024;
+pub const LARGE_WRITE_FRAME_TARGET_BYTES: u64 = 32 * 1024 * 1024;
 
 /// The encoded-frame target for an ingest of `groups` when the batch is
 /// classified as `class`: the class-specific target less
@@ -128,7 +128,7 @@ pub(crate) const LARGE_WRITE_FRAME_TARGET_BYTES: u64 = 32 * 1024 * 1024;
 /// [`MEDIUM_WRITE_FRAME_TARGET_BYTES`] and [`Large`](WriteClass::Large) uses
 /// [`LARGE_WRITE_FRAME_TARGET_BYTES`].
 #[must_use]
-pub(crate) fn ingest_frame_target_for(groups: &crate::TagSet, class: WriteClass) -> u64 {
+pub fn ingest_frame_target_for(groups: &crate::TagSet, class: WriteClass) -> u64 {
 	let base = match class {
 		WriteClass::Small => crate::MAX_ENCODED_FRAME_BYTES,
 		WriteClass::Medium => MEDIUM_WRITE_FRAME_TARGET_BYTES,

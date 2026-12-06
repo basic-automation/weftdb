@@ -708,31 +708,7 @@ impl SegmentStore {
 		// boundary is a segment boundary and nothing else.
 		let whole = encode_ingest_chunk(&schema, &batch.timestamps, &batch.values, batch.rows_per_page).map_err(|e| e.context(format!("ingest of aspect {aspect:?} failed while {phase}")))?;
 		let whole_len = whole.write_to_with(&self.frame_options(whole.row_count(), false, 0.0)).len() as u64;
-		// Size-tiered write target (slice 984b): when the option is on, classify
-		// the batch by rows, bytes and aspect cardinality and use the class's
-		// target instead of the classic 128 MiB. Cardinality is the aspect's
-		// registered series count, queried only when the option is on (an async
-		// lookup). A new series key counts as one more.
-		let target = if self.size_tiered_writes {
-			let rows = batch.timestamps.len();
-			let bytes = whole_len;
-			let cardinality = if let Some(key) = series_key {
-				// Query the registered series count for this aspect.
-				let count = self.index.series_count(aspect).await?;
-				// If this batch's series is new, count it as one more.
-				if self.index.series_id_for(aspect, key).await?.is_none() {
-					count.saturating_add(1)
-				} else {
-					count
-				}.max(1)
-			} else {
-				0
-			};
-			let class = write_class::write_class(rows, usize::try_from(bytes).unwrap_or(usize::MAX), cardinality);
-			write_class::ingest_frame_target_for(&batch.groups, class)
-		} else {
-			ingest_frame_target(&batch.groups)
-		};
+		let target = self.ingest_frame_target(aspect, batch, series_key, whole_len).await?;
 		let chunks = if whole_len <= target {
 			vec![(batch.timestamps.clone(), batch.values.clone())]
 		} else {
@@ -1316,5 +1292,24 @@ impl SegmentStore {
 	pub(crate) async fn remove_sidecar(&self, frame_path: &str) -> Result<()> {
 		let path = self.sidecar_path_for_frame(frame_path)?;
 		self.fs.remove_file(&path).await.with_context(|| format!("removing partial sidecar {}", path.display()))
+	}
+
+	/// Compute the frame target for an ingest batch (slice 984b).
+	/// When `size_tiered_writes` is on, classify by rows, bytes and aspect
+	/// cardinality; otherwise use the classic [`ingest_frame_target`].
+	async fn ingest_frame_target(&self, aspect: &str, batch: &IngestBatch, series_key: Option<&crate::SeriesKey>, whole_len: u64) -> Result<u64> {
+		if !self.size_tiered_writes {
+			return Ok(super::ingest_frame_target(&batch.groups));
+		}
+		let rows = batch.timestamps.len();
+		let bytes = whole_len;
+		let cardinality = if let Some(key) = series_key {
+			let count = self.index.series_count(aspect).await?;
+			if self.index.series_id_for(aspect, key).await?.is_none() { count.saturating_add(1) } else { count }.max(1)
+		} else {
+			0
+		};
+		let class = write_class::write_class(rows, usize::try_from(bytes).unwrap_or(usize::MAX), cardinality);
+		Ok(write_class::ingest_frame_target_for(&batch.groups, class))
 	}
 }
