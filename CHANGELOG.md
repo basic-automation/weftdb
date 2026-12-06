@@ -8,6 +8,10 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 
 ## [Unreleased]
 
+## [1.0.0-beta.3] - 2026-12-05
+
+Built on weftdb 0.4.2. The SOA-17 soak driver now paces its ticks to the clock and records elapsed wall-clock time, and ingest growth assembles batches across corpus copies instead of capping each batch at the corpus boundary. The OpenAPI Maintenance tag is now derived from each route's declared scope, the unsorted-segment refusal is typed as 409 segment_not_sorted, and arrow/parquet move to 60.2.0.
+
 ## [1.0.0-beta.2] - 2026-12-04
 
 Built on weftdb 0.4.2, whose dictionary save no longer rewrites every pattern on each run (one thread at 100% CPU and growing memory on large stores; see 0.4.2 in CHANGELOG.md).
@@ -3719,7 +3723,8 @@ before this release. A bare "0.1" in them means splimes 0.1.
   advisories, replaced the unmaintained `bincode` (RUSTSEC-2025-0141), and removed the
   unsound `lru` 0.16 (RUSTSEC-2026-0253) by disabling turso's unused full-text search.
 
-[Unreleased]: https://github.com/basic-automation/weftdb/compare/v1.0.0-beta.2...HEAD
+[Unreleased]: https://github.com/basic-automation/weftdb/compare/v1.0.0-beta.3...HEAD
+[1.0.0-beta.3]: https://github.com/basic-automation/weftdb/compare/v1.0.0-beta.2...v1.0.0-beta.3
 [1.0.0-beta.2]: https://github.com/basic-automation/weftdb/compare/v1.0.0-beta.1...v1.0.0-beta.2
 [1.0.0-beta.1]: https://github.com/basic-automation/weftdb/compare/v0.4.0...v1.0.0-beta.1
 [0.4.0]: https://github.com/basic-automation/weftdb/compare/v0.3.7...v0.4.0
