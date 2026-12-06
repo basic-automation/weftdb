@@ -102,7 +102,7 @@ impl Dataset {
 		self.measurements = measurements;
 	}
 
-	/// Generate a random Dataset for testing
+	/// Generate a random Dataset for testing, enabled by the `test-util` feature
 	#[cfg(any(test, feature = "test-util"))]
 	#[must_use]
 	pub fn random() -> Self {

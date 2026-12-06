@@ -68,7 +68,7 @@ impl Measurement {
 		Self { id: MeasurementId::new(), dataset_id: *dataset_id, timestamp: input.timestamp(), value: input.value().clone() }
 	}
 
-	/// Generate fake measurement data for testing
+	/// Generate fake measurement data for testing, enabled by the `test-util` feature
 	#[cfg(any(test, feature = "test-util"))]
 	#[must_use]
 	pub fn fake(dataset_id: DatasetId) -> Self {
@@ -124,7 +124,7 @@ impl Measurement {
 		InputMeasurement::new(self.timestamp, self.value.clone())
 	}
 
-	/// Generate a random Measurement for testing
+	/// Generate a random Measurement for testing, enabled by the `test-util` feature
 	#[cfg(any(test, feature = "test-util"))]
 	#[must_use]
 	pub fn random() -> Self {

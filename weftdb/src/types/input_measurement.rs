@@ -37,7 +37,7 @@ impl InputMeasurement {
 		self.value = value;
 	}
 
-	/// Generate a random `InputMeasurement` for testing
+	/// Generate a random `InputMeasurement` for testing, enabled by the `test-util` feature
 	#[cfg(any(test, feature = "test-util"))]
 	#[must_use]
 	pub fn random() -> Self {
