@@ -34,6 +34,12 @@ CARGO_TARGET_DIR=/mnt/deepmem/cargo-target nice -n 19 \
 
 ## Results (three runs, worst per-handle figure per arm)
 
+Host the figures came from: Omarchy (Arch), kernel `7.2.15-4-omarchy`, AMD Ryzen 9
+7950X3D (16 logical CPUs), 124 GiB RAM, database on a spinning Seagate ST8000VN004.
+They were measured by a worker run with `nice -n 19 -j 2` and have not been
+reproduced since; the CI gate on this bench is compile-only, so treat the numbers as
+an order-of-magnitude budget, not a reproducible benchmark result.
+
 | N | (a) sweep only | (b) checkpoint + sweep |
 |---:|---:|---:|
 | 50 | 4.3 – 13.3 ms | 3.6 – 18.3 ms |
@@ -41,10 +47,12 @@ CARGO_TARGET_DIR=/mnt/deepmem/cargo-target nice -n 19 \
 | 1 000 | 288 – 443 ms | 118 – 272 ms |
 | 2 000 | 219 – 333 ms | 250 – 876 ms |
 
-Worst case at 2 000 handles: about **580 ms** for the sweep alone and about **876 ms** for
-checkpoint-plus-sweep. Run-to-run variance is large (malloc_trim and page reclamation dominate
-the tail); the N=1 000 → N=2 000 non-monotonicity is that variance, not a size effect. Against a
-10 s `TimeoutStopSec` that is **11×–18× of headroom**. Closing handles is therefore not the
+Worst case at 2 000 handles: **333 ms** for the sweep alone and **876 ms** for
+checkpoint-plus-sweep — the upper bound of each arm's measured range. Run-to-run
+variance is large (malloc_trim and page reclamation dominate the tail); the N=1 000 →
+N=2 000 non-monotonicity is that variance, not a size effect. Against a 10 s
+`TimeoutStopSec` that is **~30× of headroom** for the sweep and **~11×** for the
+checkpoint-plus-sweep arm. Closing handles is therefore not the
 shutdown bottleneck, and chunking `close_idle_databases` buys nothing measurable.
 
 One hazard the bench deliberately did not exercise: if `Database::close()` were ever wired into
