@@ -874,23 +874,7 @@ fn add_aspect_read_schemas(schemas: &mut Map<String, Value>) {
 			"required": ["rollups_backfilled"],
 		}),
 	);
-	schemas.insert(
-		"SeriesResolveResponse".to_string(),
-		json!({
-			"type": "object",
-			"description": "Response body for `GET /api/v1/storage/{aspect}/series` — the series a `tag.*` selector resolves to (TAG-8) and the tags stored with it (TAG-10).",
-			"properties": {
-				"aspect": { "type": "string", "description": "The aspect the selector was resolved against." },
-				"series_id": { "type": ["integer", "null"], "description": "The resolved series id, or `null` when the selector matched no series." },
-				"tags": {
-					"type": ["object", "null"],
-					"additionalProperties": { "type": "string" },
-					"description": "The series' tags: `{}` for the untagged series, `{key: value}` for a tagged one, and `null` when the selector matched no series.",
-				},
-			},
-			"required": ["aspect", "series_id", "tags"],
-		}),
-	);
+	add_series_resolve_schema(schemas);
 	schemas.insert(
 		"AspectListResponse".to_string(),
 		json!({
@@ -927,6 +911,28 @@ fn add_aspect_read_schemas(schemas: &mut Map<String, Value>) {
 				"value_range": { "type": ["array", "null"], "items": { "type": "string" }, "description": "Inclusive `[min, max]` value span as decimal text, or `null` when the aspect holds no value-bearing segment." }
 			},
 			"required": ["aspect", "segment_count", "total_rows", "total_nulls", "total_bytes", "bytes_per_point", "unsorted_segments", "overlapping_segments", "time_range", "value_range"]
+		}),
+	);
+}
+
+/// The series-resolution response body schema. Split out of `add_aspect_read_schemas`
+/// so that helper stays under clippy's `too_many_lines` threshold.
+fn add_series_resolve_schema(schemas: &mut Map<String, Value>) {
+	schemas.insert(
+		"SeriesResolveResponse".to_string(),
+		json!({
+			"type": "object",
+			"description": "Response body for `GET /api/v1/storage/{aspect}/series` — the series a `tag.*` selector resolves to (TAG-8) and the tags stored with it (TAG-10).",
+			"properties": {
+				"aspect": { "type": "string", "description": "The aspect the selector was resolved against." },
+				"series_id": { "type": ["integer", "null"], "description": "The resolved series id, or `null` when the selector matched no series." },
+				"tags": {
+					"type": ["object", "null"],
+					"additionalProperties": { "type": "string" },
+					"description": "The series' tags: `{}` for the untagged series, `{key: value}` for a tagged one, and `null` when the selector matched no series.",
+				},
+			},
+			"required": ["aspect", "series_id", "tags"],
 		}),
 	);
 }
