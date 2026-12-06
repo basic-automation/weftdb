@@ -12704,14 +12704,21 @@ added, and the failure mode is a `409`-free but red `test (macos-latest)` plus
 
 **Choice:** add the annotation, the `selector_ops` entry, the component schema, and
 regenerate `compat/openapi/weftdb.json` with `WEFT_UPDATE_GOLDENS=1 cargo test -p
-weft-server --lib openapi`. **Not** chosen: moving
-`compat/openapi/baseline/weftdb.json`. `scripts/ci/check-baseline-control.py` compares
-the committed digest with the base-ref copy via `gh api` and exits 1 on any baseline
-move with no declaration path, so the baseline stays pinned and a route addition must
-be a non-breaking addition against it. The `sha256sum` assert in `ci.yml:168-173` then
-holds untouched.
+weft-server --lib openapi`. **Baseline handling, corrected mid-slice.** My first reading of
+`scripts/ci/check-baseline-control.py` was that it rejects any baseline move, and I
+wrote that here. It does not. A moved baseline is accepted when (1) the local baseline
+is byte-identical to the committed spec `compat/openapi/weftdb.json` and (2)
+`check-openapi-breaking.py` with `baseline` = the *base branch's* baseline and
+`current` = the local baseline exits 0, i.e. the move is a classifier-verified
+non-breaking advance. The step that actually forced the issue is
+`scripts/ci/test_check_openapi_breaking.py::SmokeTest::test_committed_is_identical_to_baseline`,
+which asserts `compat/openapi/weftdb.json` and `compat/openapi/baseline/weftdb.json`
+are byte-identical: adding a route to the committed spec therefore *requires* syncing
+the baseline copy and its recorded `.sha256` digest, or the `claims registry` leg goes
+red. A breaking move still needs the version-bump path in
+`compat/openapi/baseline/README.md`.
 
-**Docs:** `docs/reference.md`'s endpoint table gains a row for
+**Docs:** `docs/reference.md`**Docs:** `docs/reference.md`'s endpoint table gains a row for
 `GET /api/v1/storage/{aspect}/series`; the `series_id: null` / `tags: null`
 no-match shape and the `409 ambiguous_series` multi-match shape are the parts a client
 can get wrong, so they are stated in the table rather than left to the spec.
