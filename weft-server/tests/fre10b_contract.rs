@@ -410,7 +410,7 @@ async fn the_gate_holds_for_every_route_in_the_families() {
 	let (_dir, router) = secured_seeded_router().await;
 	let parquet = parquet_bytes();
 	let entries: Vec<RouteEntry> = [Scope::Read, Scope::Ingest, Scope::Declare, Scope::Maintain, Scope::Backup].iter().flat_map(|scope| family(*scope)).collect();
-	assert_eq!(entries.len(), 50, "the whole FRE-10b surface, enumerated from the registry");
+	assert_eq!(entries.len(), 53, "the whole FRE-10b surface, enumerated from the registry (50 plus the maintain trio from #880)");
 	for entry in &entries {
 		check_route_gate(router.clone(), entry, &parquet).await;
 	}
@@ -1032,7 +1032,7 @@ async fn without_a_store_every_storage_and_operator_route_is_unconfigured() {
 	let router = app_with_state(AppState::new());
 	let parquet = parquet_bytes();
 	let entries: Vec<RouteEntry> = [Scope::Read, Scope::Ingest, Scope::Declare, Scope::Maintain, Scope::Backup].iter().flat_map(|scope| family(*scope)).collect();
-	assert_eq!(entries.len(), 50, "the whole FRE-10b surface, enumerated from the registry");
+	assert_eq!(entries.len(), 53, "the whole FRE-10b surface, enumerated from the registry (50 plus the maintain trio from #880)");
 	for entry in &entries {
 		if entry.spec.operation_id == "get_version" || entry.spec.operation_id == "grafana_test" {
 			let (status, _headers, _body) = send(router.clone(), family_request(entry, None, &parquet)).await;
