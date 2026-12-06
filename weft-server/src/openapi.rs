@@ -377,6 +377,9 @@ fn annotation_for(operation_id: &str) -> Option<&'static OperationAnnotation> {
 		"storage_squash_aspect" => &OperationAnnotation { description: "Fold an aspect's segments into one.", query: SQUASH_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("SquashResponse"), description: "The aspect, whether the squash triggered, how many segments it removed, and the post-pass segment count." }] },
 		"storage_compact_aspect" => &OperationAnnotation { description: "Coalesce an aspect's segments toward ~`target_rows` rows per segment, leaving already-large segments untouched.", query: COMPACT_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("CompactResponse"), description: "The aspect, how many segments coalescing removed, and the post-pass segment count." }] },
 		"storage_expire_aspect" => &OperationAnnotation { description: "Run the store-wide expiry sweep and purge, removing wholly-expired segments and counting what remains. The named aspect is validated to exist and the sweep runs on every declared aspect; the response reports the outcome for all.", query: NO_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("ExpireResponse"), description: "The outcome for every aspect: which were cleaned, which were busy or failed, and the aggregate counts of expired rows, dropped segments, partial segments, and shadowed-but-kept segments." }] },
+		"storage_metadata_rebuild_all" => &OperationAnnotation { description: "Re-derive every aspect's materialized rollup from the durable segment index. Recovery work, idempotent: rebuilding an already-correct rollup costs the scan but changes nothing, so it is safe to re-run after a crash.", query: NO_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("RebuildAllMetadataResponse"), description: "How many aspects had their rollup rebuilt from the segment index." }] },
+		"storage_metadata_rebuild_aspect" => &OperationAnnotation { description: "Recompute one aspect's rollup from its segment index and answer with the rollup that was written. An undeclared aspect is `404 aspect_not_found`, mirroring the read surface's not-found semantics.", query: NO_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("AspectMetadataResponse"), description: "The rebuilt rollup: segment and row counts, the null count, the realized on-disk bytes, the number of segments whose timestamps are not monotonic non-decreasing, and the timestamp and value spans (null when the aspect holds nothing). Values are decimal strings." }] },
+		"storage_rollups_backfill" => &OperationAnnotation { description: "Materialize the rollup rows that are missing, leaving rollups that already exist alone — the cheap counterpart of the store-wide rebuild, for the common case of a rollup table with holes.", query: NO_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("BackfillRollupsResponse"), description: "How many missing rollup rows were rebuilt." }] },
 		"storage_split_aspect" => &OperationAnnotation { description: "Carve a segment at a timestamp boundary into a prefix and a suffix. Rows strictly before `at` stay in the original segment (the prefix); rows at or after `at` become a new suffix segment with a fresh id. When the boundary falls outside the segment's row range, the split is a no-op (`split: false`, no `suffix_id`).", query: SPLIT_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("SplitResponse"), description: "The aspect, whether a split actually happened, and the new suffix segment's id (when split was not a no-op)." }] },
 		"storage_fsck" => &OperationAnnotation { description: "Run the recovery pass over the store and report what it found and did — counts only, never segment contents.", query: NO_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("RecoveryReport"), description: "What one recovery pass found and did: rows checked, quarantined, suspected, re-bound and adopted, orphans, and whether any suspect record's cause is a frame version this build predates." }] },
 		"storage_quarantine_list" => &OperationAnnotation { description: "List the quarantine records the recovery pass left, optionally restricted to one aspect.", query: QUARANTINE_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("QuarantineRecords"), description: "The quarantine records, each naming the aspect, segment id and generation, the quarantined file, its class and reason, its time span and series, and the row to put back on release." }] },
@@ -833,6 +836,41 @@ fn add_aspect_read_schemas(schemas: &mut Map<String, Value>) {
 				"upsert_keys": { "type": ["array", "null"], "items": { "type": "string" }, "description": "The declared upsert keys: `\"timestamp\"` first, then the tag keys every row's tags must fall inside. Absent when the aspect declares none." }
 			},
 			"required": ["name", "physical_type", "value_tolerance", "timestamp_unit"]
+		}),
+	);
+	schemas.insert(
+		"RebuildAllMetadataResponse".to_string(),
+		json!({
+			"type": "object",
+			"description": "Response body for `POST /api/v1/storage/metadata/rebuild`.",
+			"properties": { "aspects_rebuilt": { "type": "integer", "description": "Aspects whose rollup was rebuilt from the segment index." } },
+			"required": ["aspects_rebuilt"],
+		}),
+	);
+	schemas.insert(
+		"AspectMetadataResponse".to_string(),
+		json!({
+			"type": "object",
+			"description": "Response body for `POST /api/v1/storage/{aspect}/metadata/rebuild` — the rollup that was written.",
+			"properties": {
+				"segment_count": { "type": "integer", "description": "Sealed segments recorded for the aspect." },
+				"total_rows": { "type": "integer", "description": "Total rows (present and null) across every segment." },
+				"total_nulls": { "type": "integer", "description": "Total null rows across every segment." },
+				"total_bytes": { "type": "integer", "description": "Total realized on-disk bytes across every `.weftseg` frame." },
+				"unsorted_segments": { "type": "integer", "description": "Sealed segments whose timestamps are not monotonic non-decreasing — the order-health count." },
+				"time_range": { "type": ["array", "null"], "items": { "type": "integer" }, "description": "Inclusive `[min, max]` timestamp span, or `null` when no non-empty segment exists." },
+				"value_range": { "type": ["array", "null"], "items": { "type": "string" }, "description": "Inclusive `[min, max]` value span as decimal text, or `null` when no value-bearing segment exists." },
+			},
+			"required": ["segment_count", "total_rows", "total_nulls", "total_bytes", "unsorted_segments", "time_range", "value_range"],
+		}),
+	);
+	schemas.insert(
+		"BackfillRollupsResponse".to_string(),
+		json!({
+			"type": "object",
+			"description": "Response body for `POST /api/v1/storage/rollups/backfill`.",
+			"properties": { "rollups_backfilled": { "type": "integer", "description": "Rollup rows that were missing and are now rebuilt." } },
+			"required": ["rollups_backfilled"],
 		}),
 	);
 	schemas.insert(
@@ -2175,7 +2213,7 @@ mod tests {
 	/// here, and a POST listed here that gains a body fails here too.
 	#[test]
 	fn every_post_documents_its_body() {
-		let no_body_posts: &[&str] = &["storage_downsample_post", "storage_downsample_csv_post", "storage_downsample_arrow_post", "storage_downsample_parquet_post", "storage_reconcile_store", "storage_reconcile_aspect", "storage_squash_aspect", "storage_compact_aspect", "storage_expire_aspect", "storage_split_aspect", "storage_fsck", "storage_quarantine_purge_expired", "storage_quarantine_release", "storage_quarantine_purge", "storage_backup", "storage_restore_drill", "storage_restore_into"];
+		let no_body_posts: &[&str] = &["storage_downsample_post", "storage_downsample_csv_post", "storage_downsample_arrow_post", "storage_downsample_parquet_post", "storage_reconcile_store", "storage_reconcile_aspect", "storage_squash_aspect", "storage_compact_aspect", "storage_expire_aspect", "storage_split_aspect", "storage_metadata_rebuild_all", "storage_metadata_rebuild_aspect", "storage_rollups_backfill", "storage_metadata_rebuild_all", "storage_metadata_rebuild_aspect", "storage_rollups_backfill", "storage_fsck", "storage_quarantine_purge_expired", "storage_quarantine_release", "storage_quarantine_purge", "storage_backup", "storage_restore_drill", "storage_restore_into"];
 		let document = generated();
 		let paths = document["paths"].as_object().expect("the document has a paths section");
 		for (path, item) in paths {
