@@ -8,6 +8,47 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-05
+
+weftdb 0.4.3, weft-orchestration 0.4.1, weft-physical-type 0.3.3, weft-line-protocol 0.3.3 and weft-arrow-store 0.3.3; weft-arrow, weft-reduce and weftdb-client are unchanged.
+
+### Added
+
+- **TimeDelta is a newtype in weft-physical-type (weft-physical-type 0.3.3).**
+  CHRONO-2B1 (#994) gives time deltas their own type instead of passing bare
+  durations around, so a delta cannot be confused with an instant.
+- **The ILP ingest path has a reference implementation with runnable doctests
+  (weft-line-protocol 0.3.3).** B-ILP-4 (#903) documents the ingest-side line
+  protocol with examples that run as doctests.
+
+### Changed
+
+- **Wall-clock reads use `SystemTime::now()` (weft-orchestration 0.4.1).** CHRONO-1
+  Phase A (#943) reads the wall clock from the system clock instead of the
+  monotonic clock.
+- **Batch build outcomes are reported instead of discarded
+  (weft-orchestration 0.4.1).** #921 surfaces the outcome of each batch build to
+  the caller.
+- **Legacy capture paths carry a per-call DatasetId (weft-orchestration 0.4.1).**
+  #971 stops the legacy capture paths that reuse one id from sharing it across
+  calls.
+- **The pattern fallback and the batch producer share their span-and-divide maths
+  (weft-orchestration 0.4.1).** #908 removes the duplicated implementation.
+
+### Fixed
+
+- **The unsorted-segment refusal is typed as 409 segment_not_sorted
+  (weftdb 0.4.3).** #1026 types the refusal the transport already answered with
+  a generic error.
+- **The unknown-segment refusal is typed so the transport answers 404
+  (weftdb 0.4.3).** #1016 types the refusal the same way.
+- **Idle-file sweeping re-verifies connection-pool recency under the pool lock
+  (weftdb 0.4.3).** IDLE-992 (#998) closes the race where a file in use through a
+  clone could be swept.
+- **The disk guard is in place, and the 1-ULP JSON float parse in release builds
+  is fixed (weft-arrow-store 0.3.3).** #598 adds the guard and its mutation
+  harness, and fixes a float that parsed one ULP off under release optimisation.
+
 ## [1.0.0-beta.3] - 2026-12-05
 
 Built on weftdb 0.4.2. The SOA-17 soak driver now paces its ticks to the clock and records elapsed wall-clock time, and ingest growth assembles batches across corpus copies instead of capping each batch at the corpus boundary. The OpenAPI Maintenance tag is now derived from each route's declared scope, the unsorted-segment refusal is typed as 409 segment_not_sorted, and arrow/parquet move to 60.2.0.
