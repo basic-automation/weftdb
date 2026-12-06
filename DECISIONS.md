@@ -12811,3 +12811,37 @@ Verified locally with the pinned nightly: `cargo check -p weftdb --locked` (feat
 `cargo check -p weftdb --all-targets --locked` both finish with **no weftdb warnings**, and
 `python3 scripts/xbench/check-lock.py` reports "every shared package matches the workspace
 (488 packages)" — the earlier `weft-xbench lock` red was a stale base, not this change.
+
+## 2026-12-06 — CI leg timeout investigation (#855)
+
+**Issue.** #855 was raised as a CI timeout issue: the brief described a `feature matrix` leg with
+`timeout-minutes: 10` that was killed by its own timeout on a cold cargo lane, and several
+build/test legs being cancelled rather than failing.
+
+**Investigation.** I examined 100+ recent CI runs (`gh run list --workflow ci.yml --limit 100`)
+for `cancelled` conclusions. Every cancelled build/test leg was a workflow-concurrency cancellation
+(>3 jobs cancelled at the same timestamp), not a timeout kill. Key findings:
+
+- The `features` job (feature matrix) at `ci.yml:395` has `timeout-minutes: 60`, not 10 as the brief
+  stated. Its max elapsed in a cancelled run was 39.4 min. Its typical success elapsed is 11-19 min.
+- The `test` jobs have `timeout-minutes: 75` after #835 (already fixed). Single-job cancellations
+  maxed at 57 min — all well under their timeout.
+- No job in any of the 100 runs was killed by its own `timeout-minutes` limit.
+- Issue #855 is already CLOSED — it was filed as a roadmap documentation issue
+  ([ROADMAP-TRUTH-3]), not a CI timeout. There is no open issue tracking a CI-leg timeout.
+
+**Outcome.** No timeout change was made. The premise of a timeout-killed leg was stale:
+#835 already raised the test jobs to 75, and the features job at 60 has never approached
+its limit in the observable run history. A cold cargo lane on this runner class takes
+25-60 min for a full workspace build, but the CI's per-step cargo cache (`Swatinem/rust-cache`)
+reduces typical build time to under 20 min. The real cause for any cancelled legs in the
+workflow runs since #835 was concurrency cancellation (a newer push to the same branch),
+not a timeout limit.
+
+## 2026-12-06 — three things this loop cannot close by itself (needs a human)
+
+**Why this entry.** The roadmap loop keeps producing lanes, and three blockers keep resolving into "an owner has to click something". Recording them where the next reader will look, rather than leaving them in scratch notes.
+
+1. **#995, reopened: the `Contribution terms` workflow starts up failing on every pull request.** Since fe03a8c (#1033) replaced the archived `contributor-assistant/github-action` with `divmora/cla-assistant-action@82c0f9527bd840d84716a84fe46eb250ed11b071`, every `pull_request_target` run ends as `startup_failure` with **zero jobs** — including runs on lanes that pass everything else. The replacement fork is live (last push 2026-11-19, tags v3/v3.0.0/v3.0.1) and declares `runs.using: node24`, and the run produces no log and no annotations, so the remaining hypothesis is an **org or repo Actions allowlist** refusing it: that is an admin setting, not a workflow edit. Evidence and ruled-out causes are in `https://github.com/basic-automation/weftdb/issues/995#issuecomment-7457394319`.
+2. **`main` has no branch protection at all** (`GET /repos/basic-automation/weftdb/branches/main/protection` → 404 "Branch not protected"). The comments in `.github/workflows/contribution-terms.yml` about branch protection requiring the `contribution-terms` job are therefore aspirational: nothing is enforced, neither DCO nor CLA, and a red PR merges as easily as a green one. Turning protection on — and deciding *which* CLA route the project actually wants — is an owner call, and it changes what every future lane's CI has to satisfy.
+3. **#867 [B-ILP-2]: still "which InfluxDB, and open-core or paid".** Unchanged from the earlier entry; the implementation slices stay unbriefed until that is answered.
