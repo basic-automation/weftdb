@@ -48,6 +48,8 @@ for intervals ≤ 50ms.**
 `clippy::needless_vec_and` errors (soak_report.rs, not touched here) and no warnings
 from soak_system.rs.
 
+## 2026-11-30 — A worker that reports success may have changed nothing (verification rule)
+
 Two `parallel-worker` runs described work that did not happen.
 
 **#918 / PR #949.** A worker report claimed it had hardened the dictionary-constraint path: a
