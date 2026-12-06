@@ -12589,3 +12589,17 @@ inline expressions. Verified against test epochs at `/tmp/before_epochs/src/main
 **Mutation check.** Replaced the fallback with `return Ok(None)` when the one-instant window reads empty. Both new tests failed (confirmed the tests exercise the fallback). Reverted.
 
 **Files changed.** `weftdb/src/types/segment_store/latest_read_tests.rs` only (+90/-4 lines).
+
+## 2026-12-06 — #995: startup_failure persists after archived-action swap; cause is admin-side
+
+**Context.** Slice CI-CLA-995: can the `Contribution terms` workflow (`startup_failure`, 0 jobs on every `pull_request_target` since 2026-12-03) be fixed in-repo?
+
+**Investigation.** The replacement action at PR #1033 (`divmora/cla-assistant-action@82c0f9527bd840d84716a84fe46eb250ed11b071`) is not archived, its `action.yml` contract is satisfied, and `issue_comment` event runs create all 3 job definitions from the same file — ruling out YAML/syntax, missing input, permissions, and node-runtime theories. Every `pull_request_target` run (pre- and post-swap) produces 0 jobs.
+
+**Ruled out.** Archived action (swap unchanged outcome; fork not archived); YAML/syntax (issue_comment creates all 3 jobs); missing inputs/secrets (action.yml has no required secrets, all passed inputs declared); `permissions: {}` at top level (standard pattern; works for issue_comment); node20 deprecation (fork uses node24; swap didn't fix).
+
+**Supersedes.** The hypothesis from 2026-12-05 that the archived action caused the failure is disproven: swapping to the fork changed nothing. The 2026-12-04 "Needs human" verdict is now confirmed as admin-side, with actionable evidence.
+
+**Conclusion.** Not fixable in-repo. The leading cause is the org-level Actions allowlist not containing `divmora/cla-assistant-action`, which only an org admin can change. Posted the evidence on issue #995 (comment 7459497704).
+
+**Next.** An org admin must add `divmora/cla-assistant-action` to the org's allowed actions.
