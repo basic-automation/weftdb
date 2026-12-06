@@ -754,7 +754,7 @@ pub struct RebuildAllMetadataResponse {
 /// Handle `POST /api/v1/storage/metadata/rebuild`: re-derive **every** aspect's
 /// rollup from the durable segment index (roadmap #880).
 ///
-/// Delegates to [`SegmentStore::rebuild_all_metadata`].
+/// Delegates to [`SegmentStore::rebuild_all_metadata`](weftdb::SegmentStore::rebuild_all_metadata).
 ///
 /// # Errors
 ///
@@ -799,7 +799,7 @@ impl From<weftdb::AspectMetadata> for AspectMetadataResponse {
 /// Handle `POST /api/v1/storage/{aspect}/metadata/rebuild`: recompute one
 /// aspect's rollup from its segment index (roadmap #880).
 ///
-/// Delegates to [`SegmentStore::rebuild_aspect_metadata`].
+/// Delegates to [`SegmentStore::rebuild_aspect_metadata`](weftdb::SegmentStore::rebuild_aspect_metadata).
 ///
 /// # Errors
 ///
@@ -829,7 +829,7 @@ pub struct BackfillRollupsResponse {
 /// Handle `POST /api/v1/storage/rollups/backfill`: backfill the materialized
 /// rollup rows that are missing (roadmap #880).
 ///
-/// Delegates to [`SegmentStore::backfill_missing_rollups`].
+/// Delegates to [`SegmentStore::backfill_missing_rollups`](weftdb::SegmentStore::backfill_missing_rollups).
 ///
 /// # Errors
 ///
