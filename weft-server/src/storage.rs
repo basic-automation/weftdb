@@ -1222,14 +1222,6 @@ impl From<weftdb::Headroom> for HeadroomResponse {
 	}
 }
 
-/// Handle `GET /api/v1/storage/headroom` (ROB-17): the store's free-space margin.
-///
-/// These are the numbers the disk guard decides on. `503 unconfigured` without a store;
-/// a `500` on a platform that cannot describe the filesystem.
-///
-/// # Errors
-///
-/// As above.
 /// Response body for `GET /api/v1/storage/{aspect}/series` — the resolved series id and its tags.
 #[derive(Debug, Clone, Serialize)]
 pub struct SeriesResolveResponse {
@@ -1263,6 +1255,14 @@ pub async fn storage_resolve_series(State(state): State<AppState>, Path(aspect):
 	Ok(Json(SeriesResolveResponse { series_id: target.series.map(|id| id.0), aspect, tags: target.tags }))
 }
 
+/// Handle `GET /api/v1/storage/headroom` (ROB-17): the store's free-space margin.
+///
+/// These are the numbers the disk guard decides on. `503 unconfigured` without a store;
+/// a `500` on a platform that cannot describe the filesystem.
+///
+/// # Errors
+///
+/// As above.
 pub async fn storage_headroom(State(state): State<AppState>) -> Result<Json<HeadroomResponse>, ApiError> {
 	let store = state.store().cloned().ok_or_else(ApiError::unconfigured)?;
 	drop(state);
