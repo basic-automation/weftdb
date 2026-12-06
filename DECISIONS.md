@@ -12681,3 +12681,42 @@ reuses `resolve_target` directly, so the response shape (`{ seriesId, aspect, ta
 is exactly what the existing `tags` field in every stored read body reports.
 **OpenAPI golden.** The golden must be regenerated (`WEFT_UPDATE_GOLDENS=1 cargo test -p
 weft-server --lib openapi`). The coordinator will run this and push onto the branch.
+
+
+## #881 (B-REST-4) — the OpenAPI gate is annotation-driven, not route-driven
+
+**Ambiguity found while fixing #1040's red legs.** `weft-server/src/openapi.rs`
+builds the document from the live `RouteTable` (`from_table`, line 1690), so a new
+route *is* a new path item — but nothing about the golden, the selector pin or the
+component schemas updates itself. Three separate pins therefore fail when a route is
+added, and the failure mode is a `409`-free but red `test (macos-latest)` plus
+`host-install`:
+
+1. `every_operation_is_annotated` (`openapi.rs:2166`) — the new `operationId` must be
+   added to `annotation_for`.
+2. `selector_routes_document_tag_selectors` (`openapi.rs:2211`) — the `selector_ops`
+   list is pinned by hand; an operation whose annotation sets `selector: true` must
+   appear in it, and vice versa.
+3. `generated_spec_passes_structural_validation` — naming a response schema in an
+   annotation (`schema: Some("SeriesResolveResponse")`) requires a matching entry in
+   the `components.schemas` builders (`add_*_schemas`, first `schemas.insert`
+   convention around `AspectListResponse`), or the validator reports a dangling `$ref`.
+
+**Choice:** add the annotation, the `selector_ops` entry, the component schema, and
+regenerate `compat/openapi/weftdb.json` with `WEFT_UPDATE_GOLDENS=1 cargo test -p
+weft-server --lib openapi`. **Not** chosen: moving
+`compat/openapi/baseline/weftdb.json`. `scripts/ci/check-baseline-control.py` compares
+the committed digest with the base-ref copy via `gh api` and exits 1 on any baseline
+move with no declaration path, so the baseline stays pinned and a route addition must
+be a non-breaking addition against it. The `sha256sum` assert in `ci.yml:168-173` then
+holds untouched.
+
+**Docs:** `docs/reference.md`'s endpoint table gains a row for
+`GET /api/v1/storage/{aspect}/series`; the `series_id: null` / `tags: null`
+no-match shape and the `409 ambiguous_series` multi-match shape are the parts a client
+can get wrong, so they are stated in the table rather than left to the spec.
+
+**Toolchain note:** `cargo fmt -p weft-server` with this repo's `rustfmt.toml`
+(`max_width = 10000`, `hard_tabs`) collapses multi-line signatures onto one line and
+adds the missing final newline; the lane's rustfmt leg had not flagged the worker's
+short version, so the reformat is applied here rather than argued with.

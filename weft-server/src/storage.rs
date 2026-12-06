@@ -1255,11 +1255,7 @@ pub struct SeriesResolveResponse {
 /// [`ApiError::aspect_not_found`] when the aspect is undeclared,
 /// [`ApiError::bad_request`] for an invalid tag key or value, and
 /// [`error::Code::AmbiguousSeries`] when two or more series match the selector.
-pub async fn storage_resolve_series(
-	State(state): State<AppState>,
-	Path(aspect): Path<String>,
-	SelectorQuery(_empty, selector): SelectorQuery<()>,
-) -> Result<Json<SeriesResolveResponse>, ApiError> {
+pub async fn storage_resolve_series(State(state): State<AppState>, Path(aspect): Path<String>, SelectorQuery(_empty, selector): SelectorQuery<()>) -> Result<Json<SeriesResolveResponse>, ApiError> {
 	let store = state.store().cloned().ok_or_else(ApiError::unconfigured)?;
 	drop(state);
 	let target = resolve_target(&store, &aspect, &selector).await?;

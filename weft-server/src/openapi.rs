@@ -364,6 +364,7 @@ fn annotation_for(operation_id: &str) -> Option<&'static OperationAnnotation> {
 		"storage_value_points" => &OperationAnnotation { description: "The JSON counterpart of the Arrow value-range read: the present rows in the band as a lossless decimal-text point list, paged.", query: VALUE_POINTS_QUERY, selector: true, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("PointsPage"), description: "One page of the stored read: the aspect, the series' tags, the timestamp unit, the total before paging, and the rows in this page with the cursor for the next." }] },
 		"storage_aspect_stats" => &OperationAnnotation { description: "One aspect's materialized segment-set rollup, including the north-star bytes/point. An aspect with no sealed segments reports the empty rollup, not an error.", query: NO_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("AspectStatsResponse"), description: "The aspect's segment/row counts, on-disk bytes, bytes/point, order-health signals and timestamp/value spans." }] },
 		"storage_aspect_schema" => &OperationAnnotation { description: "One aspect's declared schema, the single-aspect read counterpart of the aspect list and the declaration.", query: NO_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("AspectSchemaResponse"), description: "The declared aspect and its physical encoding, tolerance, timestamp unit and upsert keys." }] },
+		"storage_series_resolve" => &OperationAnnotation { description: "Resolve a `tag.*` selector to the one series it addresses, and answer with that series' id and stored tags (TAG-8 resolution, TAG-10 tags). A selector matching nothing answers `200` with `series_id: null` and `tags: null`; a selector matching two or more series is the `409 ambiguous_series` every other selector-bearing read can also return.", query: NO_QUERY, selector: true, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("SeriesResolveResponse"), description: "The aspect, the resolved series id (or `null` when nothing matched), and the series' tags — `{}` untagged, `{key: value}` tagged, `null` when nothing matched." }] },
 		// Point writes, one route per wire format.
 		"storage_ingest_points" => &OperationAnnotation { description: "Seal a batch of points into the aspect's declared schema. The `Idempotency-Key` header (or `batch_id` in the body) makes the seal idempotent: a replayed key answers `200` with the recorded receipt instead of sealing again.", query: NO_QUERY, selector: false, body: Some(RequestBody { media_type: JSON, schema: Some("IngestRequest"), inline_type: None, description: "The points to seal in caller order, the optional page height, the sortedness requirement, the idempotency key, and the tags naming the one series the batch writes." }), success: INGEST_SUCCESS },
 		"storage_ingest_ilp" => &OperationAnnotation { description: "Seal an InfluxDB Line Protocol payload into the aspect's declared schema. The payload is the request body (`text/plain`); the field, measurement, precision and page options are query parameters.", query: ILP_INGEST_QUERY, selector: false, body: Some(RequestBody { media_type: TEXT, schema: None, inline_type: Some("string"), description: "The ILP payload: line-protocol records of the `measurement` carrying `field`, sharing one tag set, which names the series the batch writes." }), success: INGEST_SUCCESS },
@@ -839,6 +840,7 @@ fn add_aspect_read_schemas(schemas: &mut Map<String, Value>) {
 		}),
 	);
 	schemas.insert(
+<<<<<<< HEAD
 		"RebuildAllMetadataResponse".to_string(),
 		json!({
 			"type": "object",
@@ -871,6 +873,22 @@ fn add_aspect_read_schemas(schemas: &mut Map<String, Value>) {
 			"description": "Response body for `POST /api/v1/storage/rollups/backfill`.",
 			"properties": { "rollups_backfilled": { "type": "integer", "description": "Rollup rows that were missing and are now rebuilt." } },
 			"required": ["rollups_backfilled"],
+=======
+		"SeriesResolveResponse".to_string(),
+		json!({
+			"type": "object",
+			"description": "Response body for `GET /api/v1/storage/{aspect}/series` — the series a `tag.*` selector resolves to (TAG-8) and the tags stored with it (TAG-10).",
+			"properties": {
+				"aspect": { "type": "string", "description": "The aspect the selector was resolved against." },
+				"series_id": { "type": ["integer", "null"], "description": "The resolved series id, or `null` when the selector matched no series." },
+				"tags": {
+					"type": ["object", "null"],
+					"additionalProperties": { "type": "string" },
+					"description": "The series' tags: `{}` for the untagged series, `{key: value}` for a tagged one, and `null` when the selector matched no series.",
+				},
+			},
+			"required": ["aspect", "series_id", "tags"],
+>>>>>>> 10bc08e (fix(weft-server): annotate the series-resolve operation and sync the OpenAPI golden (#881))
 		}),
 	);
 	schemas.insert(
@@ -2246,7 +2264,7 @@ mod tests {
 	/// GETs take `StrictQuery`, not `SelectorQuery`, and are not in this set.)
 	#[test]
 	fn selector_routes_document_tag_selectors() {
-		let selector_ops: &[&str] = &["storage_time_range", "storage_time_range_csv", "storage_time_range_parquet", "storage_points_list", "storage_downsample_get", "storage_downsample_post", "storage_downsample_csv_get", "storage_downsample_csv_post", "storage_downsample_arrow_get", "storage_downsample_arrow_post", "storage_downsample_parquet_get", "storage_downsample_parquet_post", "storage_point_at", "storage_points_at_multi", "storage_value_range", "storage_value_range_csv", "storage_value_range_parquet", "storage_value_points", "storage_ingest_csv", "storage_ingest_parquet"];
+		let selector_ops: &[&str] = &["storage_time_range", "storage_time_range_csv", "storage_time_range_parquet", "storage_points_list", "storage_downsample_get", "storage_downsample_post", "storage_downsample_csv_get", "storage_downsample_csv_post", "storage_downsample_arrow_get", "storage_downsample_arrow_post", "storage_downsample_parquet_get", "storage_downsample_parquet_post", "storage_point_at", "storage_points_at_multi", "storage_value_range", "storage_value_range_csv", "storage_value_range_parquet", "storage_value_points", "storage_series_resolve", "storage_ingest_csv", "storage_ingest_parquet"];
 		let table = build_registry().table();
 		for op_id in selector_ops {
 			assert!(table.by_operation(op_id).is_some(), "pinned selector operation `{op_id}` is not a registered operation; the pin is stale");
