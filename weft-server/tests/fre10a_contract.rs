@@ -182,14 +182,14 @@ fn the_contract_coverage_spans_the_whole_registry() {
 	// surface. A route added anywhere moves one of these counts, and the
 	// file that owns its scope is where its contract gets pinned.
 	let table = build_registry().table();
-	assert_eq!(table.entries().len(), 79, "the registry's whole surface — was 76 before the metadata-repair and rollup-backfill trio (#880)");
+	assert_eq!(table.entries().len(), 80, "the registry's whole surface — was 76 before the metadata-repair and rollup-backfill trio (#880)");
 	let halves: [(Scope, &str); 8] = [(Scope::Probe, "fre10a"), (Scope::Metrics, "fre10a"), (Scope::Compute, "fre10a"), (Scope::Read, "fre10b"), (Scope::Ingest, "fre10b"), (Scope::Declare, "fre10b"), (Scope::Maintain, "fre10b"), (Scope::Backup, "fre10b")];
 	let mut seen = BTreeSet::new();
 	for (scope, _) in &halves {
 		assert!(seen.insert(scope), "each scope is claimed by exactly one half");
 	}
 	assert_eq!(seen.len(), Scope::ALL.len(), "every scope in the frozen table is claimed");
-	let sizes: [(Scope, usize); 8] = [(Scope::Probe, 4), (Scope::Metrics, 5), (Scope::Compute, 17), (Scope::Read, 31), (Scope::Ingest, 4), (Scope::Declare, 1), (Scope::Maintain, 14), (Scope::Backup, 3)]; // the metadata-repair and rollup-backfill trio (#880) joins Maintain, was 11
+	let sizes: [(Scope, usize); 8] = [(Scope::Probe, 4), (Scope::Metrics, 5), (Scope::Compute, 17), (Scope::Read, 32), (Scope::Ingest, 4), (Scope::Declare, 1), (Scope::Maintain, 14), (Scope::Backup, 3)]; // the metadata-repair and rollup-backfill trio (#880) joins Maintain, was 11
 	let mut total = 0;
 	for (scope, size) in sizes {
 		assert_eq!(family(scope).len(), size, "scope {} holds {size} routes", scope.as_str());
@@ -198,7 +198,7 @@ fn the_contract_coverage_spans_the_whole_registry() {
 	assert_eq!(total, table.entries().len(), "the halves sum to the registry");
 	let first_half: usize = halves.iter().filter(|(_, half)| *half == "fre10a").map(|(scope, _)| family(*scope).len()).sum();
 	let second_half: usize = halves.iter().filter(|(_, half)| *half == "fre10b").map(|(scope, _)| family(*scope).len()).sum();
-	assert_eq!((first_half, second_half), (26, 53), "fre10a 4+5+17, fre10b 31+4+1+14+3 (the maintain trio from #880)");
+	assert_eq!((first_half, second_half), (26, 54), "fre10a 4+5+17, fre10b 32+4+1+14+3 (the maintain trio from #880, the series lookup from #881)");
 }
 
 // --- Gate: every route in the families ----------------------------------------

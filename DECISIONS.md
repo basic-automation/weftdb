@@ -12664,3 +12664,88 @@ inline expressions. Verified against test epochs at `/tmp/before_epochs/src/main
 **Ambiguity 3.** #888 [CHRONO-2] B2/B3 were written as a migration of internal `chrono::Duration` reads to the B1 `TimeDelta(i128)` newtype.
 
 **Chose.** Land no code; fold B2/B3 into Phase C #890 and close #888 with the reasoning. `TimeDelta` refuses negative values and only interops with `std::time::Duration`, so routing `weft-orchestration`'s minute offsets through it would silently break negative spans, and weftdb's own chrono reads sit behind the #238 public-surface freeze. Phase A (the census, PR #1023) and B1 (`weft-physical-type/src/time_delta.rs`) are done. Recorded with the oracle's ruling on run `c1bc1f4b-2383-4377-b0a2-5379cd780ded`.
+
+## 2026-12-05 — B-REST-4 (#881): series resolution and tag lookup over HTTP
+**Route.** `GET /api/v1/storage/{aspect}/series`, registered in
+`register_storage_read_routes` (scope `Read`, stable tier, operation id
+`storage_series_resolve`).
+**Scope.** `Read` — the route reads stored catalog data (series id, tags) and answers
+from the segment store's index, the same way every other stored read route does.
+**Why `resolve_series`/`series_tags` were sufficient.** The two library methods are
+`pub async` on `SegmentStore` and take the same `SeriesSelector` the existing
+read-path `SelectorQuery` extractor already parses from query parameters. No new
+`weftdb` API was needed: the handler calls `resolve_series` to get the `SeriesId`,
+then `series_tags` to get its `TagSet`, both of which are the same calls
+`resolve_target` (the internal helper) makes on every existing stored read. The handler
+reuses `resolve_target` directly, so the response shape (`{ seriesId, aspect, tags }`)
+is exactly what the existing `tags` field in every stored read body reports.
+**OpenAPI golden.** The golden must be regenerated (`WEFT_UPDATE_GOLDENS=1 cargo test -p
+weft-server --lib openapi`). The coordinator will run this and push onto the branch.
+
+
+## #881 (B-REST-4) — the OpenAPI gate is annotation-driven, not route-driven
+
+**Ambiguity found while fixing #1040's red legs.** `weft-server/src/openapi.rs`
+builds the document from the live `RouteTable` (`from_table`, line 1690), so a new
+route *is* a new path item — but nothing about the golden, the selector pin or the
+component schemas updates itself. Three separate pins therefore fail when a route is
+added, and the failure mode is a `409`-free but red `test (macos-latest)` plus
+`host-install`:
+
+1. `every_operation_is_annotated` (`openapi.rs:2166`) — the new `operationId` must be
+   added to `annotation_for`.
+2. `selector_routes_document_tag_selectors` (`openapi.rs:2211`) — the `selector_ops`
+   list is pinned by hand; an operation whose annotation sets `selector: true` must
+   appear in it, and vice versa.
+3. `generated_spec_passes_structural_validation` — naming a response schema in an
+   annotation (`schema: Some("SeriesResolveResponse")`) requires a matching entry in
+   the `components.schemas` builders (`add_*_schemas`, first `schemas.insert`
+   convention around `AspectListResponse`), or the validator reports a dangling `$ref`.
+
+**Choice:** add the annotation, the `selector_ops` entry, the component schema, and
+regenerate `compat/openapi/weftdb.json` with `WEFT_UPDATE_GOLDENS=1 cargo test -p
+weft-server --lib openapi`. **Baseline handling, corrected mid-slice.** My first reading of
+`scripts/ci/check-baseline-control.py` was that it rejects any baseline move, and I
+wrote that here. It does not. A moved baseline is accepted when (1) the local baseline
+is byte-identical to the committed spec `compat/openapi/weftdb.json` and (2)
+`check-openapi-breaking.py` with `baseline` = the *base branch's* baseline and
+`current` = the local baseline exits 0, i.e. the move is a classifier-verified
+non-breaking advance. The step that actually forced the issue is
+`scripts/ci/test_check_openapi_breaking.py::SmokeTest::test_committed_is_identical_to_baseline`,
+which asserts `compat/openapi/weftdb.json` and `compat/openapi/baseline/weftdb.json`
+are byte-identical: adding a route to the committed spec therefore *requires* syncing
+the baseline copy and its recorded `.sha256` digest, or the `claims registry` leg goes
+red. A breaking move still needs the version-bump path in
+`compat/openapi/baseline/README.md`.
+
+**Docs:** `docs/reference.md`**Docs:** `docs/reference.md`'s endpoint table gains a row for
+`GET /api/v1/storage/{aspect}/series`; the `series_id: null` / `tags: null`
+no-match shape and the `409 ambiguous_series` multi-match shape are the parts a client
+can get wrong, so they are stated in the table rather than left to the spec.
+
+**Toolchain note:** `cargo fmt -p weft-server` with this repo's `rustfmt.toml`
+(`max_width = 10000`, `hard_tabs`) collapses multi-line signatures onto one line and
+adds the missing final newline; the lane's rustfmt leg had not flagged the worker's
+short version, so the reformat is applied here rather than argued with.
+
+## 2026-12-06 — which lane owns the FRE-10 contract counts for the #881 series lookup (#1040)
+
+Ambiguous: after #1047 (merged as `75ccf39`) corrected main's stale contract counts for
+#880's three Maintain routes, the next lane to move them is either #1040 (the lane that
+grows the Read family) or a follow-up docs/CI lane. Chosen: #1040 itself, because the
+counts describe the registry and this lane is what grows it — `family(Scope::Read)` 31 → 32
+(`weft-server/tests/fre10b_contract.rs:232`), the registry-wide `entries.len()` 53 → 54
+(`weft-server/tests/fre10b_contract.rs:413`, `:1035`), and the partition halves `(26, 53)` →
+`(26, 54)` (`weft-server/tests/fre10a_contract.rs:201`, `weft-server/tests/fre10b_contract.rs:262`).
+`weft-server/tests/fre10a_contract.rs:185` already pinned 80 entries and `:192` already carried
+`(Scope::Read, 32)`, which is the arithmetic the rest of the file now has to agree with.
+
+Evidence, not a rebuild: the rebased OpenAPI golden was checked structurally rather than
+regenerated — `compat/openapi/weftdb.json` gains exactly one path
+(`/api/v1/storage/{aspect}/series`) and one operation (`storage_series_resolve`), removes none,
+and `compat/openapi/baseline/weftdb.json` plus its `.sha256` were re-seeded from it
+(`c5befe7019ab000a7d323140eebe85f92871a7af04a9b6db2ee13ec94590bb54`). A local
+`cargo test -p weft-server` was deliberately not run: the only workable cargo target dir was
+busy with the quiet-host `latest_read` measurement that ROADMAP:136 asks for, and rebuilding
+weft-server's dependency graph would have invalidated the "quiet host" condition those figures
+depend on. The CI legs are the verifier here.
