@@ -763,7 +763,7 @@ pub struct RebuildAllMetadataResponse {
 pub async fn rebuild_all_metadata(State(state): State<AppState>) -> Result<Json<RebuildAllMetadataResponse>, ApiError> {
 	let store = state.store().cloned().ok_or_else(ApiError::unconfigured)?;
 	drop(state);
-	let aspects_rebuilt = store.rebuild_all_metadata().await.map_err(|err| ApiError::internal(err))?;
+	let aspects_rebuilt = store.rebuild_all_metadata().await.map_err(ApiError::internal)?;
 	drop(store);
 	Ok(Json(RebuildAllMetadataResponse { aspects_rebuilt }))
 }
@@ -813,7 +813,7 @@ pub async fn rebuild_aspect_metadata(State(state): State<AppState>, Path(aspect)
 	if store.schema_for(&aspect).await.map_err(|err| error::classify_read(&err))?.is_none() {
 		return Err(ApiError::aspect_not_found(format!("aspect `{aspect}` has no declared schema in the segment store")));
 	}
-	let meta = store.rebuild_aspect_metadata(&aspect).await.map_err(|err| ApiError::internal(err))?;
+	let meta = store.rebuild_aspect_metadata(&aspect).await.map_err(ApiError::internal)?;
 	drop(store);
 	Ok(Json(AspectMetadataResponse::from(meta)))
 }
@@ -838,7 +838,7 @@ pub struct BackfillRollupsResponse {
 pub async fn backfill_missing_rollups(State(state): State<AppState>) -> Result<Json<BackfillRollupsResponse>, ApiError> {
 	let store = state.store().cloned().ok_or_else(ApiError::unconfigured)?;
 	drop(state);
-	let rollups_backfilled = store.backfill_missing_rollups().await.map_err(|err| ApiError::internal(err))?;
+	let rollups_backfilled = store.backfill_missing_rollups().await.map_err(ApiError::internal)?;
 	drop(store);
 	Ok(Json(BackfillRollupsResponse { rollups_backfilled }))
 }
