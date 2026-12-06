@@ -229,7 +229,7 @@ fn the_fre10b_families_are_the_frozen_size() {
 	// Pinned, not just non-empty: a route joining one of these scopes joins
 	// the frozen contract surface, and this file is where its contract gets
 	// pinned — the counts below are the reminder to extend it.
-	assert_eq!(family(Scope::Read).len(), 31, "read: version, 3 grafana, 27 storage reads");
+	assert_eq!(family(Scope::Read).len(), 32, "read: version, 3 grafana, 27 storage reads, 1 series lookup (#881)");
 	assert_eq!(family(Scope::Ingest).len(), 4, "ingest: json, ilp, csv, parquet");
 	assert_eq!(family(Scope::Declare).len(), 1, "declare: POST /api/v1/storage/aspects");
 	assert_eq!(family(Scope::Maintain).len(), 14, "maintain: reconcile x2, squash, compact, fsck, expire, quarantine x4, split (#879); the metadata-repair pair and rollup backfill (#880)");
@@ -259,7 +259,11 @@ fn the_contract_coverage_spans_the_whole_registry() {
 	assert_eq!(total, table.entries().len(), "the halves sum to the registry");
 	let first_half: usize = halves.iter().filter(|(_, half)| *half == "fre10a").map(|(scope, _)| family(*scope).len()).sum();
 	let second_half: usize = halves.iter().filter(|(_, half)| *half == "fre10b").map(|(scope, _)| family(*scope).len()).sum();
-	assert_eq!((first_half, second_half), (26, 53), "fre10a 4+5+17, fre10b 31+4+1+14+3 (the maintain trio from #880)");
+	assert_eq!(
+		(first_half, second_half),
+		(26, 54),
+		"fre10a 4+5+17, fre10b 32+4+1+14+3 (the maintain trio from #880, the series lookup from #881)"
+	);
 }
 
 /// The concrete path for a registry entry: the templates carry `{aspect}`,
@@ -410,7 +414,11 @@ async fn the_gate_holds_for_every_route_in_the_families() {
 	let (_dir, router) = secured_seeded_router().await;
 	let parquet = parquet_bytes();
 	let entries: Vec<RouteEntry> = [Scope::Read, Scope::Ingest, Scope::Declare, Scope::Maintain, Scope::Backup].iter().flat_map(|scope| family(*scope)).collect();
-	assert_eq!(entries.len(), 53, "the whole FRE-10b surface, enumerated from the registry (50 plus the maintain trio from #880)");
+	assert_eq!(
+		entries.len(),
+		54,
+		"the whole FRE-10b surface, enumerated from the registry (50 plus the maintain trio from #880, plus the series lookup from #881)"
+	);
 	for entry in &entries {
 		check_route_gate(router.clone(), entry, &parquet).await;
 	}
@@ -1032,7 +1040,11 @@ async fn without_a_store_every_storage_and_operator_route_is_unconfigured() {
 	let router = app_with_state(AppState::new());
 	let parquet = parquet_bytes();
 	let entries: Vec<RouteEntry> = [Scope::Read, Scope::Ingest, Scope::Declare, Scope::Maintain, Scope::Backup].iter().flat_map(|scope| family(*scope)).collect();
-	assert_eq!(entries.len(), 53, "the whole FRE-10b surface, enumerated from the registry (50 plus the maintain trio from #880)");
+	assert_eq!(
+		entries.len(),
+		54,
+		"the whole FRE-10b surface, enumerated from the registry (50 plus the maintain trio from #880, plus the series lookup from #881)"
+	);
 	for entry in &entries {
 		if entry.spec.operation_id == "get_version" || entry.spec.operation_id == "grafana_test" {
 			let (status, _headers, _body) = send(router.clone(), family_request(entry, None, &parquet)).await;

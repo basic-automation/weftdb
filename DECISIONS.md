@@ -12727,3 +12727,25 @@ can get wrong, so they are stated in the table rather than left to the spec.
 (`max_width = 10000`, `hard_tabs`) collapses multi-line signatures onto one line and
 adds the missing final newline; the lane's rustfmt leg had not flagged the worker's
 short version, so the reformat is applied here rather than argued with.
+
+## 2026-12-06 — which lane owns the FRE-10 contract counts for the #881 series lookup (#1040)
+
+Ambiguous: after #1047 (merged as `75ccf39`) corrected main's stale contract counts for
+#880's three Maintain routes, the next lane to move them is either #1040 (the lane that
+grows the Read family) or a follow-up docs/CI lane. Chosen: #1040 itself, because the
+counts describe the registry and this lane is what grows it — `family(Scope::Read)` 31 → 32
+(`weft-server/tests/fre10b_contract.rs:232`), the registry-wide `entries.len()` 53 → 54
+(`weft-server/tests/fre10b_contract.rs:413`, `:1035`), and the partition halves `(26, 53)` →
+`(26, 54)` (`weft-server/tests/fre10a_contract.rs:201`, `weft-server/tests/fre10b_contract.rs:262`).
+`weft-server/tests/fre10a_contract.rs:185` already pinned 80 entries and `:192` already carried
+`(Scope::Read, 32)`, which is the arithmetic the rest of the file now has to agree with.
+
+Evidence, not a rebuild: the rebased OpenAPI golden was checked structurally rather than
+regenerated — `compat/openapi/weftdb.json` gains exactly one path
+(`/api/v1/storage/{aspect}/series`) and one operation (`storage_series_resolve`), removes none,
+and `compat/openapi/baseline/weftdb.json` plus its `.sha256` were re-seeded from it
+(`c5befe7019ab000a7d323140eebe85f92871a7af04a9b6db2ee13ec94590bb54`). A local
+`cargo test -p weft-server` was deliberately not run: the only workable cargo target dir was
+busy with the quiet-host `latest_read` measurement that ROADMAP:136 asks for, and rebuilding
+weft-server's dependency graph would have invalidated the "quiet host" condition those figures
+depend on. The CI legs are the verifier here.
