@@ -840,7 +840,6 @@ fn add_aspect_read_schemas(schemas: &mut Map<String, Value>) {
 		}),
 	);
 	schemas.insert(
-<<<<<<< HEAD
 		"RebuildAllMetadataResponse".to_string(),
 		json!({
 			"type": "object",
@@ -873,7 +872,9 @@ fn add_aspect_read_schemas(schemas: &mut Map<String, Value>) {
 			"description": "Response body for `POST /api/v1/storage/rollups/backfill`.",
 			"properties": { "rollups_backfilled": { "type": "integer", "description": "Rollup rows that were missing and are now rebuilt." } },
 			"required": ["rollups_backfilled"],
-=======
+		}),
+	);
+	schemas.insert(
 		"SeriesResolveResponse".to_string(),
 		json!({
 			"type": "object",
@@ -888,7 +889,6 @@ fn add_aspect_read_schemas(schemas: &mut Map<String, Value>) {
 				},
 			},
 			"required": ["aspect", "series_id", "tags"],
->>>>>>> 10bc08e (fix(weft-server): annotate the series-resolve operation and sync the OpenAPI golden (#881))
 		}),
 	);
 	schemas.insert(
