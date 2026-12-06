@@ -16536,7 +16536,7 @@
     },
     "/api/v1/storage/{aspect}/series": {
       "get": {
-        "description": "Resolve a `tag.*` selector to the one series it addresses, and answer with that series' id and stored tags (TAG-8 resolution, TAG-10 tags). A selector matching nothing answers `200` with `series_id: null` and `tags: null`; a selector matching two or more series is the `409 ambiguous_series` every other selector-bearing read can also return.",
+        "description": "Resolve a `tag.*` selector to the one series it addresses, and answer with that series' id and stored tags (TAG-8 resolution, TAG-10 tags). A selector matching nothing answers `200` with `series_id: null` and `tags: null`; a selector matching two or more series is the `400 ambiguous_series` every other selector-bearing read can also return.",
         "operationId": "storage_series_resolve",
         "parameters": [
           {
