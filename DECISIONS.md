@@ -12388,3 +12388,49 @@ passing.
 **Decision.** Fix #1014 in **packaging, not in `weftdb`**: raise `TimeoutStopSec` (30 s) or use `Type=notify` with `sd_notify` readiness so systemd stops escalating at 10 s; keep `close_idle_databases` out of the shutdown path; and answer the operator's cache question with `WEFT_CONN_CACHE_KIB` (2 048 KiB/connection by default, a Turso `PRAGMA cache_size`) plus `WEFT_METADATA_CACHE_KIB` (8 MiB for `metadata.db`) — their profile is a cache that is too *small*, so the lever is raising it, not shrinking it. No change to `close_idle_databases`, no chunking, no shutdown handle-close phase.
 **Provenance and limits.** The bench and these figures came from `parallel-worker` run `fe192cfc-ea8f-4866-bd90-101fca326e0e` (slice CHRONO-1014-B), which timed out at its 90-minute wall **without committing** — the only surviving copy was the untracked `.measure-1014.md` in its worktree plus `weftdb/benches/close_cost.rs`, which this PR commits. The numbers were therefore not reproduced here: the box had no disk headroom for a `cargo bench --no-run` of the weftdb bench harness (free space had fallen to about 2 GiB against a 6 GiB image threshold), so the compile gate for this file is CI's bench dry-run leg, not a local run. Measurements are on empty databases with no pending WAL pages, on one Linux box, in one process per arm.
 The bench compiles under its own crate-level `#![forbid(clippy::pedantic, clippy::nursery, clippy::all)]`, and that list caught two things worth keeping in the record: `clippy::cast_precision_loss` rejected `*n as f64` in the per-handle arithmetic (fixed by `per_handle_us`, which widens through a checked `u32::try_from` so the `f64` conversion is provably lossless), and `clippy::significant_drop_tightening` rejected letting a `Database` handle live to the end of each loop body (fixed by explicit `drop((rows, conn, db))`). A lint under `forbid` cannot be `allow`ed at a narrower level, so the only honest fixes were structural — which is why the list stays.
+
+## 2026-12-05 — 984a oracle ruling: strip WriteSelector and make write_class pub(crate)
+Oracle ruling on issue #984 ("B-resilience: size-tiered write selector") said: stage the size-tiered
+write classifier as a `pub(crate)` module in 984a and defer the `SegmentStoreOptions` public surface
+to 984b, because (a) frame cutting, page height and compaction budgets are `weftdb` concerns shared
+by embedded and HTTP callers, (b) issue #238 freezes the public API, and an unconsumed `pub`
+selector would freeze variant names, the threshold shape and the meaning of "cardinality" while
+shipping a silent no-op option, and (c) CI safety: a pure `pub(crate)` module leaves `commit()` /
+idempotency untouched until 984b pairs the wiring with integration tests and per-tier telemetry.
+`ROADMAP.md:215` (B-resilience box) stays unchecked either way.
+### 984b hazards that must be handled when the surface is finally exposed
+(i) `IngestBatch`'s ledger fingerprint at `weftdb/src/types/ingest.rs:28-31` **hashes
+`rows_per_page`**, so compute the fingerprint against the batch's `rows_per_page` **as offered**
+before applying any tier-derived page height, or retries hit `StoreError::IdempotencyConflict`.
+(ii) The equal-timestamp run invariant at `weftdb/src/types/ingest.rs:39` means a smaller tier frame
+target must never split a run of equal timestamps and must let a single oversized row seal.
+(iii) `SegmentStoreOptions` (`weftdb/src/types/segment_store.rs:418`, `impl Default` at `:602`)
+derives **`Copy`** and uses `pub const fn` builders, so the eventual policy field must be `Copy`,
+`#[non_exhaustive]`, default **disabled** (mirror `CheckpointPolicy` / `TransposedPolicy`), parsed
+from `WEFT_WRITE_SELECTOR` in `SegmentStoreOptions::from_env()` and
+`weft-server/src/store_open.rs:86 store_options_from_env()`, with per-tier observability mandatory
+before any post-1.0 default flip — and that `ROADMAP.md:215` stays unchecked.
+
+- `write_class.rs` carries `#![allow(dead_code)]` with the reason inline: the selector is
+  intentionally unwired in 984a, and `RUSTFLAGS: -D warnings` (`.github/workflows/ci.yml:27`)
+  makes the `feature matrix` leg (`cargo check -p weft-physical-type -p weftdb --all-targets
+  --locked`, ci.yml:403) fail on it otherwise. Deleting the thresholds would have removed the
+  tuning inputs 984b needs.
+### Visibility form actually shipped: `pub` inside a private module, not `pub(crate)`
+The ruling's words were "a `pub(crate)` module"; what 984a ships is a **private** module
+(`mod write_class;` at `weftdb/src/types/segment_store.rs:2137`) whose items are declared plain
+`pub`. The effective visibility is identical — nothing reaches outside the crate — but `pub(crate)`
+cannot be written here: `weftdb/src/lib.rs:2` carries `#![forbid(clippy::pedantic, clippy::nursery,
+clippy::all)]`, and `clippy::redundant_pub_crate` (nursery) errors on a `pub(crate)` item in a
+private module. A `forbid` at the crate root cannot be relaxed by any `allow` further down (rustc
+reports the allow as incompatible and overruled), so the lint has to be satisfied rather than
+suppressed. The same convention already holds in the sibling private submodule
+`weftdb/src/types/segment_store/mapped.rs` (`pub enum FrameBytes` :41, `pub fn mmap_reads_from`
+:64, `pub const MMAP_COMPILED` :106). `unreachable_pub` is not enabled anywhere in the workspace
+(no hits in `weftdb/src/lib.rs`, `weftdb/Cargo.toml` or `.cargo/config.toml`), which is what makes
+the `pub` form safe here; **if a later slice enables it, this module must move to `pub(super)` or a
+re-export**. Two more nursery lints fired on the same module and were fixed the same way:
+`missing_const_for_fn` (so `write_class` is now `pub const fn`) and `doc_markdown` (a bare
+`MAX_ENCODED_FRAME_BYTES` in a test-module doc line, now backticked). Hazard for 984b: any new item
+added to a private `weftdb` submodule must follow this form from the start, and the crate-root
+`forbid` means clippy's nursery set is a hard gate on the `clippy` leg.
