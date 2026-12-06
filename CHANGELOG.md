@@ -8,6 +8,30 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 
 ## [Unreleased]
 
+### Library crates - 2026-12-06
+
+Patch releases of the library crates that changed since their last crates.io version. Every
+change is additive; no crate needs a minor bump. The binary crates (`weft-server`,
+`weft-tui`, `weft-bench`) are unchanged.
+
+- **weftdb 0.4.3.** `Database::suggest_interpolation_margin` and
+  `suggest_interpolation_margin_of` suggest a density-adaptive interpolation margin (#985).
+  New `Error::UnknownSegment` (#997) and `Error::UnsortedSegment` (#1017) variants, on the
+  `#[non_exhaustive]` error enum, type the unknown-segment and unsorted-segment refusals.
+  Idle pooled connections are re-checked under the pool lock before their files are freed
+  (#992). There is a size-tiered write selector, advisory only (#984a). Requires
+  weft-physical-type 0.3.3.
+- **weft-physical-type 0.3.3.** The `time_delta` module adds the `TimeDelta` newtype
+  (CHRONO-2B1, #888).
+- **weft-orchestration 0.4.1.** `build_processed_batch_queue_with_report` returns a
+  `BatchProcessReport` listing the batches that were processed and those that failed, with
+  the reason for each (#905). It also re-exports `BatchId` and `BatchFailureReason`.
+  Requires weftdb 0.4.3.
+- **weft-arrow 0.3.2 and weft-arrow-store 0.3.3.** No code changes. They now depend on
+  weft-physical-type 0.3.3, weft-arrow 0.3.2 and weftdb 0.4.3. The published
+  weft-arrow-store 0.3.2 still required weftdb 0.3.
+- **weftdb-client 0.1.2.** README only.
+
 ## [1.0.0-beta.3] - 2026-12-05
 
 Built on weftdb 0.4.2. The SOA-17 soak driver now paces its ticks to the clock and records elapsed wall-clock time, and ingest growth assembles batches across corpus copies instead of capping each batch at the corpus boundary. The OpenAPI Maintenance tag is now derived from each route's declared scope, the unsorted-segment refusal is typed as 409 segment_not_sorted, and arrow/parquet move to 60.2.0.
