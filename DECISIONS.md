@@ -12577,3 +12577,15 @@ The seven `use crate::clock::rfc3339_now` call sites in `main.rs` are unchanged.
 
 **No byte change.** The two format paths reproduce the same `chrono` primitives as the replaced
 inline expressions. Verified against test epochs at `/tmp/before_epochs/src/main.rs`.
+
+## TEST-LATEST-READ-FALLBACK (#1049)
+
+**Gap.** `SegmentStore::read_latest_of` at `weftdb/src/types/segment_store/read.rs:294` falls back to a whole-series read when the one-instant window at `series_latest_ts` reads empty. No test covered that fallback.
+
+**Tests added to `latest_read_tests.rs`.**
+- `a_corrupt_latest_frame_still_answers_through_the_fallback` — two segments; corrupt the second (latest-hosting) frame with `SuspectFramePolicy::Skip`; asserts (a) the one-instant `[60, 60]` window is empty, and (b) `read_latest_of` returns `(30, bd("30"))` from the readable first segment, matching `whole_series_last`.
+- `a_moved_or_vanished_latest_instant_falls_back_to_the_newest_readable_row` — three segments; corrupt the third (latest-hosting) frame; asserts the fallback returns `(35, bd("35"))` from the middle segment, not `None`, matching `whole_series_last`.
+
+**Mutation check.** Replaced the fallback with `return Ok(None)` when the one-instant window reads empty. Both new tests failed (confirmed the tests exercise the fallback). Reverted.
+
+**Files changed.** `weftdb/src/types/segment_store/latest_read_tests.rs` only (+90/-4 lines).
