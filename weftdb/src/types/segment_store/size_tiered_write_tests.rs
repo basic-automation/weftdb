@@ -19,7 +19,7 @@ fn bd(s: &str) -> BigDecimal {
 	BigDecimal::from_str(s).expect("parses")
 }
 
-/// A text-value schema (BigDecimalText) whose plain-form encoding produces
+/// A text-value schema (`BigDecimalText`) whose plain-form encoding produces
 /// large frames per row, so the fixture can exceed the 4 MiB / 32 MiB targets
 /// without millions of rows.
 fn text_schema() -> AspectSchema {
@@ -96,6 +96,7 @@ async fn size_tiered_writes_disabled_preserves_628e0fb_layout_and_receipt() {
 	assert_eq!(receipt.fingerprint, receipt2.fingerprint, "fingerprint is identical");
 	assert_eq!(receipt_json, receipt_json2, "receipt_json is identical");
 	assert_eq!(fingerprint, receipt2.fingerprint, "fingerprint round-trips");
+	drop(store2);
 }
 
 /// When `size_tiered_writes` is on and the batch classifies as Large (> 32 MiB
@@ -125,8 +126,7 @@ async fn size_tiered_writes_large_class_splits_above_32_mib_target() {
 
 	// With the option off: the classic 128 MiB target keeps it in one frame.
 	let dir2 = TempDir::new().expect("tempdir");
-	let store2 = store_at(dir2.path(), SegmentStoreOptions::default()).await;
-	let receipt2 = store2.ingest(ASPECT, &batch).await.expect("ingests with default options");
+	let receipt2 = store_at(dir2.path(), SegmentStoreOptions::default()).await.ingest(ASPECT, &batch).await.expect("ingests with default options");
 	assert_eq!(receipt2.segment_ids.len(), 1, "default: no split even for a Large batch");
 }
 
@@ -157,8 +157,7 @@ async fn size_tiered_writes_medium_class_splits_above_4_mib_target() {
 
 	// With the option off: no split.
 	let dir2 = TempDir::new().expect("tempdir");
-	let store2 = store_at(dir2.path(), SegmentStoreOptions::default()).await;
-	let receipt2 = store2.ingest(ASPECT, &batch).await.expect("ingests with default options");
+	let receipt2 = store_at(dir2.path(), SegmentStoreOptions::default()).await.ingest(ASPECT, &batch).await.expect("ingests with default options");
 	assert_eq!(receipt2.segment_ids.len(), 1, "default: no split even for a Medium batch");
 }
 
@@ -183,7 +182,7 @@ async fn size_tiered_writes_aspect_cardinality_promotes_class() {
 		let host = format!("h{i}");
 		let key = format!("reg{i}");
 		let groups = crate::TagSet::from_pairs([("host", &host)]).expect("valid tags");
-		let batch = IngestBatch::dense(&key, vec![i as i64 * 10], vec![bd("1.0")]).with_groups(groups);
+		let batch = IngestBatch::dense(&key, vec![i64::try_from(i).unwrap_or(i64::MAX) * 10], vec![bd("1.0")]).with_groups(groups);
 		store.ingest(ASPECT, &batch).await.expect("registers a series");
 	}
 
@@ -192,24 +191,25 @@ async fn size_tiered_writes_aspect_cardinality_promotes_class() {
 	let groups_13 = crate::TagSet::from_pairs([("host", "h12")]).expect("valid tags");
 	let batch_medium = IngestBatch::dense("medium-key", ts_100.clone(), vs_100.clone()).with_groups(groups_13);
 	let receipt = store.ingest(ASPECT, &batch_medium).await.expect("ingests Medium");
-	assert!(receipt.segment_ids.len() >= 1, "Medium batch commits");
+	assert!(!receipt.segment_ids.is_empty(), "Medium batch commits");
 
 	// Now register 1001 series (bringing total past Medium's ceiling).
 	for i in 13..1013_u64 {
 		let host = format!("h{i}");
 		let key = format!("reg{i}");
 		let groups = crate::TagSet::from_pairs([("host", &host)]).expect("valid tags");
-		let batch = IngestBatch::dense(&key, vec![i as i64 * 10], vec![bd("1.0")]).with_groups(groups);
+		let batch = IngestBatch::dense(&key, vec![i64::try_from(i).unwrap_or(i64::MAX) * 10], vec![bd("1.0")]).with_groups(groups);
 		store.ingest(ASPECT, &batch).await.expect("registers a series");
 	}
 
 	// A 100-row batch with a brand-new series (cardinality ≈ 1014) is Large.
 	let groups_large = crate::TagSet::from_pairs([("host", "h1013")]).expect("valid tags");
-	let batch_large = IngestBatch::dense("large-key", ts_100.clone(), vs_100.clone()).with_groups(groups_large);
+	let batch_large = IngestBatch::dense("large-key", ts_100, vs_100).with_groups(groups_large);
 	// Large with 128 MiB target = 1 segment (too small to split), but the
 	// class matters for the target choice. We verify it commits.
 	let receipt = store.ingest(ASPECT, &batch_large).await.expect("ingests Large");
-	assert!(receipt.segment_ids.len() >= 1, "Large batch commits");
+	assert!(!receipt.segment_ids.is_empty(), "Large batch commits");
+	drop(store);
 }
 
 /// A batch whose timestamps are all equal and whose encoded size exceeds the
@@ -234,6 +234,7 @@ async fn size_tiered_writes_equal_timestamp_run_exceeding_target_stays_single_fr
 	let (ts, _vs) = store.read_time_range(ASPECT, 0, 20000).await.expect("reads the data");
 	assert_eq!(ts.len(), 5000, "all rows present");
 	assert!(ts.iter().all(|t| *t == 100), "all timestamps are 100");
+	drop(store);
 }
 
 /// A single row whose encoded size exceeds the target stays as a single frame
@@ -258,4 +259,5 @@ async fn size_tiered_writes_single_row_exceeding_target_stays_single_frame() {
 	let (ts, _vs) = store.read_time_range(ASPECT, 0, 200).await.expect("reads the data");
 	assert_eq!(ts.len(), 1, "one row present");
 	assert_eq!(ts[0], 100);
+	drop(store);
 }
