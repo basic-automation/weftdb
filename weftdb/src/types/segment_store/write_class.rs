@@ -7,16 +7,9 @@
 //! thresholds are the audit's best estimate (see the constant citations below)
 //! and may be tuned once the selector is wired.
 
-// `write_class` and its thresholds have no production consumer yet: slice 984b
-// pairs them with the ingest wiring and its integration tests, and the oracle
-// ruling for #984 holds the public surface back until then (a `pub` selector
-// frozen before it is consumed pins the variant names and the meaning of
-// "cardinality" across the #238 freeze). CI runs `cargo check --all-targets`
-// with `RUSTFLAGS: -D warnings` (ci.yml:27), where the private-but-unwired
-// items would otherwise be dead-code errors, so the lint is allowed here with
-// the reason stated rather than by deleting the thresholds the next slice
-// needs. Precedent: `weftdb/src/types/aspect.rs:2009`.
-#![allow(dead_code)]
+// `write_class` and its thresholds are consumed by slice 984b (the size-tiered
+// write wiring in `seal.rs` and its integration tests), so dead_code is no
+// longer needed here.
 
 /// A size class for an ingest batch.
 ///
@@ -94,6 +87,59 @@ pub const MEDIUM_WRITE_THRESHOLD_BYTES: usize = 16_777_216;
 /// 1,000 series is moderate cardinality — the series-key envelope overhead is
 /// non-trivial but still manageable within a single frame.
 pub const MEDIUM_WRITE_THRESHOLD_CARDINALITY: usize = 1_000;
+
+/// The encoded-frame target for a [`Medium`](WriteClass::Medium) batch when
+/// size-tiered writes are on: 4 MiB. The audit at
+/// `docs/research/write-retry-audit.md:115` confirms "no per-tier override of
+/// MAX_ENCODED_FRAME_BYTES", so this target exists here, not on the option
+/// struct.
+///
+/// **Why below the classification ceiling.** [`MEDIUM_WRITE_THRESHOLD_BYTES`]
+/// is 16 MiB. A target equal to the ceiling can never be exceeded, so the
+/// tier would be observably dead: every Medium batch would fit in one frame
+/// and never split. Setting the target at 4 MiB ensures a Medium batch whose
+/// encoded frame exceeds 4 MiB is split into multiple frames while a batch
+/// below 4 MiB stays in one.
+pub(crate) const MEDIUM_WRITE_FRAME_TARGET_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The encoded-frame target for a [`Large`](WriteClass::Large) batch when
+/// size-tiered writes are on: 32 MiB. The audit at
+/// `docs/research/write-retry-audit.md:121` confirms "no per-tier override of
+/// MAX_ENCODED_FRAME_BYTES", so this target exists here, not on the option
+/// struct.
+///
+/// **Why below the classification ceiling.** [`MEDIUM_WRITE_THRESHOLD_BYTES`]
+/// is 16 MiB, but the Large class catches everything above the Medium
+/// thresholds. Without a distinct target, Large batches would keep the classic
+/// 128 MiB target and never split. Setting the target at 32 MiB is below
+/// `MAX_ENCODED_FRAME_BYTES` (128 MiB) and above `MEDIUM_WRITE_THRESHOLD_BYTES`
+/// (16 MiB), so a Large batch between 16 MiB and 32 MiB stays in one frame
+/// while one above 32 MiB splits. A [`Small`](WriteClass::Small) batch keeps
+/// [`crate::MAX_ENCODED_FRAME_BYTES`] (128 MiB) — small writes never fragment.
+pub(crate) const LARGE_WRITE_FRAME_TARGET_BYTES: u64 = 32 * 1024 * 1024;
+
+/// The encoded-frame target for an ingest of `groups` when the batch is
+/// classified as `class`: the class-specific target less
+/// [`series_envelope_overhead`] for a tagged batch, matching the shape of
+/// [`ingest_frame_target`](crate::ingest_frame_target).
+///
+/// A [`Small`](WriteClass::Small) batch keeps the classic 128 MiB target:
+/// small writes never fragment. [`Medium`](WriteClass::Medium) uses
+/// [`MEDIUM_WRITE_FRAME_TARGET_BYTES`] and [`Large`](WriteClass::Large) uses
+/// [`LARGE_WRITE_FRAME_TARGET_BYTES`].
+#[must_use]
+pub(crate) fn ingest_frame_target_for(groups: &crate::TagSet, class: WriteClass) -> u64 {
+	let base = match class {
+		WriteClass::Small => crate::MAX_ENCODED_FRAME_BYTES,
+		WriteClass::Medium => MEDIUM_WRITE_FRAME_TARGET_BYTES,
+		WriteClass::Large => LARGE_WRITE_FRAME_TARGET_BYTES,
+	};
+	if groups.is_empty() {
+		base
+	} else {
+		base.saturating_sub(super::series_envelope_overhead(groups.series_key()))
+	}
+}
 
 /// Classify an ingest batch into a [`WriteClass`].
 ///

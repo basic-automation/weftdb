@@ -12749,3 +12749,11 @@ and `compat/openapi/baseline/weftdb.json` plus its `.sha256` were re-seeded from
 busy with the quiet-host `latest_read` measurement that ROADMAP:136 asks for, and rebuilding
 weft-server's dependency graph would have invalidated the "quiet host" condition those figures
 depend on. The CI legs are the verifier here.
+
+## 2026-12-06 — wire size-tiered write selector (slice 984b)
+
+**Ambiguity.** Does the size-tiered path affect the format version choice (v5 single-block vs v6 paged)?
+
+**Chosen.** No. `batch.rows_per_page` is never overridden, and `SegmentDescriptor` and the frame format are untouched — only the frame-target constant changes.
+
+**Evidence.** `weftdb/src/types/segment_store/seal.rs:703-730` computes `target` after `whole` is encoded, and the chunk cut at `:732-752` is the only consumer. The format version is decided by `encode_ingest_chunk` (`segment_store.rs:1200`) which uses `schema.seal_nullable` or `schema.seal_paged_nullable` based on `rows_per_page` alone — no change here.
