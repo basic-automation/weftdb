@@ -70,10 +70,13 @@ tracing = { workspace = true }
 memmap2 = { workspace = true, optional = true }
 
 [dev-dependencies]
-# `test-util` is what pulls `fake` in: the crate's own unit tests build with
-# `cfg(test)` but without the feature, and a self dev-dependency is the only way to
-# enable it for that target (feature flags are additive per-target in cargo).
-weftdb = { path = ".", features = ["test-util"] }
+# `fake` is optional in `[dependencies]` and reached by the `test-util` feature; it is
+# listed here too because a dev-dependency is visible to this crate's own unit tests,
+# which build with `cfg(test)` and without the feature. A dev-dependency on the crate
+# itself is not an option: `scripts/crates/check.py` rejects a path dependency of a
+# published crate that carries no version requirement, and rejects the resulting
+# weftdb -> weftdb cycle outright, because crates.io could not take either half first.
+fake = { workspace = true, features = ["derive","chrono","bigdecimal","uuid"] }
 csv = { workspace = true }
 criterion = { workspace = true , features = ["html_reports"] }
 tempfile = { workspace = true }
