@@ -12853,3 +12853,11 @@ not a timeout limit.
 **Chosen.** No. `batch.rows_per_page` is never overridden, and `SegmentDescriptor` and the frame format are untouched — only the frame-target constant changes.
 
 **Evidence.** `weftdb/src/types/segment_store/seal.rs:703-730` computes `target` after `whole` is encoded, and the chunk cut at `:732-752` is the only consumer. The format version is decided by `encode_ingest_chunk` (`segment_store.rs:1200`) which uses `schema.seal_nullable` or `schema.seal_paged_nullable` based on `rows_per_page` alone — no change here.
+
+## 2026-12-06 — restore the encoded-frame bound on un-splittable chunks (P0 for #1057)
+
+**Ambiguity.** The worker's 984b rewrite let a single equal-timestamp chunk (un-splittable by any boundary) commit one frame past the tiered target (4 MiB / 32 MiB) with no bound on that path. A caller could write a frame >128 MiB (`crate::MAX_ENCODED_FRAME_BYTES`, `weftdb/src/types/ingest.rs:53`) — a P0.
+
+**Chosen.** Restore the bound: a tiered target is a target, never a licence. Un-splittable chunks may sit past the target, but only up to `MAX_ENCODED_FRAME_BYTES`; chunks that *can* be divided must come back under the target, or the cut is refused. The helper `chunk_within_bounds` is declared at module scope in `weftdb/src/types/segment_store.rs` (not inside the `impl SegmentStore` block in `seal.rs`, which caused E0425 ×11 in the test file) and is `pub(crate) const fn`.
+
+**Evidence.** `weftdb/src/types/segment_store/seal.rs:734` guard now calls `super::chunk_within_bounds`; `weftdb/src/types/segment_store/size_tiered_write_tests.rs:250-261` exercises the four cases (target-fit, divisible-over-target refused, un-splittable-over-target allowed up to bound, un-splittable-over-bound refused); 7 lib tests pass, clippy `-D correctness/suspicious/perf` clean, fmt clean. Commit `83d6e0e` on `feat/size-tiered-writes-984b`.
