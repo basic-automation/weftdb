@@ -40,8 +40,7 @@ use weft_bench::{
 /// Program name used in usage / error output.
 const PROG: &str = "weft-bench";
 
-mod clock;
-use crate::clock::rfc3339_now;
+use weft_bench::clock::rfc3339_now;
 
 fn main() -> ExitCode {
 	let args: Vec<String> = std::env::args().skip(1).collect();

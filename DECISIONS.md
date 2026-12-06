@@ -12557,3 +12557,23 @@ corrected 60.0.0 → **60.2.0** because #1027 moved the pin, and `chrono::Durati
 (**107 across 21 files**) since it is the largest Phase B block. **Lesson for future census docs:** every
 count in a research doc must name its pattern and its scope, because a bare integer cannot be checked by a
 reader and will drift with the next dependency bump.
+
+## 2026-12-06 — #889 `weft-bench` clock consolidation
+
+`clock.rs` was a `main.rs`-local module (`mod clock;` at `main.rs:43`), invisible to the library
+crates that contained the inline `from_timestamp_millis(...).unwrap_or_default().to_rfc3339*()`
+expressions at `manifest.rs:463` and `conformance.rs:860`.
+
+**Decision.** Published `clock` from `lib.rs` as `<code>pub mod clock;</code>` rather than keeping
+it binary-private and duplicating the extraction logic. The helper surface is four functions:
+
+- `now_epoch_millis()` — wall-clock read, factored out of the repeated
+  `i64::try_from(SystemTime::now()...).unwrap_or(i64::MAX)` dance.
+- `epoch_millis_to_utc(millis)` — the `from_timestamp_millis(...).unwrap_or_default()` conversion.
+- `epoch_millis_to_rfc3339(millis)` — millisecond-precision RFC 3339 with `+00:00` suffix.
+- `epoch_millis_to_rfc3339_secs(millis)` — second-precision RFC 3339 with `Z` suffix.
+
+The seven `use crate::clock::rfc3339_now` call sites in `main.rs` are unchanged.
+
+**No byte change.** The two format paths reproduce the same `chrono` primitives as the replaced
+inline expressions. Verified against test epochs at `/tmp/before_epochs/src/main.rs`.
