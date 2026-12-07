@@ -12925,8 +12925,9 @@ were sound); its unfinished parts — unconditional-span reasoning, docs, determ
 
 **Verification (2026-12-07).** `cargo fmt --all -- --check` clean; `cargo test -p weft-orchestration --lib`
 → 51 passed / 0 failed (393s), including the new `tests::pipeline_stage_spans_are_emitted`. Note for the
-next reader: `cargo clippy --all-targets -D warnings` under this machine's nightly rustc 1.8.0-nightline
-(1.8.0 toolchain, rustc 1.00-nightly 6bb1652) fails to *type-check* two files this slice never touches —
+next reader: `cargo clippy --all-targets -D warnings` under this machine's toolchain (rustc
+1.100.0-nightly, 6bb1652a0 2026-09-22; CI pins stable) fails to *type-check* two files this slice never
+touches —
 `weft-orchestration/examples/fanctl_soak.rs:229` (Box<dyn Future> coercion overflow) and
 `weft-orchestration/tests/rob5_queue_consumer_panics.rs:74` (future not Send). Both are pre-existing under
 that toolchain (`git status` shows neither modified here), CI runs stable with
