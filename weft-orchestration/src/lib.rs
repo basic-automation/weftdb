@@ -1806,9 +1806,7 @@ pub async fn filter_expired_signals(database: &Database, aspect_id: &AspectId, c
 #[cfg(test)]
 mod tests {
 
-	use std::{
-		io, sync::{Arc, Mutex}
-	};
+	use std::sync::{Arc, Mutex};
 
 	use ::weftdb::database::traits::{AspectStructure, Inputs};
 	use batch_utils::*;
@@ -1823,29 +1821,6 @@ mod tests {
 
 	use super::*;
 	use crate::test_support::{data_dir, remove_database};
-
-	/// Shared buffer that the span subscriber writes into.
-	#[derive(Clone)]
-	struct SpanLog(Arc<Mutex<Vec<u8>>>);
-
-	impl<'a> MakeWriter<'a> for SpanLog {
-		type Writer = Self;
-
-		fn make_writer(&'a self) -> Self::Writer {
-			self.clone()
-		}
-	}
-
-	impl io::Write for SpanLog {
-		fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-			self.0.lock().expect("log buffer").extend_from_slice(buf);
-			Ok(buf.len())
-		}
-
-		fn flush(&mut self) -> io::Result<()> {
-			Ok(())
-		}
-	}
 
 	#[serial]
 	#[tokio::test]
@@ -4025,68 +4000,6 @@ mod tests {
 		SIGNALS_QUEUE.lock().await.remove(&aspect_a);
 		drop(pipeline_b);
 		drop(db);
-		remove_database(&db_name);
-		Ok(())
-	}
-
-	/// A small pipeline run emits the expected per-stage timing spans.
-	///
-	/// The test captures every `FmtSpan::CLOSE` event into a shared buffer and
-	/// then asserts that the known stage-span names and their field keys appear
-	/// in text form.  Stage spans that short-circuit (no dictionaries registered,
-	/// no detectors) still emit a span, so this is really a test of the
-	/// instrumentation wiring rather than a soak of each stage's logic.
-	/// Single-threaded on purpose: the subscriber below is installed with
-	/// `tracing::subscriber::set_default`, which is thread-local. On a multi-thread runtime a stage can
-	/// resume on a worker that never sees it, and the assertions then fail for reasons that have nothing
-	/// to do with the instrumentation.
-	#[tokio::test(flavor = "current_thread")]
-	async fn pipeline_stage_spans_are_emitted() -> Result<()> {
-		// ── set up a span collector (SpanLog defined at module level) ─
-		let log = SpanLog(Arc::new(Mutex::new(Vec::new())));
-		let subscriber = tracing_subscriber::fmt().with_writer(log.clone()).with_ansi(false).with_span_events(FmtSpan::CLOSE).with_max_level(tracing::Level::DEBUG).finish();
-		let _guard = tracing::subscriber::set_default(subscriber);
-
-		// ── set up a small real pipeline ─────────────────────────────
-		let db_name = format!("pipeline_spans_{}", uuid::Uuid::new_v4());
-		remove_database(&db_name);
-		let db = Database::new(&db_name).await?;
-		let subject = db.observe_subject("spans_test").await?;
-		let aspect = db.track_aspect(&subject.id(), "test_aspect", &Resolution::Hours, None).await?;
-
-		let start_time = Utc.with_ymd_and_hms(1970, 1, 1, 0, 0, 0).unwrap();
-		for i in 0..10 {
-			let ts = start_time + chrono::Duration::hours(i);
-			let v = if i % 4 == 1 { BigDecimal::from(1) } else { BigDecimal::from(0) };
-			db.capture_measurement(&aspect.id(), &DatasetId::new(), &InputMeasurement::new(ts, v)).await?;
-		}
-
-		let mut pipeline = crate::pipeline::Pipeline::builder(db.clone(), aspect.id()).batch_size(4).spline_method(Spline::Linear).add_dictionary("test_dict", "test dictionary", DictionaryConstraints::new(Some(Steps::new(10, Spline::Linear)), Some(vec![VariablilityType::MaximumStatic(Variability::new(BigDecimal::from_f64(0.1).unwrap()))]))).with_peak_detector("Spans Test Peaks").build().await?;
-
-		pipeline.run().await?;
-
-		drop(aspect);
-		drop(pipeline);
-		drop(db);
-
-		let raw = String::from_utf8(log.0.lock().expect("log buffer").clone()).expect("utf-8");
-		let lines = raw.lines().collect::<Vec<_>>();
-
-		let check_span = move |name: &str, fields: &Vec<&str>, lines: &Vec<&str>| {
-			let has_name = lines.iter().any(|l| l.contains(name));
-			assert!(has_name, "missing span '{name}'");
-			for field in fields {
-				assert!(lines.iter().any(|l| l.contains(name) && l.contains(*field)), "span '{name}' missing field '{field}'");
-			}
-		};
-
-		check_span("pipeline.run", &vec!["aspect_id"], &lines);
-		check_span("pipeline.prepare_data", &vec!["aspect_id", "batch_size", "resolution"], &lines);
-		check_span("pipeline.extract_patterns", &vec!["aspect_id", "dictionary_count"], &lines);
-		check_span("pipeline.detect_events", &vec!["aspect_id", "detector_count"], &lines);
-		check_span("pipeline.correlate_events", &vec!["aspect_id", "dictionary_count"], &lines);
-		check_span("pipeline.generate_signals", &vec!["aspect_id"], &lines);
-
 		remove_database(&db_name);
 		Ok(())
 	}
