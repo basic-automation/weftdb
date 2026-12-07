@@ -141,7 +141,7 @@ fn stamp(at: std::time::Instant) -> u64 {
 /// Whether `db`'s `role` pool handed out a connection less than `within` before `now`.
 /// An unpooled database answers false.
 pub fn used_within(db: &turso::Database, role: Role, within: std::time::Duration, now: std::time::Instant) -> bool {
-	let last = POOLS.lock().unwrap_or_else(PoisonError::into_inner).get(&(identity(db), role)).map(|(_, pool)| pool.last_checkout.load(std::sync::atomic::Ordering::Relaxed));
+	let last = POOLS.lock().unwrap_or_else(PoisonError::into_inner).get(&(identity(db), role)).map(|(_, pool)| pool.last_checkout.load(std::sync::atomic::Ordering::Acquire));
 	last.is_some_and(|last| stamp(now).saturating_sub(last) < u64::try_from(within.as_millis()).unwrap_or(u64::MAX))
 }
 
@@ -235,6 +235,36 @@ pub fn unregister(db: &turso::Database, role: Role) {
 	}
 }
 
+/// Undo one [`register`] of `role` on `db` only if `db` has not checked out a connection
+/// within `after` before `now`. Returns `true` when the registration was removed (or none
+/// existed) and `false` when a recent checkout kept the pool alive — refcounts untouched.
+pub fn unregister_if_idle(db: &turso::Database, role: Role, after: std::time::Duration, now: std::time::Instant) -> bool {
+	let within_ms = u64::try_from(after.as_millis()).unwrap_or(u64::MAX);
+	let now_ms = stamp(now);
+	let pool = {
+		let mut pools = POOLS.lock().unwrap_or_else(PoisonError::into_inner);
+		let key = (identity(db), role);
+		let Some(entry) = pools.get_mut(&key) else {
+			return true;
+		};
+		let last = entry.1.last_checkout.load(std::sync::atomic::Ordering::Acquire);
+		if now_ms.saturating_sub(last) < within_ms {
+			return false;
+		}
+		if entry.0 > 1 {
+			entry.0 -= 1;
+			None
+		} else {
+			pools.remove(&key).map(|(_, pool)| pool)
+		}
+	};
+	if let Some(pool) = pool {
+		pool.open.store(false, std::sync::atomic::Ordering::Release);
+		pool.idle.lock().unwrap_or_else(PoisonError::into_inner).clear();
+	}
+	true
+}
+
 /// A `role` connection to `db`: an idle pooled one when there is one, otherwise a new one.
 /// The pool comes back with it when `db` is pooled for `role`, so the connection can be
 /// returned to it.
@@ -242,9 +272,16 @@ pub fn unregister(db: &turso::Database, role: Role) {
 /// A new connection gets the page cache its pool was registered with, or [`CONN_CACHE_KIB`]
 /// when `db` is not pooled.
 pub async fn checkout(db: &turso::Database, role: Role) -> turso::Result<(turso::Connection, Option<Arc<Pool>>)> {
-	let pool = POOLS.lock().unwrap_or_else(PoisonError::into_inner).get(&(identity(db), role)).map(|(_, pool)| pool.clone());
+	// The stamp goes in while the registry lock is still held. A sweep re-checks
+	// `last_checkout` under that same lock, so stamping after the lock was released left a
+	// window in which a checkout that had already cloned the pool was invisible to the sweep
+	// it raced: the sweep saw a stale stamp, closed the pool, and the caller got a cold
+	// connection anyway.
+	let pool = POOLS.lock().unwrap_or_else(PoisonError::into_inner).get(&(identity(db), role)).map(|(_, pool)| {
+		pool.last_checkout.store(stamp(std::time::Instant::now()), std::sync::atomic::Ordering::Release);
+		pool.clone()
+	});
 	let Some(pool) = pool else { return Ok((connect(db, *CONN_CACHE_KIB).await?, None)) };
-	pool.last_checkout.store(stamp(std::time::Instant::now()), std::sync::atomic::Ordering::Relaxed);
 	let idle = pool.idle.lock().unwrap_or_else(PoisonError::into_inner).pop();
 	let conn = match idle {
 		Some(conn) => conn,
@@ -400,6 +437,39 @@ mod tests {
 		assert_eq!(idle_count(&db, Role::Writer), Some(0), "a second owner keeps the pool");
 		control_plane::release(&db);
 		assert_eq!((idle_count(&db, Role::Writer), idle_count(&db, Role::Reader)), (None, None), "the last owner drops both pools");
+		drop(db);
+	}
+
+	#[tokio::test]
+	async fn unregister_if_idle_checks_recency_under_the_pool_lock() {
+		// Register twice so the pool has refcount 2, then exercise
+		// unregister_if_idle: a recent checkout must make it bail, and a
+		// stale one must let it decrement the refcount or remove the pool.
+		let dir = tempfile::tempdir().expect("a temp dir");
+		let db = turso::Builder::new_local(dir.path().join("uid.db").to_str().expect("utf-8")).build().await.expect("opens");
+		db.connect().expect("connects").execute("PRAGMA journal_mode=experimental_mvcc", ()).await.ok();
+		db.connect().expect("connects").execute("CREATE TABLE t (x INTEGER)", ()).await.expect("creates");
+
+		register(&db, Role::Legacy);
+		register(&db, Role::Legacy);
+		assert!(is_pooled(&db, Role::Legacy), "pool exists after two registrations");
+
+		// Stamp a recent checkout so the 5-second window covers it.
+		let (conn, _) = checkout(&db, Role::Legacy).await.expect("checkout stamps last_checkout");
+		drop(conn);
+
+		// Still recent => unregister_if_idle must return false and leave refcount intact.
+		assert!(!unregister_if_idle(&db, Role::Legacy, std::time::Duration::from_secs(5), std::time::Instant::now()), "a checkout just happened, should not be idle");
+		assert!(is_pooled(&db, Role::Legacy), "pool should still exist after a recent checkout");
+
+		// With Duration::ZERO even the recent checkout is past the threshold => decrements.
+		assert!(unregister_if_idle(&db, Role::Legacy, std::time::Duration::ZERO, std::time::Instant::now()), "Duration::ZERO should make it idle");
+		assert!(is_pooled(&db, Role::Legacy), "still pooled after first decrement (refcount was 2)");
+
+		// Second call with Duration::ZERO removes the pool (refcount hits 0).
+		assert!(unregister_if_idle(&db, Role::Legacy, std::time::Duration::ZERO, std::time::Instant::now()), "second decrement removes the pool");
+		assert!(!is_pooled(&db, Role::Legacy), "pool should be gone after both registrations removed");
+
 		drop(db);
 	}
 }

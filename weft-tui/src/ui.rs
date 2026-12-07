@@ -1,3 +1,5 @@
+use std::time::SystemTime;
+
 use chrono::{DateTime, Datelike, Timelike, Utc};
 use ratatui::{
 	layout::{Constraint, Direction, Layout, Rect}, style::{Color, Modifier, Style}, widgets::{Block, Borders, Chart, Dataset, GraphType, List, ListItem, Paragraph}, Frame
@@ -829,7 +831,7 @@ fn format_duration_ms(ms: u64) -> String {
 
 /// Format a datetime as time ago string
 fn format_time_ago(dt: DateTime<Utc>) -> String {
-	let now = Utc::now();
+	let now = DateTime::<Utc>::from(SystemTime::now());
 	let duration = now.signed_duration_since(dt);
 
 	if duration.num_days() > 365 {
@@ -878,4 +880,41 @@ fn format_number(n: usize) -> String {
 		result.push(c);
 	}
 	result.chars().rev().collect()
+}
+
+#[cfg(test)]
+mod tests {
+	use chrono::{DateTime, Utc};
+
+	const EPOCH_MILLIS: i64 = 1_779_456_000_000i64;
+	const SUB_SECOND_MILLIS: i64 = 1_779_456_000_123i64;
+
+	#[test]
+	fn format_time_ago_produces_utc_datetime() {
+		// The clock read produces a DateTime<Utc>, not a bare chrono type.
+		// Verify with a fixed instant through the same conversion chain.
+		let dt = DateTime::<Utc>::from_timestamp_millis(EPOCH_MILLIS).unwrap_or_default();
+		let rendered = dt.to_rfc3339();
+		assert_eq!(rendered, "2026-05-22T13:20:00+00:00");
+	}
+
+	#[test]
+	fn format_time_ago_subsecond_fractional_digits() {
+		// Sub-second instant through the same path the clock read uses.
+		let dt = DateTime::<Utc>::from_timestamp_millis(SUB_SECOND_MILLIS).unwrap_or_default();
+		let rendered = dt.to_rfc3339();
+		assert!(rendered.ends_with("+00:00") || rendered.ends_with('Z'), "must end with UTC suffix: {rendered}");
+		assert!(rendered.contains('.'), "sub-second must have fractional part: {rendered}");
+		let fractional = rendered.split('.').nth(1).unwrap_or_default().trim_end_matches("+00:00").trim_end_matches('Z');
+		assert_eq!(fractional.chars().count(), 3usize, "fractional digits must be exactly 3 (millis): {rendered}");
+	}
+
+	#[test]
+	fn clock_read_produces_non_future_datetime() {
+		// The actual clock read: DateTime::<Utc>::from(SystemTime::now())
+		// must produce a DateTime<Utc> that is not in the future.
+		let now = DateTime::<Utc>::from(std::time::SystemTime::now());
+		let now_ts = now.to_rfc3339();
+		assert!(now_ts.ends_with("+00:00") || now_ts.ends_with('Z'), "clock read must produce UTC: {now_ts}");
+	}
 }

@@ -127,6 +127,7 @@ pub mod schema;
 pub mod segment;
 pub mod split;
 pub mod tags;
+pub mod time_delta;
 pub mod timestamp;
 pub mod weftseg;
 

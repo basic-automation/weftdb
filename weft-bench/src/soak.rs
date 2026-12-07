@@ -71,7 +71,10 @@ use crate::{
 /// the same way.
 /// v8 (SOA-15) adds the optional TTL lane verdict on [`SoakRun`],
 /// the same way.
-pub const SOAK_SCHEMA_VERSION: u32 = 8;
+/// v9 (SOA-17B) adds the elapsed wall-clock seconds on [`SoakRun`]
+/// ([`SoakRun::elapsed_secs`]), recorded by the harness at `finish`/`abort`
+/// from the clock it started, the same way.
+pub const SOAK_SCHEMA_VERSION: u32 = 9;
 
 /// Configuration for one soak run.
 ///
@@ -152,6 +155,14 @@ pub struct SoakRun {
 	pub state: SoakState,
 	/// Number of steps recorded against this run (SOA-3's scheduler ticks).
 	pub steps: u64,
+	/// Elapsed wall-clock seconds from `start` to `finish`/`abort`, recorded
+	/// by the harness (SOA-17B). The planned length is
+	/// [`SoakConfig::duration_secs`]; this field is what the run actually
+	/// took, so a caller can check a soak occupied its planned duration
+	/// instead of finishing in seconds. `0.0` for a run that never started,
+	/// and for records written before v9 (serde default).
+	#[serde(default)]
+	pub elapsed_secs: f64,
 	/// The soak oracle's verdict on this run (SOA-6), recorded through
 	/// [`SoakHarness::record_oracle_verdict`] once the run's read-back has
 	/// been judged. `None` until then — and forever for a run nobody
@@ -369,6 +380,10 @@ impl SoakPreflight {
 #[derive(Debug)]
 pub struct SoakHarness {
 	run: SoakRun,
+	/// Monotonic clock reading taken at `start`/`start_checked` (SOA-17B).
+	/// Not part of the run record: only the elapsed seconds derived from
+	/// it at `finish`/`abort` are serialized.
+	started_at: Option<std::time::Instant>,
 }
 
 impl SoakHarness {
@@ -377,7 +392,13 @@ impl SoakHarness {
 	/// [`RunMetadata::capture`]), not a second probe.
 	#[must_use]
 	pub const fn new(config: SoakConfig, metadata: RunMetadata) -> Self {
-		Self { run: SoakRun { soak_schema_version: SOAK_SCHEMA_VERSION, config, metadata, state: SoakState::Created, steps: 0, oracle: None, windows: Vec::new(), phases: Vec::new(), recoveries: Vec::new(), sigterm: None, derived: None, backup: None, upgrade: None, ttl: None } }
+		Self { run: SoakRun { soak_schema_version: SOAK_SCHEMA_VERSION, config, metadata, state: SoakState::Created, steps: 0, elapsed_secs: 0.0, oracle: None, windows: Vec::new(), phases: Vec::new(), recoveries: Vec::new(), sigterm: None, derived: None, backup: None, upgrade: None, ttl: None }, started_at: None }
+	}
+
+	/// Record the elapsed wall-clock on the run record, from the clock
+	/// taken at start (SOA-17B). A run that never started records 0.0.
+	fn record_elapsed(&mut self) {
+		self.run.elapsed_secs = self.started_at.map_or(0.0, |started| started.elapsed().as_secs_f64());
 	}
 
 	/// Current lifecycle state.
@@ -395,6 +416,7 @@ impl SoakHarness {
 	pub fn start(&mut self) -> anyhow::Result<()> {
 		anyhow::ensure!(self.run.state == SoakState::Created, "soak can only start from Created, not {:?}", self.run.state);
 		self.run.state = SoakState::Running;
+		self.started_at = Some(std::time::Instant::now());
 		Ok(())
 	}
 
@@ -445,6 +467,7 @@ impl SoakHarness {
 		anyhow::ensure!(preflight.run_name == self.run.config.name, "soak preflight was run for '{}', not '{}'", preflight.run_name, self.run.config.name);
 		anyhow::ensure!(preflight.passed(), "soak preflight failed: {}", preflight.failed_checks().join(", "));
 		self.run.state = SoakState::Running;
+		self.started_at = Some(std::time::Instant::now());
 		Ok(())
 	}
 
@@ -672,6 +695,7 @@ impl SoakHarness {
 	/// Returns an error when the harness is not `Running`.
 	pub fn finish(&mut self) -> anyhow::Result<()> {
 		anyhow::ensure!(self.run.state == SoakState::Running, "soak can only finish from Running, not {:?}", self.run.state);
+		self.record_elapsed();
 		self.run.state = SoakState::Finished;
 		Ok(())
 	}
@@ -683,6 +707,7 @@ impl SoakHarness {
 	/// Returns an error when the harness is not `Running`.
 	pub fn abort(&mut self) -> anyhow::Result<()> {
 		anyhow::ensure!(self.run.state == SoakState::Running, "soak can only abort from Running, not {:?}", self.run.state);
+		self.record_elapsed();
 		self.run.state = SoakState::Aborted;
 		Ok(())
 	}
@@ -747,12 +772,44 @@ mod tests {
 	}
 
 	#[test]
+	fn finish_records_elapsed_wall_clock_and_abort_does_too() {
+		let mut harness = SoakHarness::new(config(), metadata());
+		assert_eq!(harness.run_record().elapsed_secs, 0.0, "a run that never started records zero elapsed");
+		harness.start().expect("start");
+		std::thread::sleep(std::time::Duration::from_millis(50));
+		harness.finish().expect("finish from Running");
+		let elapsed = harness.run_record().elapsed_secs;
+		assert!(elapsed >= 0.05, "finish must record at least the slept wall-clock, got {elapsed}");
+		assert!(elapsed < 60.0, "elapsed must be wall-clock seconds, not a larger unit, got {elapsed}");
+		// The field survives the JSON round-trip a published run goes through.
+		let json = serde_json::to_string(harness.run_record()).expect("serialize run record");
+		assert!(json.contains("\"elapsed_secs\""), "elapsed must be in the serialized run record");
+		let back: SoakRun = serde_json::from_str(&json).expect("deserialize run record");
+		assert_eq!(back.elapsed_secs, elapsed, "elapsed must survive a JSON round-trip");
+
+		let mut aborted = SoakHarness::new(config(), metadata());
+		aborted.start().expect("start");
+		std::thread::sleep(std::time::Duration::from_millis(50));
+		aborted.abort().expect("abort from Running");
+		assert!(aborted.run_record().elapsed_secs >= 0.05, "abort must record the elapsed wall-clock too");
+	}
+
+	#[test]
+	fn elapsed_defaults_to_zero_for_records_written_before_v9() {
+		// A pre-v9 record has no elapsed_secs key; deserialization must
+		// still succeed and read zero, never a missing-field error.
+		let json = r#"{"soak_schema_version":8,"config":{"name":"smoke","label":"nightly profile","seed":7,"duration_secs":60},"metadata":{"weft_bench_version":"0.1.0","os":"linux","arch":"x86_64","generated_at":"2026-10-25T00:00:00+00:00"},"state":"Finished","steps":2}"#;
+		let back: SoakRun = serde_json::from_str(json).expect("pre-v9 record must deserialize");
+		assert_eq!(back.elapsed_secs, 0.0, "a record without elapsed_secs reads as zero");
+	}
+
+	#[test]
 	fn run_record_reuses_evi3_metadata_and_carries_the_soak_version() {
 		let mut harness = SoakHarness::new(config(), metadata());
 		harness.start().expect("start");
 		let record = harness.run_record();
 		assert_eq!(record.soak_schema_version, SOAK_SCHEMA_VERSION);
-		assert_eq!(record.soak_schema_version, 8, "the soak's own schema line: v1 from SOA-1, v2 from SOA-6's oracle field, v3 from SOA-7's window digests, v4 from SOA-8's failure-deck fields, v5 from SOA-10's derived-read field, v6 from SOA-11's backup-lane field, v7 from SOA-16's upgrade-lane field, v8 from SOA-15's TTL-lane field, independent of the bench schema");
+		assert_eq!(record.soak_schema_version, 9, "the soak's own schema line: v1 from SOA-1, v2 from SOA-6's oracle field, v3 from SOA-7's window digests, v4 from SOA-8's failure-deck fields, v5 from SOA-10's derived-read field, v6 from SOA-11's backup-lane field, v7 from SOA-16's upgrade-lane field, v8 from SOA-15's TTL-lane field, v9 from SOA-17B's elapsed-seconds field, independent of the bench schema");
 		// Reuse, not redefinition: the record's metadata is EVI-3's capture,
 		// with the same crate version / OS / arch / timestamp it was built from.
 		assert!(!record.metadata.weft_bench_version.is_empty(), "metadata must carry the bench crate version");

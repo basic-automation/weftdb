@@ -69,7 +69,7 @@ pub use weft_reduce::Aggregation;
 use weft_reduce::{reduce_width, BucketWidth, Fill};
 
 use crate::{
-	error::{self, ApiError, Code, StrictJson, StrictQuery}, interpolate::{InputPoint, InterpolateConfig, ResolutionSpec}, metrics::SharedMetrics
+	clock::now_utc, error::{self, ApiError, Code, StrictJson, StrictQuery}, interpolate::{InputPoint, InterpolateConfig, ResolutionSpec}, metrics::SharedMetrics
 };
 
 /// Request body for `POST /api/v1/downsample`.
@@ -239,8 +239,8 @@ fn downsample_inner(request: DownsampleRequest, config: InterpolateConfig) -> Re
 		}
 		points.sort_by_key(|p| p.timestamp);
 	}
-	let start = start.unwrap_or_else(|| points.first().map_or_else(Utc::now, |p| p.timestamp));
-	let end = end.unwrap_or_else(|| points.last().map_or_else(Utc::now, |p| p.timestamp));
+	let start = start.unwrap_or_else(|| points.first().map_or_else(now_utc, |p| p.timestamp));
+	let end = end.unwrap_or_else(|| points.last().map_or_else(now_utc, |p| p.timestamp));
 
 	run_downsample(&points, start, end, width, &aggregations, method.as_ref().map(|m| (m, fill.as_deref().unwrap_or_default())), config.max_output_points())
 }
@@ -671,8 +671,8 @@ fn downsample_ilp_inner(params: &DownsampleIlpParams, body: &str, config: Interp
 	if points.is_empty() {
 		return Err(ApiError::bad_request(format!("no points carry field `{}` with a timestamp", params.field)));
 	}
-	let start = points.first().map_or_else(Utc::now, |p| p.timestamp);
-	let end = points.last().map_or_else(Utc::now, |p| p.timestamp);
+	let start = points.first().map_or_else(now_utc, |p| p.timestamp);
+	let end = points.last().map_or_else(now_utc, |p| p.timestamp);
 
 	run_downsample(&points, start, end, width, &aggregations, method.as_ref().map(|m| (m, params.fill.as_deref().unwrap_or_default())), config.max_output_points())
 }
@@ -699,7 +699,7 @@ mod tests {
 		body::Body, http::{Request, StatusCode}
 	};
 	use bigdecimal::FromPrimitive;
-	use chrono::TimeZone;
+	use chrono::{TimeZone, Utc};
 	use tower::ServiceExt;
 
 	use super::*;

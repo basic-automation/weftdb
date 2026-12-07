@@ -87,7 +87,7 @@ use weft_line_protocol::TimestampPrecision;
 use weftdb::ValueKind;
 
 use crate::{
-	downsample::wire_value, error::{ApiError, Code, StrictJson, StrictQuery}, metrics::SharedMetrics
+	clock::now_utc, downsample::wire_value, error::{ApiError, Code, StrictJson, StrictQuery}, metrics::SharedMetrics
 };
 
 /// One input sample on the wire.
@@ -438,8 +438,8 @@ async fn interpolate_inner(request: InterpolateRequest, config: InterpolateConfi
 		}
 	}
 
-	let start = request.start.unwrap_or_else(|| timestamps.iter().copied().min().unwrap_or_else(Utc::now));
-	let end = request.end.unwrap_or_else(|| timestamps.iter().copied().max().unwrap_or_else(Utc::now));
+	let start = request.start.unwrap_or_else(|| timestamps.iter().copied().min().unwrap_or_else(now_utc));
+	let end = request.end.unwrap_or_else(|| timestamps.iter().copied().max().unwrap_or_else(now_utc));
 
 	run_interpolation(timestamps, values, start, end, request.spline.into(), request.resolution.into(), input_points, config).await
 }
@@ -881,8 +881,8 @@ async fn interpolate_ilp_inner(params: &IlpParams, body: &str, config: Interpola
 	if points.len() < 2 {
 		return Err(ApiError::bad_request(format!("need at least two points carrying field `{}` with a timestamp, found {}", params.field, points.len())));
 	}
-	let start = points.first().map_or_else(Utc::now, |p| p.timestamp);
-	let end = points.last().map_or_else(Utc::now, |p| p.timestamp);
+	let start = points.first().map_or_else(now_utc, |p| p.timestamp);
+	let end = points.last().map_or_else(now_utc, |p| p.timestamp);
 	if end <= start {
 		return Err(ApiError::bad_request("the line-protocol series spans zero time"));
 	}
@@ -946,7 +946,7 @@ mod tests {
 		body::Body, http::{Request, StatusCode}
 	};
 	use bigdecimal::{BigDecimal, FromPrimitive};
-	use chrono::TimeZone;
+	use chrono::{TimeZone, Utc};
 	use tower::ServiceExt;
 
 	use super::*;

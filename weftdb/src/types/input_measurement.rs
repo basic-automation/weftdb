@@ -1,5 +1,10 @@
-use bigdecimal::{BigDecimal, FromPrimitive};
-use chrono::{TimeZone, Utc};
+use bigdecimal::BigDecimal;
+#[cfg(any(test, feature = "test-util"))]
+use bigdecimal::FromPrimitive;
+#[cfg(any(test, feature = "test-util"))]
+use chrono::TimeZone;
+use chrono::Utc;
+#[cfg(any(test, feature = "test-util"))]
 use fake::Fake;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,7 +37,8 @@ impl InputMeasurement {
 		self.value = value;
 	}
 
-	/// Generate a random `InputMeasurement` for testing
+	/// Generate a random `InputMeasurement` for testing, enabled by the `test-util` feature
+	#[cfg(any(test, feature = "test-util"))]
 	#[must_use]
 	pub fn random() -> Self {
 		let offset_secs: i64 = fake::Faker.fake();

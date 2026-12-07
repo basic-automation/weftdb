@@ -1,3 +1,4 @@
+#![recursion_limit = "1024"]
 //! Change log for seal-backed aspects (slice D-S20): every seal-store
 //! commit records exactly one `segment_changes` row — its epoch, time
 //! span and row count — in the commit's own index transaction, and the

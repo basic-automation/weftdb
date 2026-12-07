@@ -247,7 +247,7 @@ async fn main() -> anyhow::Result<()> {
 		}
 	}
 	eprintln!("weft-xbench: {} datasets, scratch in {}", datasets.len(), std::env::temp_dir().display());
-	let metadata = RunMetadata::capture(chrono::Utc::now().to_rfc3339());
+	let metadata = RunMetadata::capture(chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339());
 	let servers = Servers { clickhouse: cli.clickhouse.as_deref().map(clickhouse::Server::new), timescale: cli.timescale.clone(), questdb: cli.questdb.as_deref().map(weft_xbench::questdb::Server::new), influxdb3: cli.influxdb3.as_deref().map(weft_xbench::influxdb3::Server::new), iotdb: cli.iotdb.as_deref().map(weft_xbench::iotdb::Server::new) };
 	if let Some(server) = &servers.clickhouse {
 		eprintln!("weft-xbench: clickhouse {} at {}", server.version()?, cli.clickhouse.as_deref().unwrap_or_default());

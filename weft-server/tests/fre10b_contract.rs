@@ -229,10 +229,10 @@ fn the_fre10b_families_are_the_frozen_size() {
 	// Pinned, not just non-empty: a route joining one of these scopes joins
 	// the frozen contract surface, and this file is where its contract gets
 	// pinned — the counts below are the reminder to extend it.
-	assert_eq!(family(Scope::Read).len(), 31, "read: version, 3 grafana, 27 storage reads");
+	assert_eq!(family(Scope::Read).len(), 32, "read: version, 3 grafana, 27 storage reads, 1 series lookup (#881)");
 	assert_eq!(family(Scope::Ingest).len(), 4, "ingest: json, ilp, csv, parquet");
 	assert_eq!(family(Scope::Declare).len(), 1, "declare: POST /api/v1/storage/aspects");
-	assert_eq!(family(Scope::Maintain).len(), 10, "maintain: reconcile x2, squash, compact, fsck, expire, quarantine x4");
+	assert_eq!(family(Scope::Maintain).len(), 14, "maintain: reconcile x2, squash, compact, fsck, expire, quarantine x4, split (#879); the metadata-repair pair and rollup backfill (#880)");
 	assert_eq!(family(Scope::Backup).len(), 3, "backup: snapshot, restore drill and restore-into");
 }
 
@@ -243,14 +243,14 @@ fn the_contract_coverage_spans_the_whole_registry() {
 	// surface. A route added anywhere moves one of these counts, and the
 	// file that owns its scope is where its contract gets pinned.
 	let table = build_registry().table();
-	assert_eq!(table.entries().len(), 75, "the registry's whole surface");
+	assert_eq!(table.entries().len(), 80, "the registry's whole surface — was 76 before the metadata-repair and rollup-backfill trio (#880) (#879)");
 	let halves: [(Scope, &str); 8] = [(Scope::Probe, "fre10a"), (Scope::Metrics, "fre10a"), (Scope::Compute, "fre10a"), (Scope::Read, "fre10b"), (Scope::Ingest, "fre10b"), (Scope::Declare, "fre10b"), (Scope::Maintain, "fre10b"), (Scope::Backup, "fre10b")];
 	let mut seen = BTreeSet::new();
 	for (scope, _) in &halves {
 		assert!(seen.insert(scope), "each scope is claimed by exactly one half");
 	}
 	assert_eq!(seen.len(), Scope::ALL.len(), "every scope in the frozen table is claimed");
-	let sizes: [(Scope, usize); 8] = [(Scope::Probe, 4), (Scope::Metrics, 5), (Scope::Compute, 17), (Scope::Read, 31), (Scope::Ingest, 4), (Scope::Declare, 1), (Scope::Maintain, 10), (Scope::Backup, 3)];
+	let sizes: [(Scope, usize); 8] = [(Scope::Probe, 4), (Scope::Metrics, 5), (Scope::Compute, 17), (Scope::Read, 32), (Scope::Ingest, 4), (Scope::Declare, 1), (Scope::Maintain, 14), (Scope::Backup, 3)]; // the metadata-repair and rollup-backfill trio (#880) joins Maintain, was 11
 	let mut total = 0;
 	for (scope, size) in sizes {
 		assert_eq!(family(scope).len(), size, "scope {} holds {size} routes", scope.as_str());
@@ -259,7 +259,7 @@ fn the_contract_coverage_spans_the_whole_registry() {
 	assert_eq!(total, table.entries().len(), "the halves sum to the registry");
 	let first_half: usize = halves.iter().filter(|(_, half)| *half == "fre10a").map(|(scope, _)| family(*scope).len()).sum();
 	let second_half: usize = halves.iter().filter(|(_, half)| *half == "fre10b").map(|(scope, _)| family(*scope).len()).sum();
-	assert_eq!((first_half, second_half), (26, 49), "fre10a 4+5+17, fre10b 31+4+1+10+3");
+	assert_eq!((first_half, second_half), (26, 54), "fre10a 4+5+17, fre10b 32+4+1+14+3 (the maintain trio from #880, the series lookup from #881)");
 }
 
 /// The concrete path for a registry entry: the templates carry `{aspect}`,
@@ -311,6 +311,11 @@ fn family_request(entry: &RouteEntry, key: Option<&str>, parquet: &[u8]) -> Requ
 	if path == "/api/v1/storage/price/compact" {
 		return post_empty("/api/v1/storage/price/compact?target_rows=10", key);
 	}
+	// The split pass names a segment the seed does not have, so the request
+	// reaches the handler and is refused there with the §4 `404 segment_not_found` (#997).
+	if path == "/api/v1/storage/price/split" {
+		return post_empty("/api/v1/storage/price/split?segment=18446744073709551615&at=1", key);
+	}
 	if path == "/api/v1/storage/backup" {
 		return post_empty("/api/v1/storage/backup?label=fre10b-gate", key);
 	}
@@ -348,7 +353,10 @@ fn grafana_query_body() -> serde_json::Value {
 fn expected_pass_status(entry: &RouteEntry) -> StatusCode {
 	match entry.spec.operation_id {
 		"storage_aspect_declare" | "storage_ingest_points" | "storage_ingest_ilp" | "storage_ingest_csv" | "storage_ingest_parquet" => StatusCode::CREATED,
-		"storage_quarantine_release" | "storage_quarantine_purge" | "storage_restore_drill" | "storage_restore_into" => StatusCode::NOT_FOUND,
+		// The contract request above names a segment id the seed never has, and
+		// the library now reports that as a typed [`StoreError::UnknownSegment`], so
+		// the answer at the gate is the §4 `404 segment_not_found` (#997).
+		"storage_quarantine_release" | "storage_quarantine_purge" | "storage_restore_drill" | "storage_restore_into" | "storage_split_aspect" => StatusCode::NOT_FOUND,
 		_ => StatusCode::OK,
 	}
 }
@@ -386,7 +394,11 @@ async fn check_route_gate(router: Router, entry: &RouteEntry, parquet: &[u8]) {
 			Some(_) => {
 				assert_eq!(status, expected_pass_status(entry), "{name} {label}: past the gate, the handler answers: {body}");
 				if status == StatusCode::NOT_FOUND {
-					assert_eq!(body["code"], "aspect_not_found", "{name} {label}: the missing resource has its §4 code: {body}");
+					if entry.spec.operation_id == "storage_split_aspect" {
+						assert_eq!(body["code"], "segment_not_found", "{name} {label}: the missing segment has its §4 code: {body}");
+					} else {
+						assert_eq!(body["code"], "aspect_not_found", "{name} {label}: the missing resource has its §4 code: {body}");
+					}
 				}
 			}
 		}
@@ -398,7 +410,7 @@ async fn the_gate_holds_for_every_route_in_the_families() {
 	let (_dir, router) = secured_seeded_router().await;
 	let parquet = parquet_bytes();
 	let entries: Vec<RouteEntry> = [Scope::Read, Scope::Ingest, Scope::Declare, Scope::Maintain, Scope::Backup].iter().flat_map(|scope| family(*scope)).collect();
-	assert_eq!(entries.len(), 49, "the whole FRE-10b surface, enumerated from the registry");
+	assert_eq!(entries.len(), 54, "the whole FRE-10b surface, enumerated from the registry (50 plus the maintain trio from #880, plus the series lookup from #881)");
 	for entry in &entries {
 		check_route_gate(router.clone(), entry, &parquet).await;
 	}
@@ -1020,7 +1032,7 @@ async fn without_a_store_every_storage_and_operator_route_is_unconfigured() {
 	let router = app_with_state(AppState::new());
 	let parquet = parquet_bytes();
 	let entries: Vec<RouteEntry> = [Scope::Read, Scope::Ingest, Scope::Declare, Scope::Maintain, Scope::Backup].iter().flat_map(|scope| family(*scope)).collect();
-	assert_eq!(entries.len(), 49, "the whole FRE-10b surface, enumerated from the registry");
+	assert_eq!(entries.len(), 54, "the whole FRE-10b surface, enumerated from the registry (50 plus the maintain trio from #880, plus the series lookup from #881)");
 	for entry in &entries {
 		if entry.spec.operation_id == "get_version" || entry.spec.operation_id == "grafana_test" {
 			let (status, _headers, _body) = send(router.clone(), family_request(entry, None, &parquet)).await;
@@ -1052,7 +1064,7 @@ async fn refusals_carry_the_contract_codes() {
 	assert_eq!(body["segment_count"], 0, "{body}");
 	assert_eq!(body["time_range"], serde_json::Value::Null, "{body}");
 	assert_eq!(body["value_range"], serde_json::Value::Null, "{body}");
-	for uri in ["/api/v1/storage/nope/reconcile", "/api/v1/storage/nope/squash", "/api/v1/storage/nope/compact?target_rows=10", "/api/v1/storage/nope/expire"] {
+	for uri in ["/api/v1/storage/nope/reconcile", "/api/v1/storage/nope/squash", "/api/v1/storage/nope/compact?target_rows=10", "/api/v1/storage/nope/expire", "/api/v1/storage/nope/split?segment=0&at=1"] {
 		let (status, _headers, body) = send_json(router.clone(), post_empty(uri, None)).await;
 		assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {body}");
 		assert_eq!(body["code"], "aspect_not_found", "{uri}: {body}");
@@ -1093,6 +1105,11 @@ async fn refusals_carry_the_contract_codes() {
 	assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 	assert_eq!(body["code"], "bad_request", "{body}");
 
+	// A declared aspect with a segment id it does not have: the §4 `404 segment_not_found` (#997).
+	let (status, _headers, body) = send_json(router.clone(), post_empty("/api/v1/storage/price/split?segment=18446744073709551615&at=1", None)).await;
+	assert_eq!(status, StatusCode::NOT_FOUND, "body: {body}");
+	assert_eq!(body["code"], "segment_not_found", "body: {body}");
+
 	// Operator routes naming resources that do not exist.
 	let (status, _headers, body) = send_json(router.clone(), post_empty("/api/v1/storage/restore/drill?label=fre10b-no-such-backup", None)).await;
 	assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
@@ -1110,6 +1127,19 @@ async fn refusals_carry_the_contract_codes() {
 	assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{body}");
 	assert_eq!(body["code"], "method_not_allowed", "{body}");
 	assert_eq!(headers[header::ALLOW], "GET, POST", "both verbs the path serves: {body}");
+
+	// An unsorted segment: the §4 `409 segment_not_sorted` (#1017).
+	let dir2 = tempfile::tempdir().expect("tempdir");
+	let unsorted_store = Arc::new(weftdb::SegmentStore::open(dir2.path().join("store")).await.expect("store opens"));
+	let router2 = app_with_state(AppState::new().with_store(Arc::clone(&unsorted_store)));
+	let (status, _headers, body) = send_json(router2.clone(), post_json("/api/v1/storage/aspects", None, &declare_body())).await;
+	assert_eq!(status, StatusCode::CREATED, "declaration: {body}");
+	let d = unsorted_store.seal("price", &weft_physical_type::AspectSchema::new(PhysicalType::F64, "0".parse().unwrap(), TimeUnit::Seconds), &[30_i64, 10, 20], &["3".parse().unwrap(), "1".parse().unwrap(), "2".parse().unwrap()]).await.expect("seals unsorted");
+	let uri = format!("/api/v1/storage/price/split?segment={}&at=15", d.id);
+	let (status, _headers, body) = send_json(router2, post_empty(&uri, None)).await;
+	assert_eq!(status, StatusCode::CONFLICT, "body: {body}");
+	assert_eq!(body["code"], "segment_not_sorted", "body: {body}");
+	drop(unsorted_store);
 }
 
 /// ROB-18 phase 1 admission, driven over HTTP (FRE-10b, #721).
