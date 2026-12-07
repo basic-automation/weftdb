@@ -13052,3 +13052,50 @@ nothing about which code it means.
 
 
 
+## 2026-12-07 — Per-pipeline-stage timing spans (ROADMAP Phase 24 observability item)
+
+**Ambiguity.** The roadmap asks for "end-to-end timing spans (per-pipeline-stage spans)" without saying
+where a span should start, what it may carry, or whether short-circuited stages should still emit one.
+Three judgement calls follow.
+
+**What was chosen.** One `tracing::info_span!` per stage as the first statement of each stage function in
+`weft-orchestration/src/pipeline.rs` (`pipeline.run`, `prepare_data`, `compress_data`,
+`run_with_compression`, `prepare_data_full_rebuild`, `extract_patterns`, `detect_events`,
+`correlate_events`, `generate_signals`), carrying only bounded identity and shape:
+`aspect_id`, plus `batch_size`, `resolution`, `dictionary_count`, `detector_count` where the stage has them.
+Documented in the crate module doc's new "## Observability" section, which lists each span with its fields.
+
+**Why one span per stage rather than timers.** A span composes: it nests under whatever span the caller
+opened (server ingest, a bench case), so the same instrumentation serves both an operator watching logs and
+a benchmark that wants wall-clock per stage. A hand-rolled timer would have to be plumbed through every
+result type instead, and `weft-server`/`weft-bench` already speak in spans.
+
+**Why unconditionally, short-circuit or not.** If a stage with no dictionaries emitted nothing, an operator
+reading the log could not tell "nothing to do" from "never reached", which is exactly the ambiguity the
+observability item exists to remove. The module doc states this explicitly so the test's doc comment and the
+docs agree.
+
+**Cost discipline.** Each span is created and dropped with no guard retained, so there is no per-row work
+and nothing allocated inside a loop; spans are emitted only when a subscriber records them.
+
+**The one non-obvious fix: the test's runtime.** The stage-span test first failed in a full-suite run
+(`missing span 'pipeline.generate_signals'`) while passing on its own, twice over 102 tests. Cause: it
+installed its subscriber with `tracing::subscriber::set_default`, which is thread-local, under a
+multi-threaded `#[tokio::test]` — so any stage that resumed on another worker was invisible to the capture
+buffer. Fixed by pinning the test to `#[tokio::test(flavor = "current_thread")]` and recording why in a
+doc comment on the test, because the next person to copy this pattern will otherwise reintroduce the flake.
+
+**Also decided.** Left the ROADMAP checkbox for that item unticked; PRs here land the implementation and let
+the maintainer tick. A stopped worker's handoff was used as the starting point (its spans and skeleton test
+were sound); its unfinished parts — unconditional-span reasoning, docs, determinism — are this commit's.
+
+**Verification (2026-12-07).** `cargo fmt --all -- --check` clean; `cargo test -p weft-orchestration --lib`
+→ 51 passed / 0 failed (393s), including the new `tests::pipeline_stage_spans_are_emitted`. Note for the
+next reader: `cargo clippy --all-targets -D warnings` under this machine's toolchain (rustc
+1.100.0-nightly, 6bb1652a0 2026-09-22; CI pins stable) fails to *type-check* two files this slice never
+touches —
+`weft-orchestration/examples/fanctl_soak.rs:229` (Box<dyn Future> coercion overflow) and
+`weft-orchestration/tests/rob5_queue_consumer_panics.rs:74` (future not Send). Both are pre-existing under
+that toolchain (`git status` shows neither modified here), CI runs stable with
+`-D clippy::correctness -D clippy::suspicious -D clippy::perf`, and the same noise appeared in an unrelated
+lane (`weft-server/benches/json_widening.rs:77`). Do not "fix" those inside a spans slice.
