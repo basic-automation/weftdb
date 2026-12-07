@@ -1,0 +1,48 @@
+name: probe-contrib
+
+on:
+  pull_request_target:
+    types: [opened, synchronize]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request_target' && format('pr-{0}', github.event.pull_request.number) || format('comment-{0}', github.run_id) }}
+  cancel-in-progress: true
+
+env:
+  ALLOWLIST: physics515,dependabot[bot],github-actions[bot]
+
+jobs:
+  dco:
+    name: DCO sign-off
+    if: ${{ github.event_name == 'pull_request_target' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out the checker from the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: scripts/contrib
+
+      - name: Probe - just list the directory
+        run: ls -la scripts/contrib/ || echo "no scripts dir"
+
+  contribution-terms:
+    name: contribution-terms
+    needs: [dco]
+    if: ${{ always() && github.event_name == 'pull_request_target' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    steps:
+      - name: Pass
+        run: echo "Probe A passed"
