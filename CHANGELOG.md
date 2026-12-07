@@ -3336,7 +3336,7 @@ before this release. A bare "0.1" in them means splimes 0.1.
   request by default (`weft_server::MAX_INTERPOLATE_OUTPUT_POINTS`), on every
   `/api/v1/interpolate*` endpoint; set `WEFT_MAX_INTERPOLATE_POINTS` to change it. The
   variable is read once at startup, and a value that is not a positive integer stops
-  `weft-server` from starting. A larger grid is a `400` that names its size and the
+  `weft-server` from starting. A larger grid is a `422 result_too_large` that names its size and the
   limit, refused before anything is allocated; before, a fine resolution over a long
   range tried to allocate all of it.
 - **`weft-server` calibrates the interpolation backends at startup.** Once the listener
@@ -3733,7 +3733,7 @@ before this release. A bare "0.1" in them means splimes 0.1.
   preflight (enough to trigger maintenance, backups and ingest), or reach the API
   through DNS rebinding. While bound to a loopback address (including the IPv4-mapped
   `[::ffff:127.0.0.1]`), the server now answers only requests addressed to `localhost`,
-  `127.0.0.0/8` or `[::1]` (`421 Misdirected Request` otherwise, `/health` and `/ready`
+  `127.0.0.0/8` or `[::1]` (`403 host_not_allowed` otherwise, `/health` and `/ready`
   included) and refuses a state-changing request whose `Origin` is not a loopback origin
   (`403`). Clients that send no `Origin`, such as `curl`, are unaffected. Pages served by
   another local web server (any loopback origin, on any port) are still trusted until

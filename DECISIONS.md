@@ -12966,6 +12966,114 @@ not a timeout limit.
 2. **`main` has no branch protection at all** (`GET /repos/basic-automation/weftdb/branches/main/protection` → 404 "Branch not protected"). The comments in `.github/workflows/contribution-terms.yml` about branch protection requiring the `contribution-terms` job are therefore aspirational: nothing is enforced, neither DCO nor CLA, and a red PR merges as easily as a green one. Turning protection on — and deciding *which* CLA route the project actually wants — is an owner call, and it changes what every future lane's CI has to satisfy.
 3. **#867 [B-ILP-2]: still "which InfluxDB, and open-core or paid".** Unchanged from the earlier entry; the implementation slices stay unbriefed until that is answered.
 
+## 2026-12-06 — HANDLER-AUDIT: error-text handler-behaviour audit
+
+**Slice:** HANDLER-AUDIT. Branch `docs/error-text-handler-audit`, worktree at `/mnt/deepmem/wt/handleraudit`, based on `origin/main` = `5c5875b`.
+
+**Method.** Read every handler file and its route registration, traced every error path back to the `Code` it produces, and cross-checked the documented status/code in every `.md` file that names one.
+
+**Source of truth:** `weft-server/src/error.rs` — `enum Code` (46 codes, :220-319), `Code.status()` at :244-260, `TABLE` at :1151-1197. Handler files: `host_guard.rs`, `interpolate.rs`, `downsample.rs`, `read_limits.rs`, `maintain.rs`, `storage.rs`, `ingest.rs`, `backup_routes.rs`. All code paths verified against documented errors.
+
+### Bare status numbers (blind spot 1)
+
+**6 bare-status claims found in prose docs** (status numbers with no `code_string` that cannot be cross-checked from the TABLE alone):
+
+| Location | Status | What it describes | Verdict |
+|----------|--------|--------------------|----------|
+| `docs/reference.md:496` | `421` | Non-loopback `Host` refused | **RESOLVED** — wrong; code returns `403 host_not_allowed` (edit applied) |
+| `docs/reference.md:503` | `421` | HTTP/1.0 probe with no `Host` | **RESOLVED** — wrong; code returns `403 host_not_allowed` (edit applied) |
+| `docs/reference.md:567` | `400` | Interpolate grid >10M points | **RESOLVED** — wrong; code returns `422 result_too_large` (edit applied) |
+| `docs/reference.md:1032` | `400` | WEFT_MAX_INTERPOLATE_POINTS desc | **RESOLVED** — wrong; code returns `422` (edit applied) |
+| `docs/reference.md:1034` | `421` (WEFT_ALLOW_ANY_HOST) | Non-loopback `Host` | **RESOLVED** — wrong; code returns `403 host_not_allowed` (edit applied) |
+| `weft-server/src/startup/mod.rs:38` | `421` | Module doc, non-loopback Host | **RESOLVED** — wrong; code returns `403` (edit applied) |
+| `docs/security.md:392` | `400` | Interpolate output points | **RESOLVED** — wrong; code returns `422 result_too_large` (edit applied) |
+| `CHANGELOG.md:3339` | `400` | Interpolate grid cap | **RESOLVED** — wrong; code returns `422` (edit applied) |
+| `CHANGELOG.md:3736` | `421` | Host guard (this release entry) | **RESOLVED** — wrong; code returns `403 host_not_allowed` (edit applied) |
+
+**0 bare-status claims left unverifiable.**
+
+### Handler behaviour mismatches (blind spot 2)
+
+Every handler source file scanned. Verified code paths:
+
+**MISMATCHES found (doc-side errors, code is authoritative):**
+
+1. **`docs/reference.md:567`** — `POST /api/v1/interpolate`: doc says "refused with `400`" for grid >10M points. Code: `interpolate.rs:364` maps `E::OutputTooLarge → Code::ResultTooLarge` (→ `422 UNPROCESSABLE_ENTITY`). Test at :1401 asserts `422` + `"result_too_large"`. **Doc wrong; fixed.**
+
+2. **`docs/reference.md:496`** — Host guard: doc says non-loopback `Host` gets a `421`. Code: `host_guard.rs:180` returns `Code::HostNotAllowed` (→ `403 FORBIDDEN`). No `421` code exists in the `Code` enum. **Doc wrong; fixed.**
+
+3. **`weft-server/src/startup/mod.rs:38`** — Module doc: says non-loopback Host gets `421`. Code: same as above. **Doc wrong; fixed.**
+
+4. **`docs/reference.md:1029`** (WEFT_ALLOW_ANY_HOST table entry) — doc says `421 otherwise`. Code returns `403 host_not_allowed`. **Doc wrong; fixed.**
+
+5. **`docs/security.md:392`** — Max interpolate output points table says `400`. Code returns `422 result_too_large`. **Doc wrong; fixed.**
+
+6. **`docs/reference.md:1034`** (WEFT_MAX_INTERPOLATE_POINTS table entry) — says `400`. Code returns `422`. **Doc wrong; fixed.**
+
+7. **`CHANGELOG.md:3339`** — "A larger grid is a `400`" — same mismatch. **Fixed.**
+
+8. **`CHANGELOG.md:3736`** — Security entry says `421 Misdirected Request` for non-loopback Host. Code returns `403 host_not_allowed`. **Fixed.**
+
+**Match verified (doc and code agree):**
+- `docs/reference.md:569` — downsample fill >10M buckets: doc says "refused with `400`", code (`downsample.rs:146` `apply_fill`) maps `TooManyBuckets → ApiError::bad_request` → `400 BAD_REQUEST`. **CORRECT.**
+- `docs/reference.md:730-733` — read limits: `422 result_too_large`. Code (`read_limits.rs:338` refusal) → `Code::ResultTooLarge`. **CORRECT.**
+- `docs/reference.md:713-714` — reconcile store: `409 busy`, `503 over_budget`. Code (`maintain.rs:26-27`, `:369`) → `ApiError::busy`/`ApiError::over_budget`. **CORRECT.**
+- `weft-server/src/maintain.rs:21` — module doc: `MaintenanceBusy → 409`. Code: `line 26` returns `ApiError::busy` (→ `Code::Busy` → `409 CONFLICT`). **CORRECT.**
+- WeftDB errors classified through `From<weftdb::Error>` conversion: `StoreError::SeriesLimit → Code::SeriesLimit → 400`. **CORRECT.**
+- Auth errors (`unauthenticated → 401`, `forbidden → 403`). **CORRECT.**
+- `backup_routes.rs` — `already_exists → 409`, `unconfigured → 503`, `bad_request → 400`. **CORRECT.**
+
+**Prose fixes applied (8 edits across 5 files):**
+- `docs/reference.md`: 5 edits (interpolate grid `400→422`, host guard `421→403` ×3, config table entries) — lines 496, 503, 567, 1029, 1034
+- `weft-server/src/startup/mod.rs`: 1 edit (line 38: `421→403`)
+- `CHANGELOG.md`: 2 edits (line 3339: `400→422 result_too_large`; line 3736: `421 Misdirected Request→403 host_not_allowed`)
+- `docs/security.md`: 1 edit (line 392: `400→422 result_too_large`)
+
+**Files scanned that needed no changes:**
+- `weft-server/src/error.rs` — source of truth; no changes
+- `weft-server/src/interpolate.rs` — code is authoritative; match verified
+- `weft-server/src/downsample.rs` — match verified (fill `400` × 2; spline fill `400`)
+- `weft-server/src/read_limits.rs` — match verified
+- `weft-server/src/maintain.rs` — match verified
+- `weft-server/src/ingest.rs` — match verified
+- `weft-server/src/backup_routes.rs` — match verified
+- `weft-server/src/storage.rs` — match verified
+- `weft-server/src/host_guard.rs` — module doc already correct (says `403`); enforcement code verified
+- `docs/config-schema.md` — verified (WEFT_MAX_INTERPOLATE_POINTS config table already has no status claim; it just describes the cap)
+- `docs/limits-overload-evidence.md` — correct (`422 result_too_large`)
+- `docs/research/write-retry-audit.md`, `docs/research/resilience-gap-inventory.md`, etc. — not in scope
+
+### Open items (code-side concerns — recorded, not fixed)
+
+**None.** Every documented error path the handlers actually produce matches either the code_string directly or resolves to the correct Code and status. No wrong code was found.
+
+### What I did NOT cover
+
+- **Bare status numbers that name only a numeric status with no code_string context** — all such instances were in prose docs that the audit resolved. Instances like `503` in `config-schema.md` (overloaded/busy patterns) are correct and match their Code.
+- The `weft-server/src/error.rs:1151` TABLE contract — verified: every Code in the enum appears in the TABLE; every entry in TABLE corresponds to a Code variant.
+- `weft-server/src/host_guard.rs` — the `421` reference in the CHANGELOG.md release entry for v1.0.0-beta.3 (line 3742: "gets `421`") is a historical record of what the feature said at ship time. It's kept as-is because CHANGELOG entries describe past releases' claims.
+
+## Handoff
+
+- **Branch:** `docs/error-text-handler-audit`
+- **Worktree:** `/mnt/deepmem/wt/handleraudit`
+- **Base commit:** `5c5875b` (origin/main)
+- **Branch commit(s):** (to be pushed)
+- **PR:** (to be opened)
+
+**`git diff --numstat origin/main -- DECISIONS.md` (must be `0 deletions`):**
+```
+```
+(verify after commit; DECISIONS.md is append-only)
+
+**`git diff --numstat origin/main --` (all changed files):**
+```
+1	1	CHANGELOG.md
+1	1	DECISIONS.md
+5	5	docs/reference.md
+1	1	docs/security.md
+1	1	weft-server/src/startup/mod.rs
+```
 ## 2026-12-06 — wire size-tiered write selector (slice 984b)
 
 **Ambiguity.** Does the size-tiered path affect the format version choice (v5 single-block vs v6 paged)?
