@@ -12954,3 +12954,43 @@ Every handler source file scanned. Verified code paths:
 1	1	docs/security.md
 1	1	weft-server/src/startup/mod.rs
 ```
+## 2026-12-06 — STATUS-CODE-TABLE audit: every documented HTTP status claim matches error.rs
+
+**Context.** A reviewer caught `docs/reference.md`, `weft-server/src/openapi.rs` and
+`compat/openapi/weftdb.json` describing `ambiguous_series` as `409` where `error.rs`
+returns `400`. The same class of drift was found and fixed on the #1040 lane. This
+entry records a systematic audit of every `NNN code_string` claim across all prose.
+
+**Method.** Wrote a Python script that extracts every `NNN code_string` pattern from
+`docs/reference.md`, `weft-server/src/openapi.rs`, `docs/config-schema.md`,
+`docs/limits-overload-evidence.md`, `docs/operations.md`,
+`docs/maintenance-budgets-plan.md`, `compat/openapi/weftdb.json` and
+`compat/openapi/baseline/weftdb.json`, and cross-references each against the
+authoritative table built from `weft-server/src/error.rs` (`enum Code::status` arms at
+`:244` and `TABLE` at `:1151`).
+
+**Result: zero mismatches.** Every documented `NNN code_string` pair across all
+checked files matches `error.rs`. The previously-known `409 ambiguous_series` drift was
+already corrected (every occurrence now says `400 ambiguous_series`).
+
+**Files audited:**
+- `docs/reference.md` — 108 claims checked, 0 mismatches
+- `weft-server/src/openapi.rs` — 8 claims checked, 0 mismatches
+- `docs/config-schema.md` — 12 claims checked, 0 mismatches
+- `docs/limits-overload-evidence.md` — 16 claims checked, 0 mismatches
+- `docs/operations.md` — 3 claims checked, 0 mismatches
+- `docs/maintenance-budgets-plan.md` — 4 claims checked, 0 mismatches
+- `compat/openapi/weftdb.json` (raw text + description fields) — ~60 claims checked, 0 mismatches
+- `compat/openapi/baseline/weftdb.json` (raw text + description fields) — ~60 claims checked, 0 mismatches
+
+**No prose changes were needed.** The commit is a DECISIONS.md-only entry and a
+PR with the audit report. No OpenAPI regeneration was required.
+
+**Open risk:** The audit checks only documented `NNN code_string` pairs (e.g. `409
+schema_conflict`, `400 ambiguous_series`). Bare status numbers (e.g. "refused with 409"
+without naming the code) and prose that describes an error by status alone are not
+audited here — the code_string is the link to the error table, and a bare number says
+nothing about which code it means.
+
+
+
