@@ -1049,7 +1049,7 @@ pub async fn run(datasets: &[Dataset], servers: &Servers, protocol: &Protocol, m
 			results.extend(measure(&mut iotdb::IoTdb::client(server.clone()), ds, &reference, protocol).await?);
 		}
 	}
-	let mut engines = vec![EngineVersion { engine: "weftdb".into(), version: metadata.weft_bench_version.clone() }, EngineVersion { engine: "duckdb".into(), version: duck::duckdb_version()? }];
+	let mut engines = vec![EngineVersion { engine: "weftdb".into(), version: weftdb::database::config::VERSION.into() }, EngineVersion { engine: "duckdb".into(), version: duck::duckdb_version()? }];
 	if let Some(server) = &servers.clickhouse {
 		engines.push(EngineVersion { engine: "clickhouse".into(), version: server.version()? });
 	}
@@ -1713,6 +1713,12 @@ mod tests {
 		assert!(report.all_correct(), "{:#?}", report.results.iter().filter_map(|r| r.correctness.as_ref()).collect::<Vec<_>>());
 		assert!(report.results.iter().filter(|r| r.phase == Phase::Interpolate).all(|r| r.accuracy.is_some()));
 		assert!(report.engines.iter().any(|e| e.engine == "duckdb" && !e.version.is_empty()));
+		// The weftdb engine row names the weftdb crate these arms link, read from its own
+		// manifest, not `weft-bench`'s version (the two diverged at weftdb 0.4).
+		let weftdb_manifest = include_str!("../../weftdb/Cargo.toml");
+		let weftdb_version = weftdb_manifest.lines().find_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"')).expect("weftdb/Cargo.toml has a version line");
+		let reported = report.engines.iter().find(|e| e.engine == "weftdb").map(|e| e.version.as_str());
+		assert!(reported == Some(weftdb_version), "weftdb engine version {reported:?}, its manifest says {weftdb_version}");
 	}
 
 	#[test]
