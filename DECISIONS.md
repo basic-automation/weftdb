@@ -13603,3 +13603,21 @@ a third reviewer call on a slice whose CI was fully green, I reviewed the diff m
 
 The stale-doc-reference audit lane was dropped in the same outage: its worker stopped before opening a PR,
 so its findings never reached this session.
+
+## 2026-12-07 — A CPU-pressure bar counts as quiet for the two TAG-12 quiet-host boxes
+
+**Context.** Routine PR #1067 ran both quiet-host boxes in the quietest window since 2026-11-23, and
+neither reached the boxes' bar of a single-digit 1-minute load at end of run: `latest_read` ran
+9.05 → 11.16 and 8.90 → 10.94, the TSBS run 12.92 → 12.47. CPU pressure
+(`/proc/pressure/cpu` `some avg10`) stayed between 0.05 % and 2.6 % throughout, while IO pressure
+sat near 30 % — most of the load average was tasks blocked on the spinning-disk array, not CPU
+contention. Both benches kept their stores off that array (`latest_read` on tmpfs, TSBS on a
+throwaway directory on `/mnt/weftbench`, removed afterwards). Figures and evidence paths in
+`docs/roadmap-notes.md` 2026-12-07.
+
+**Ruled (Justin, 2026-12-07).** A CPU-pressure bar counts as quiet for these two boxes:
+`some avg10` < 5 % at both ends, with the store off the spinning array. Today's runs satisfy it,
+so ROADMAP L133 ("A release-build run over the full file on a quiet host") and L137 ("Run
+`cargo bench -p weftdb --bench latest_read` on a quiet host") tick. The ruling covers these two
+boxes only: it does not change the load bar for any other box, and it creates no
+`bench/claims.json` entry — no figure is quoted in a consumer doc.
