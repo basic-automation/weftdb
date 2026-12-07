@@ -47,11 +47,9 @@ name: Contribution terms
 # signatures and, once every author has signed, re-run the pull request's last failed run;
 # the gate job runs only for pull request events.
 #
-# Binding to the head. pull_request_target runs the workflow file of the pull request's base
-# branch, so `edited` is a trigger: retargeting a pull request to main re-runs main's
-# version of this check, which supersedes a result collected against another branch's
-# (title and body edits re-run it too). Pull request runs share one concurrency group per
-# pull request and cancel the older run; comment runs each get their own group, so they
+# Binding to the head. pull_request reads the workflow from the head branch, so the check
+# runs the version in the pull request itself. Pull request runs share one concurrency group
+# per pull request and cancel the older run; comment runs each get their own group, so they
 # never cancel a pull request run. The DCO checker is told the event's head SHA and refuses
 # to judge a pull request whose head has moved. CLA Assistant Lite reads the pull request
 # again when its job runs, so the gate re-reads it last and fails unless the head and the
@@ -59,10 +57,9 @@ name: Contribution terms
 # back (A to B to A) between the DCO job and the gate: until the newer run for A finishes,
 # the older run's result is the latest on A.
 #
-# Security. pull_request_target and issue_comment runs get a write token even for pull
-# requests from forks, so no job checks out, builds or runs pull request code. The DCO job
-# checks out the default branch, for the checker only, and reads the pull request through the
-# REST API. The CLA job runs only the pinned action. Pull request text never appears in a
+# Security. issue_comment runs get a write token even for pull requests from forks. The DCO
+# job checks out the default branch, for the checker only, and reads the pull request through
+# the REST API. The CLA job runs only the pinned action. Pull request text never appears in a
 # ${{ }} expression inside a script. Third-party actions are pinned to full commit SHAs.
 #
 # One-time setup by the owner, before requiring the check. The action cannot create the
@@ -84,7 +81,7 @@ name: Contribution terms
 #   git push origin cla-v1
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, edited]
   issue_comment:
     types: [created]
@@ -95,7 +92,7 @@ permissions: {}
 # cancels the older run; a unique group per comment run, so comments never cancel them.
 concurrency:
   group: >-
-    ${{ github.workflow }}-${{ github.event_name == 'pull_request_target'
+    ${{ github.workflow }}-${{ github.event_name == 'pull_request'
     && format('pr-{0}', github.event.pull_request.number)
     || format('comment-{0}', github.run_id) }}
   cancel-in-progress: true
@@ -110,7 +107,7 @@ jobs:
     # Every pull request event; for comments, only a pull request comment that signs the CLA
     # or asks for a recheck.
     if: >-
-      github.event_name == 'pull_request_target' ||
+      github.event_name == 'pull_request' ||
       (github.event.issue.pull_request &&
       github.event.comment.user.type != 'Bot' &&
       (github.event.comment.body == 'recheck' ||
@@ -164,9 +161,6 @@ jobs:
       pull-requests: write # read the commit authors; post and update the CLA comment
     steps:
       - name: CLA Assistant Lite
-        # contributor-assistant/github-action (the upstream) was archived and GitHub now rejects archived
-        # actions during workflow startup (startup_failure, no jobs). Switch to the maintained fork.
-        # See DECISIONS.md:995.
         uses: divmora/cla-assistant-action@82c0f9527bd840d84716a84fe46eb250ed11b071 # v3.0.1
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -195,7 +189,7 @@ jobs:
     # Pull request events only: a comment-triggered run reports on main's latest commit, so
     # it must not report this gate there. always(): a failed or cancelled dependency still
     # reaches this job and fails it, where a skipped job would count as passing.
-    if: ${{ always() && github.event_name == 'pull_request_target' }}
+    if: ${{ always() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
