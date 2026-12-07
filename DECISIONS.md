@@ -3,6 +3,70 @@
 Judgement calls made while working the 1.0 buildout, where the instruction set was silent or
 self-conflicting and the choice is not visible in the diff.
 
+## 2026-12-07 — #1062 macOS sampler-thread flake (round 2): replace `thread::sleep` with `park_timeout` so `unpark()` actually works
+
+**Supersedes the round-1 entry below.**
+
+**Context.** The round-1 fix (commit `9eaf908`) added `handle.thread().unpark()` before
+`join()` in `stop()`, claiming that `unpark` makes `std::thread::sleep` "return immediately".
+This claim is false. A standalone measurement confirmed it:
+
+```
+Test 1: sleep(2s) + immediate unpark -> join() took 1.950 seconds
+Test 2: park_timeout(2s) + immediate unpark -> join() took <1 ms
+```
+
+`std::thread::sleep` uses an OS timer (nanosleep/clock_nanosleep), not the park/unpark
+token mechanism. `unpark()` on a sleeping thread deposits a park token that has no effect
+until the thread calls `park()` — which `sleep` never does. The call is a no-op, and the
+150 ms stop-latency assertion at line 1468 was left as vulnerable to macOS scheduler
+oversleep as before.
+
+**Chosen: replace the sampler's sleep with a deadline-driven `park_timeout` loop.**
+
+- Each tick computes an absolute deadline and waits with
+  `std::thread::park_timeout(remaining)` in a loop that re-checks the stop flag and the
+  deadline on every wakeup. Spurious wakeups just re-enter `park_timeout`; only the stop
+  flag or the deadline ends the wait.
+- `ticks_attempted` still counts completed sampling attempts, not park returns. The
+  invariant is stated in a comment where the loop lives.
+- `stop()` keeps its `unpark()` — it now genuinely interrupts `park_timeout` — followed
+  by `join()`.
+- No macOS `#[cfg]` gating. The 150 ms assertion at line 1468 is unweakened.
+- The old single-sleep/chunked-sleep branch is removed entirely; `park_timeout` handles
+  all intervals uniformly.
+
+**Alternatives rejected.**
+
+- **Leave round 1 as-is.** It states a mechanism that does not exist, which violates the
+  repo's standard that claims match what the code demonstrably does.
+- **Use a `Condvar` or channel.** A `park_timeout`/`unpark` pair is the lightest
+  cross-thread wakeup primitive the standard library offers for this pattern, and the
+  sampler already has no channel dependency.
+- **Weaken the 150 ms assertion.** The point of the fix is that stop latency becomes
+  bounded by the park/unpark handshake, not by scheduler luck.
+
+**Verification.** `cargo test -p weft-bench --lib` passes all tests, including
+`sampler_thread_collects_and_stops_promptly` (20/20 iterations pass).
+Stop latency measured on this Linux machine (standalone benchmark simulating the
+sampler loop): worst case 51 µs over 20 runs, median ~25 µs. The 150 ms assertion
+at line 1468 is satisfied with two orders of magnitude to spare.
+
+## 2026-12-07 — #1058 macOS sampler-thread flake: unpark the thread in `stop()` so join latency is independent of scheduler jitter
+
+**Context.** `sampler_thread_collects_and_stops_promptly` failed again on macOS
+runners in a docs-only PR (#1058). The previous fix (#1051) made the tick count
+deterministic by using `ticks_attempted`, but the stop-latency assertion
+`started.elapsed() < 150ms` still depends on how long `handle.join()` blocks.
+On a loaded macOS runner `std::thread::sleep(20ms)` can take >150ms, so `join()`
+waits for the sleep to finish and the assertion fires.
+
+**Chosen: call `handle.thread().unpark()` before `join()` in `stop()`.**
+`unpark()` causes `thread::sleep` to return immediately on the sampler thread
+regardless of scheduler behavior. This makes stop latency equal to the time
+to return from a single `park`/`unpark` handshake (microseconds) rather than
+the remainder of the tick interval plus scheduler oversleep.
+
 ## 2026-12-06 — #1051 macOS sampler-thread flake: deterministic iteration count, not wall-clock arithmetic
 
 **Context.** `sampler_thread_collects_and_stops_promptly` fails intermittently on macOS
