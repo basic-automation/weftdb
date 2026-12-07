@@ -3,6 +3,53 @@
 Judgement calls made while working the 1.0 buildout, where the instruction set was silent or
 self-conflicting and the choice is not visible in the diff.
 
+## 2026-12-07 — #916 pipeline DB backup: add building blocks without changing the control-plane manifest contract
+
+**Context.** The pipeline database (`pipeline.db`) is per-aspect, at
+`<store_root>/<database>/<subject>/<aspect>/pipeline.db` — one level deeper than the four
+control-plane files (`segment_index.db`, `metadata.db`, `aspect_catalog.db`, `catalog.db`).
+The backup module (`backup.rs`) had zero awareness of pipeline databases (`grep -c pipeline`
+was 0). Issue #916 and the audit at `docs/research/pipeline-state-snapshot-audit.md` found
+no path to snapshot a pipeline DB.
+
+**Chosen: add pipeline DB building blocks as new public constants and functions without
+changing the 4-file control-plane contract.**
+
+- `PIPELINE_DB_TABLES` — a `[&str]` listing the five tables (`pipeline_config`,
+  `pipeline_state`, `pipeline_dictionaries`, `pipeline_detectors`,
+  `pipeline_delete_audit`) that every wireframed pipeline DB holds.
+- `expected_tables("pipeline.db")` now returns `Some(PIPELINE_DB_TABLES)` — line `backup.rs:437`,
+  safe because existing callers iterate `CONTROL_PLANE_FILES` only and never pass `"pipeline.db"`.
+- `snapshot_pipeline_db()` — convenience wrapper around `snapshot_with_verify` with
+  `PIPELINE_DB_TABLES` as the required table set.
+- `restore_pipeline_db()` — restore helper that copies a verified backup copy to dest
+  via `StoreFs`, verifying both before and after the copy.
+
+**What did NOT change.** `CONTROL_PLANE_FILES` stays exactly 4 entries. The manifest
+format `"weftdb-control-plane-backup/1"` does not change — pipeline DB orchestration
+(which aspect, which subject) is owned by the caller that opens the connection, not by
+this module. Deferring a manifest change to #951.
+
+**Why no public-surface change?** The new functions are internal re-exports through
+`mod.rs` but none of them change the signature of an existing public API. The public
+surface freeze (#238) is not touched. `PIPELINE_DB_TABLES` is a `pub const` following the
+exact pattern of `CONTROL_PLANE_FILES`, and the two new functions follow the signature
+patterns of `snapshot_with_verify` and `restore_control_plane_with`.
+
+**Alternatives rejected.**
+
+- **Add `pipeline.db` to `CONTROL_PLANE_FILES`.** This would make it a 5-element array
+  with a different semantics (per-aspect instead of store-root). The 4-file manifest
+  validation in `BackupManifest` would reject it, and a `ManifestFile` would record
+  rows for something that may not exist at backup time. The audit already calls
+  this approach "structurally unsound".
+- **Make every pipeline DB a separate row in the manifest.** This would require a new
+  manifest format version or an extension — deferred to #951.
+
+**Verification.** `cargo build -p weftdb` (clean), `cargo test -p weftdb -j 4` (all 168+ tests
+pass including the 4 new pipeline-DB tests), `cargo clippy -p weftdb --lib -- -D warnings`
+(no warnings from the changed file), `cargo fmt --all -- --check` (no diffs).
+
 ## 2026-12-06 — #1051 macOS sampler-thread flake: deterministic iteration count, not wall-clock arithmetic
 
 **Context.** `sampler_thread_collects_and_stops_promptly` fails intermittently on macOS
