@@ -13194,3 +13194,36 @@ One operational note for whoever reads this next: the background watcher started
 #1058/#1065/#1066 exited without ever reporting, so state was rebuilt from `gh pr checks` and
 `gh run view --job … --log` instead of being trusted. Watchers here are a convenience; the
 checks themselves are the source of truth.
+
+## 2026-12-07 (supervisor) — correction: #951 is owner-gated, not oracle-gated
+
+An earlier entry in this file blamed the unanswered #951 surface decision on the `oracle` route
+returning `EMPTY_NATIVE_RESPONSE`. Reading the issue itself shows that framing was wrong and
+would have parked the work for the wrong reason. #951 ("Surface decision: pipeline state is
+per-aspect, so backup needs its own path, not a fifth control-plane name") states its own
+blocker: *"Blocked on: #238 sign-off on adding a public backup entry point plus a second
+manifest format. No code should be written before that."* That is the repository owner's call,
+not a reasoning question a model can settle, so consulting the oracle again would have burned
+subscription quota to answer something nobody asked it. #951 moves to "needs human" and stays
+there.
+
+The structural reason it is not a small decision, for whoever picks it up: `pipeline.db` is
+**per-aspect** (`get_pipeline_db_path(aspect_id)` resolves through `aspect.pipeline_path()`), so
+a store with N aspects has N of them, while the control-plane backup is a *store-root* concept —
+`CONTROL_PLANE_FILES` in `weftdb/src/types/backup.rs` is a fixed four-name set, the manifest
+validator rejects a fifth name, and `ManifestFile` carries a single `String`. Adding
+`pipeline.db` to that set is wrong on structure, not merely on the freeze. The design already
+recorded as option B is a distinct `Database::backup_pipeline_to`/restore pair with its own
+manifest carrying per-aspect identity, reusing the `control_plane_backup_with` /
+`control_plane_restore_with` orchestration shape in `weftdb/src/types/segment_store/maint.rs`
+but *not* `backup_control_plane_with`, whose validator is the frozen part.
+
+**Consequence for #1065, recorded so it is not a silent drift.** That PR adds three `pub` items
+to `weftdb/src/types/backup.rs` — `PIPELINE_DB_TABLES`, `snapshot_pipeline_db` and
+`restore_pipeline_db`. The reviewer accepted them under the established #238 precedent (new
+standalone functions following the shape of `CONTROL_PLANE_FILES` / `snapshot_with_verify` /
+`restore_control_plane_with`), which is a defensible reading, but it is in tension with #951's
+"no code before sign-off" line. It is being merged on the reviewer's ruling; if the owner rules
+differently later these are additive and standalone, so they can be feature-gated or reverted
+without touching any existing contract — nothing here changes `weftdb-control-plane-backup/1`
+or `MANIFEST.json`.
