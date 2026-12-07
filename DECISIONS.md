@@ -13154,3 +13154,43 @@ re-investigate "is main broken after the merge wave" and burn a worker on it.
 - TAG-12's remaining boxes need a quiet host or an external database: the release-build TSBS run published as
   an artifact (ROADMAP.md:133), `cargo bench -p weftdb --bench latest_read` figures (:136), and the QuestDB
   generator leg (:140), which also needs a decision on how its two non-conforming queries are gated.
+
+## 2026-12-07 (supervisor) — two red checks on main, and what each one is worth fixing
+
+**`cargo-deny` is failing on `main`, so it fails on every open PR.** Run
+47790301331 job 146530603890 ends with `advisories FAILED, bans ok, licenses ok, sources
+ok`. Both errors are in `serde_json`, which `Cargo.lock` pins at 1.0.151:
+
+- RUSTSEC-2026-0649 — deserializing `RawValue` from a `Map` skips JSON validation, so the
+  `RawValue` can hold content that is not a single value (embedded commas/newlines) once
+  untrusted data came through that `Map`. Patched in `>=1.0.157`.
+- RUSTSEC-2026-0650 — parsing `Value` from untrusted input can overflow the stack: the usual
+  128-level nesting cap is bypassed by a `$serde_json::private::RawValue` payload. Patched in
+  `>=1.0.157`.
+
+Decision: fix it with a lockfile bump, not with an entry in `deny.toml`'s ignore list. The
+repo's own policy (`deny.toml:7-19`) is that every advisory fails the check and an ignore has
+to carry a reason plus an expiry date; that machinery exists for advisories with no fix. These
+two have one, the workspace requirement is `serde_json = "1"` so 1.0.157 is semver-compatible,
+and nothing in our manifests needs to change. Slice `denyfix-serde-json` (branch
+`chore/serde-json-advisories-2026-12`) does the bump; until it merges, #1058 and #1065 stay
+unmergeable for a reason that has nothing to do with their contents, so they wait rather than
+being merged with a red check.
+
+**`test (windows-latest)` failed inside a docs-only PR, which makes it a `main` defect, not a
+branch regression.** Run 47790301331 job 146530603591 panicked at
+`weft-orchestration/src/lib.rs:4077` with `missing span 'pipeline.detect_events'` in
+`tests::pipeline_stage_spans_are_emitted`. The branch behind that run adds nothing but prose to
+`DECISIONS.md`, and the same Windows job was green on runs 47789870789, 47789016297,
+47788155413 and 47779504877 — so this is intermittent, not deterministic. Decision: do not
+treat it as a flake to be re-run away. That leg gates every PR in the repo, and the test's own
+doc comment already names the mechanism it is fighting (a thread-local default subscriber that
+a stage can resume past), which means the failure is a real capture/ordering defect somewhere
+in `weft-orchestration`. Slice `orchspan-determinism` (branch
+`chore/span-test-determinism`) is briefed to find the mechanism and fix it without weakening a
+single assertion — no cfg-ing Windows out, no skips, no sleeps as a fix.
+
+One operational note for whoever reads this next: the background watcher started over
+#1058/#1065/#1066 exited without ever reporting, so state was rebuilt from `gh pr checks` and
+`gh run view --job … --log` instead of being trusted. Watchers here are a convenience; the
+checks themselves are the source of truth.
