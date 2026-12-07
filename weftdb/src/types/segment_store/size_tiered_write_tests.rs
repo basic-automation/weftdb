@@ -19,6 +19,19 @@ fn bd(s: &str) -> BigDecimal {
 	BigDecimal::from_str(s).expect("parses")
 }
 
+/// `WEFT_SIZE_TIERED_WRITES` reads as on only for the on-spellings, and off for everything else —
+/// including the unparseable values that make [`super::mapped::mmap_reads_from`] warn about a
+/// variable this selector has nothing to do with (the reason it has its own parser).
+#[test]
+fn the_size_tiered_writes_env_switch_reads_as_off_unless_it_says_on() {
+	for value in [Some("on"), Some("1"), Some("TRUE"), Some(" yes "), Some("Yes")] {
+		assert!(super::size_tiered_writes_from(value), "{value:?} turns the selector on");
+	}
+	for value in [None, Some(""), Some("off"), Some("0"), Some("false"), Some("no"), Some("maybe"), Some("true-ish")] {
+		assert!(!super::size_tiered_writes_from(value), "{value:?} leaves the selector off");
+	}
+}
+
 /// A text-value schema (`BigDecimalText`) whose plain-form encoding produces
 /// large frames per row, so the fixture can exceed the 4 MiB / 32 MiB targets
 /// without millions of rows.

@@ -12861,3 +12861,40 @@ not a timeout limit.
 **Chosen.** Restore the bound: a tiered target is a target, never a licence. Un-splittable chunks may sit past the target, but only up to `MAX_ENCODED_FRAME_BYTES`; chunks that *can* be divided must come back under the target, or the cut is refused. The helper `chunk_within_bounds` is declared at module scope in `weftdb/src/types/segment_store.rs` (not inside the `impl SegmentStore` block in `seal.rs`, which caused E0425 ×11 in the test file) and is `pub(crate) const fn`.
 
 **Evidence.** `weftdb/src/types/segment_store/seal.rs:734` guard now calls `super::chunk_within_bounds`; `weftdb/src/types/segment_store/size_tiered_write_tests.rs:250-261` exercises the four cases (target-fit, divisible-over-target refused, un-splittable-over-target allowed up to bound, un-splittable-over-bound refused); 7 lib tests pass, clippy `-D correctness/suspicious/perf` clean, fmt clean. Commit `83d6e0e` on `feat/size-tiered-writes-984b`.
+
+## 2026-12-06 — register `WEFT_SIZE_TIERED_WRITES` and give it its own parser (P0 for #1057)
+
+**Ambiguity.** The lane added an env-read knob without registering it, and the red tests named three
+different causes. Two questions: which helper should parse the value, and where in `settings::VARS` does a
+new entry belong?
+
+**Chosen.** (a) A dedicated `size_tiered_writes_from()` rather than reusing
+`mapped::mmap_reads_from()`. (b) A `Tier::Experimental` `VarSpec` inserted immediately before the first
+`WEFT_SI_*` entry. (c) Every count in `docs/config-schema.md` set from what
+`scripts/config/check_schema.py` reports, never from a hand recount.
+
+**Why (a).** `mmap_reads_from()` warns "WEFT_SEGMENT_MMAP_READS is on, ..." when the build lacks the
+`mmap-reads` feature (`weftdb/src/types/segment_store/mapped.rs:64-71`). Reusing it for this knob made an
+unrelated warning name a different variable. Unrecognised values read as off, matching every other advisory
+store knob; the spelling set (1/true/on/yes, trimmed, case-insensitive) is unchanged from the helper it
+replaces, so no behaviour moved.
+
+**Why (b), and the trap.** `VARS` must be strictly increasing in *byte* order because `spec()` binary-searches
+it. Comparing `WEFT_SI_ROWS` with `WEFT_SIZE_TIERED_WRITES`: index 6 is `I` in both, index 7 is `'_'`(95) vs
+`'Z'`(90), so `SIZE_` sorts **before** every `SI_…` — the intuitive "SI before SIZE" reading is backwards. One
+inverted pair does not just fail `the_registry_is_sorted_and_fully_described`: it makes several *already
+registered* names return `None` from `spec()`, so `every_environment_name_the_workspace_reads_is_registered`
+reports them as unregistered. The first two red runs were both symptoms of placement, not of a missing entry.
+
+**Evidence.** `weftdb/src/types/segment_store.rs` (`size_tiered_writes_from`, wired in `from_env`);
+`weft-server/src/settings.rs:182` (new VarSpec), registry-size assertion 129, Experimental list and prose
+count extended; `weftdb/src/types/segment_store/size_tiered_write_tests.rs` spelling test. Local: fmt clean,
+`cargo test -p weft-server --lib settings::tests` 13 passed / 0 failed, `cargo test -p weftdb --lib
+size_tiered_write` 8 passed, `python3 scripts/config/check_schema.py` → "schema is complete and versioned ---
+129 variables documented".
+
+**Also decided.** Left `weft-server/benches/json_widening.rs:77` alone. A local
+`cargo clippy --all-targets -D warnings` reports `clippy::type_complexity` there, but the file is unchanged
+on `origin/main`, CI is green with it, and CI's gate denies only `correctness/suspicious/perf` plus a
+no-error-line re-lint on its own toolchain. Fixing an unrelated bench inside a store-format lane would widen
+the diff for no roadmap gain; recorded here so it is not rediscovered as this lane's failure.

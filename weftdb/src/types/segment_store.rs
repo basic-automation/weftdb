@@ -583,6 +583,17 @@ fn maintenance_op_seconds_from(value: Option<&str>) -> Option<u64> {
 	value.and_then(|v| v.trim().parse::<u64>().ok()).filter(|budget| *budget > 0)
 }
 
+/// Whether `WEFT_SIZE_TIERED_WRITES` turns the size-tiered write selector on (#984).
+///
+/// The spellings are the ones [`mapped::mmap_reads_from`] already gives operators, but this is
+/// its own function: that one warns about `WEFT_SEGMENT_MMAP_READS` when a build lacks the
+/// `mmap-reads` cargo feature, and reusing it here would have the selector's own on-switch print
+/// a warning naming a variable it has nothing to do with. Unrecognised values are off, exactly as
+/// every other advisory store knob reads.
+fn size_tiered_writes_from(value: Option<&str>) -> bool {
+	value.map(str::trim).is_some_and(|v| ["1", "true", "on", "yes"].iter().any(|word| v.eq_ignore_ascii_case(word)))
+}
+
 /// The default per-aspect series cap, [`SegmentStoreOptions::max_series_per_aspect`]:
 /// 100,000 series.
 pub const DEFAULT_MAX_SERIES_PER_ASPECT: usize = 100_000;
@@ -631,7 +642,7 @@ impl SegmentStoreOptions {
 	/// as it documents. Explicit: nothing in the library calls it.
 	#[must_use]
 	pub fn from_env() -> Self {
-		Self { checkpoints: CheckpointPolicy::from_env(), partials: PartialSidecarPolicy::from_env(), transposed: TransposedPolicy::from_env(), breaker: MaintenanceBreaker::from_env(), decode_breaker: MaintenanceBreaker::decode_from_env(), suspect_frame_policy: std::env::var(SuspectFramePolicy::ENV_NAME).ok().as_deref().and_then(SuspectFramePolicy::parse).unwrap_or(DEFAULT_SUSPECT_FRAME_POLICY), max_series_per_aspect: max_series_per_aspect_from(std::env::var("WEFT_MAX_SERIES_PER_ASPECT").ok().as_deref()), max_downsample_buckets: DEFAULT_MAX_DOWNSAMPLE_BUCKETS, max_point_batch: DEFAULT_MAX_POINT_BATCH, mmap_reads: mapped::mmap_reads_from(std::env::var("WEFT_SEGMENT_MMAP_READS").ok().as_deref()), disk_reserve_bytes: crate::disk_guard::disk_reserve_bytes_from(std::env::var("WEFT_DISK_RESERVE_BYTES").ok().as_deref()), expiry: row_expiry_policy_from(std::env::var("WEFT_ROW_TTL").ok().as_deref()), max_maintenance_output_bytes: maintenance_output_budget_from(std::env::var("WEFT_MAINTENANCE_MAX_OUTPUT_BYTES").ok().as_deref()), max_maintenance_segment_bytes: maintenance_segment_ceiling_from(std::env::var("WEFT_MAINTENANCE_MAX_SEGMENT_BYTES").ok().as_deref()), max_maintenance_op_seconds: maintenance_op_seconds_from(std::env::var("WEFT_MAINTENANCE_MAX_OP_SECONDS").ok().as_deref()), size_tiered_writes: mapped::mmap_reads_from(std::env::var("WEFT_SIZE_TIERED_WRITES").ok().as_deref()) }
+		Self { checkpoints: CheckpointPolicy::from_env(), partials: PartialSidecarPolicy::from_env(), transposed: TransposedPolicy::from_env(), breaker: MaintenanceBreaker::from_env(), decode_breaker: MaintenanceBreaker::decode_from_env(), suspect_frame_policy: std::env::var(SuspectFramePolicy::ENV_NAME).ok().as_deref().and_then(SuspectFramePolicy::parse).unwrap_or(DEFAULT_SUSPECT_FRAME_POLICY), max_series_per_aspect: max_series_per_aspect_from(std::env::var("WEFT_MAX_SERIES_PER_ASPECT").ok().as_deref()), max_downsample_buckets: DEFAULT_MAX_DOWNSAMPLE_BUCKETS, max_point_batch: DEFAULT_MAX_POINT_BATCH, mmap_reads: mapped::mmap_reads_from(std::env::var("WEFT_SEGMENT_MMAP_READS").ok().as_deref()), disk_reserve_bytes: crate::disk_guard::disk_reserve_bytes_from(std::env::var("WEFT_DISK_RESERVE_BYTES").ok().as_deref()), expiry: row_expiry_policy_from(std::env::var("WEFT_ROW_TTL").ok().as_deref()), max_maintenance_output_bytes: maintenance_output_budget_from(std::env::var("WEFT_MAINTENANCE_MAX_OUTPUT_BYTES").ok().as_deref()), max_maintenance_segment_bytes: maintenance_segment_ceiling_from(std::env::var("WEFT_MAINTENANCE_MAX_SEGMENT_BYTES").ok().as_deref()), max_maintenance_op_seconds: maintenance_op_seconds_from(std::env::var("WEFT_MAINTENANCE_MAX_OP_SECONDS").ok().as_deref()), size_tiered_writes: size_tiered_writes_from(std::env::var("WEFT_SIZE_TIERED_WRITES").ok().as_deref()) }
 	}
 
 	/// These options with `bytes` as the per-operation maintenance output budget
