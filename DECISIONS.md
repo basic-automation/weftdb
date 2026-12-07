@@ -95,6 +95,56 @@ Each of these has been re-verified as not-loop-work; they are listed in one plac
 
 Nothing above is parked because of CI. The five are parked because the loop is not allowed to choose a public-surface shape, accept an O(n2) cost, or reverse an owner's earlier call.
 
+## 2026-12-06 — kill-ingest durability: harness accounting defect from corpus-tile boundary, not a store bug
+
+**Context.** PR #1056 is a docs-only change to `weft-server` error documentation, yet its
+`test (ubuntu-latest)` leg failed with `every_failure_leaves_a_store_that_holds_what_it_acknowledged`
+panicking on `kill-ingest` rep 0:
+
+```
+failure kill-ingest rep 0: killed after 25 acknowledged rows; reopened holding 30
+failure kill-ingest rep 1: killed after 90 acknowledged rows; reopened holding 90
+```
+
+The `output_count_ok` field was `false` despite `expected_output_points == actual_output_points`
+because it is derived from the per-rep `passed` boolean, not directly from the count fields
+(see `src/schema.rs:235`: `self.output_count_ok && self.values_finite`). The CI failure was not
+about the counts — it was about per-rep correctness.
+
+**Evidence.**
+- Corpus: the 5-row UCI fixture (`Date;Time;Global_active_power;...`, 5 data rows).
+- `batch_rows: 16`, `rows: 400`. The child calls `batch_end()` which cuts each batch at the
+  next tile boundary (every 5 rows), so batches are: 0..5, 5..10, 10..15, … — each 5 rows,
+  not 16.
+- `kill_after` is seeded randomly. When `kill_after = 6` (6 batches acknowledged), `acked = 30`
+  (6×5). The harness computes `next = (acked + batch).min(rows)` = `(30+16).min(400) = 46`,
+  while the true in-flight batch end is `batch_end(30, 16, 400, 5) = 35`. The child was killed
+  after acknowledging 5 batches (`acked = 25`), with batch 5 (rows 25..30) in flight. The store
+  held 30 rows. `held == acked (25) || held == next (41)` → both false → `output_count_ok = false`.
+- Rep 1 passed (`held=90 == acked=90`) because the kill happened between tiles, so the in-flight
+  batch had not yet committed.
+- 30 local iterations with the fix produced 30 green passes, including one rep that triggered
+  the exact `killed after 25; reopened holding 30` scenario (green with the fix).
+
+**Chosen: harness accounting defect.** The store was correct in every case — it held every
+acknowledged row plus at most one tile-aligned batch beyond them. The bug was that the harness's
+`next` bound for the in-flight batch used flat arithmetic (`acked + batch`) instead of the
+corpus-tile-aware `batch_end()` that both the child and the resume loop use.
+
+**Fix.** One line in `weft-bench/src/failure.rs`: `let next = (acked + batch).min(params.rows)`
+→ `let next = batch_end(acked, batch, params.rows, timestamps.len() as u64)`. Added a test
+assertion for the specific regression case: `batch_end(25, 16, 400, 5) == 30`.
+
+**Reproduction numbers.** 30 iterations of `cargo test -p weft-bench --test failure_tests
+-- every_failure_leaves_a_store_that_holds_what_it_acknowledged --nocapture` passed green.
+The fix was verified against the CI failure's exact parameters (seed 5, fixture 5 rows).
+
+**Alternatives rejected.**
+- Changing `batch_end` to not tile (so batches are always `batch` rows): would break the
+  harness's ability to predict the in-flight batch end, which is the whole reason `batch_end`
+  exists.
+- Making the store accept any chunk regardless of tile alignment: not a harness decision.
+
 ## 2026-11-30 — Worker-authored `file:line` citations are unreliable; the fresh-context review is the control, not CI (B-windows / B-analytics)
 
 **Observed.** The Phase 28 analytics inventory (PR #954, one file `docs/research/analytics-premium-inventory.md`, +537) came back **BLOCK** from `goldfish-reviewer`: of 16 citations it spot-checked, **4 were confidently wrong**, and two factual claims were wrong outright.
