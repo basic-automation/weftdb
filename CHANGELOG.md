@@ -32,6 +32,13 @@ change is additive; no crate needs a minor bump. The binary crates (`weft-server
   weft-arrow-store 0.3.2 still required weftdb 0.3.
 - **weftdb-client 0.1.2.** README only.
 
+### Fixed
+
+- **`weft-xbench` reports the weftdb version its arms link (TAG-12).** The `weftdb` row of a
+  report's `engines` list carried `weft-bench`'s crate version, so a run on weftdb 0.4.3 said
+  "weftdb 0.3.0". It now carries `weftdb::database::config::VERSION`. Reports written before
+  this fix name the wrong weftdb version; their `source_commit` still identifies the build.
+
 ## [1.0.0-beta.3] - 2026-12-05
 
 Built on weftdb 0.4.2. The SOA-17 soak driver now paces its ticks to the clock and records elapsed wall-clock time, and ingest growth assembles batches across corpus copies instead of capping each batch at the corpus boundary. The OpenAPI Maintenance tag is now derived from each route's declared scope, the unsorted-segment refusal is typed as 409 segment_not_sorted, and arrow/parquet move to 60.2.0.
