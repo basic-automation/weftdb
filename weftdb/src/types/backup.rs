@@ -73,9 +73,12 @@
 ///   • `pipeline_dictionaries` — dictionary names used by the pipeline
 ///   • `pipeline_detectors` — detector metadata for re-registration hints
 ///
-/// A fifth optional table `pipeline_delete_audit` is added lazily by
-/// [`ensure_pipeline_delete_audit`](crate::Aspect::ensure_pipeline_delete_audit) and is
-/// not required for a snapshot to be considered valid.
+/// A fifth table `pipeline_delete_audit` is created by
+/// [`wireframe_pipeline_delete_audit`](crate::Aspect::wireframe_pipeline_delete_audit)
+/// as part of every fresh wireframe, so it is always present after a normal wireframe
+/// and we require it for a valid snapshot. Requiring it is safe because no production
+/// pipeline database is created without calling `wireframe_pipeline_tables_direct`,
+/// which includes the delete-audit table.
 use std::{
 	collections::BTreeSet, ffi::{OsStr, OsString}, io, path::{Path, PathBuf}, time::{Duration, SystemTime}
 };
@@ -1764,7 +1767,7 @@ mod tests {
 		conn.execute("CREATE TABLE IF NOT EXISTS pipeline_state (id INTEGER PRIMARY KEY, last_run INTEGER, run_count INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 1)", turso::params![]).await.unwrap();
 		conn.execute("CREATE TABLE IF NOT EXISTS pipeline_dictionaries (dictionary_name TEXT NOT NULL, added_at INTEGER NOT NULL)", turso::params![]).await.unwrap();
 		conn.execute("CREATE TABLE IF NOT EXISTS pipeline_detectors (detector_id TEXT NOT NULL, detector_name TEXT NOT NULL, description TEXT, detector_type TEXT NOT NULL, config_json TEXT, added_at INTEGER NOT NULL)", turso::params![]).await.unwrap();
-		conn.execute("CREATE TABLE IF NOT EXISTS pipeline_delete_audit (id INTEGER PRIMARY KEY, pipeline_state_last_run INTEGER, pipeline_state_run_count INTEGER, pipeline_state_version INTEGER, spline_method TEXT, batch_size INTEGER, deleted_at INTEGER NOT NULL)", turso::params![]).await.unwrap();
+		conn.execute("CREATE TABLE IF NOT EXISTS pipeline_delete_audit (id INTEGER PRIMARY KEY, deleted_at INTEGER NOT NULL, last_run INTEGER, run_count INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 1)", turso::params![]).await.unwrap();
 		conn.execute("INSERT INTO pipeline_config (id, spline_method, batch_size, created_at, updated_at) VALUES (1, 'linear', 100, 0, 0)", turso::params![]).await.unwrap();
 		conn.execute("INSERT INTO pipeline_state (id, last_run, run_count, version) VALUES (1, 100, 42, 2)", turso::params![]).await.unwrap();
 		conn.execute("INSERT INTO pipeline_dictionaries (dictionary_name, added_at) VALUES ('dict_a', 0)", turso::params![]).await.unwrap();
@@ -1834,5 +1837,67 @@ mod tests {
 		vacuum_into(&conn, &dest).await.unwrap();
 		let report = verify_snapshot(&dest, PIPELINE_DB_TABLES).await.unwrap();
 		assert_eq!(report.tables, 5, "all 5 pipeline tables present in verified snapshot");
+	}
+
+	#[tokio::test]
+	async fn restore_pipeline_db_restores_snapshot_into_fresh_directory() {
+		// Positive test: snapshot a pipeline DB, restore it into a different directory,
+		// and verify the restored file has the same tables and rows (mirroring the
+		// restore_control_plane_with discipline: verify source, copy, verify copy, rename).
+		let dir = tempfile::tempdir().unwrap();
+		let src_path = dir.path().join("pipeline.db");
+		let conn = seed_pipeline_db(&src_path).await;
+
+		// Snapshot to a backup file.
+		let backup = dir.path().join("pipeline-backup.db");
+		let snapshot_report = snapshot_pipeline_db(&conn, &backup, VerifyMode::SourceMatch).await.unwrap();
+		assert_eq!(snapshot_report.tables, 5, "snapshot has all 5 pipeline tables");
+
+		// Restore into a different (fresh) directory.
+		let restored_dir = dir.path().join("restored");
+		let restored_path = restored_dir.join("pipeline.db");
+		let restore_report = restore_pipeline_db(&RealFs, &backup, &restored_path).await.unwrap();
+		assert!(restored_path.exists(), "restored file was written");
+		assert_eq!(restore_report.tables, 5, "all 5 pipeline tables restored");
+
+		// Open the restored file and verify row counts match the source.
+		let restored_db = Builder::new_local(restored_path.to_str().unwrap()).build().await.unwrap();
+		let restored_conn = restored_db.connect().unwrap();
+		drop(restored_db);
+
+		assert_eq!(count_rows(&restored_conn, "pipeline_config").await.unwrap(), 1);
+		assert_eq!(count_rows(&restored_conn, "pipeline_state").await.unwrap(), 1);
+		assert_eq!(count_rows(&restored_conn, "pipeline_dictionaries").await.unwrap(), 1);
+		assert_eq!(count_rows(&restored_conn, "pipeline_detectors").await.unwrap(), 1);
+		assert_eq!(count_rows(&restored_conn, "pipeline_delete_audit").await.unwrap(), 0);
+
+		// Source is still intact.
+		assert_eq!(count_rows(&conn, "pipeline_config").await.unwrap(), 1, "source unchanged");
+	}
+
+	#[tokio::test]
+	async fn restore_pipeline_db_refuses_to_overwrite_existing_file() {
+		// Guard test: restore_pipeline_db must refuse to clobber an existing file.
+		let dir = tempfile::tempdir().unwrap();
+		let src_path = dir.path().join("pipeline.db");
+		let conn = seed_pipeline_db(&src_path).await;
+
+		// Snapshot to a backup file.
+		let backup = dir.path().join("pipeline-backup.db");
+		snapshot_pipeline_db(&conn, &backup, VerifyMode::SnapshotOnly).await.unwrap();
+
+		// Create an existing file at the restore destination.
+		let dest = dir.path().join("existing.db");
+		tokio::fs::write(&dest, b"existing data").await.unwrap();
+
+		// Attempt to restore on top of it.
+		let err = restore_pipeline_db(&RealFs, &backup, &dest).await.unwrap_err();
+		let err_msg = format!("{err:#}");
+		assert!(err_msg.contains("refusing to overwrite"), "must refuse to overwrite existing file: {err_msg}");
+
+		// Verify the backup copy is intact and the existing file unchanged.
+		assert!(backup.exists(), "backup copy still exists");
+		let content = tokio::fs::read_to_string(&dest).await.unwrap();
+		assert_eq!(content, "existing data", "existing file unchanged");
 	}
 }
