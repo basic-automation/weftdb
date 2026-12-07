@@ -48,7 +48,7 @@
 use std::{
 	collections::BTreeMap, path::{Path, PathBuf}, sync::{
 		atomic::{AtomicBool, Ordering}, Arc
-	}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}
+	}, time::{Instant, SystemTime, UNIX_EPOCH}
 };
 
 use serde::{Deserialize, Serialize};
@@ -1082,30 +1082,26 @@ impl SamplerThread {
 			let mut readings = Vec::new();
 			let mut failures = 0_u64;
 			let mut ticks_attempted = 0_u64;
-			// For short intervals (< 50 ms) the 10ms sleep-slice loop doubles
-			// scheduler wakeups per tick, which on macOS runners can delay each
-			// tick by tens of milliseconds. Using a single sleep keeps the per-tick
-			// cost close to `every`. The `stop()` method calls `handle.thread().unpark()`
-			// to interrupt the sleep immediately, so stop latency stays independent of
-			// scheduler jitter.
-			let use_single_sleep = every <= Duration::from_millis(50);
 			while !thread_stop.load(Ordering::Relaxed) {
 				ticks_attempted += 1;
 				match sampler.sample() {
 					Ok(sample) => readings.push(sample),
 					Err(_) => failures += 1,
 				}
-				if use_single_sleep {
-					if !thread_stop.load(Ordering::Relaxed) {
-						std::thread::sleep(every);
+				// Wait for the interval using park_timeout in a deadline loop.
+				// park_timeout is interrupted by handle.thread().unpark() in stop(),
+				// so stop latency stays bounded by the park/unpark handshake rather
+				// than by the remainder of the tick interval plus scheduler oversleep.
+				// Spurious wakeups just re-enter park_timeout; only the stop flag or
+				// the deadline ends the wait. ticks_attempted counts completed sampling
+				// attempts, not park returns.
+				let deadline = Instant::now() + every;
+				while !thread_stop.load(Ordering::Relaxed) {
+					let remaining = deadline.saturating_duration_since(Instant::now());
+					if remaining.is_zero() {
+						break;
 					}
-				} else {
-					let mut waited = Duration::ZERO;
-					while waited < every && !thread_stop.load(Ordering::Relaxed) {
-						let slice = every.saturating_sub(waited).min(Duration::from_millis(10));
-						std::thread::sleep(slice);
-						waited += slice;
-					}
+					std::thread::park_timeout(remaining);
 				}
 			}
 			SamplerShutdown { samples: readings, failures, ticks_attempted }
@@ -1122,11 +1118,10 @@ impl SamplerThread {
 	pub fn stop(mut self) -> anyhow::Result<SamplerShutdown> {
 		self.stop.store(true, Ordering::Relaxed);
 		let handle = self.handle.take().ok_or_else(|| anyhow::anyhow!("sampler thread already stopped"))?;
-		// Unpark the sampler thread so `thread::sleep` returns immediately instead of
+		// Unpark the sampler thread so park_timeout returns immediately instead of
 		// waiting out the remainder of its interval. On macOS GitHub Actions runners
-		// `thread::sleep` can oversleep by 3-10×, causing `join()` to block for more
-		// than the 150 ms threshold the thread test asserts. `unpark` is deterministic
-		// and makes the stop latency independent of scheduler jitter.
+		// std::thread::sleep can oversleep by 3-10×, but park_timeout is interrupted
+		// by unpark deterministically, making stop latency independent of scheduler jitter.
 		handle.thread().unpark();
 		handle.join().map_err(|_| anyhow::anyhow!("sampler thread panicked"))
 	}
