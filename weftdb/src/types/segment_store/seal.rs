@@ -700,7 +700,6 @@ impl SegmentStore {
 				self.check_series_room(aspect).await?;
 			}
 		}
-		let target = ingest_frame_target(&batch.groups);
 		phase = IngestPhase::Encoding;
 		crate::exec::set_ingest_phase(phase);
 		// Encode the whole batch once, then cut the encoded run at
@@ -709,6 +708,7 @@ impl SegmentStore {
 		// boundary is a segment boundary and nothing else.
 		let whole = encode_ingest_chunk(&schema, &batch.timestamps, &batch.values, batch.rows_per_page).map_err(|e| e.context(format!("ingest of aspect {aspect:?} failed while {phase}")))?;
 		let whole_len = whole.write_to_with(&self.frame_options(whole.row_count(), false, 0.0)).len() as u64;
+		let target = self.ingest_frame_target(aspect, batch, series_key, whole_len).await?;
 		let chunks = if whole_len <= target {
 			vec![(batch.timestamps.clone(), batch.values.clone())]
 		} else {
@@ -719,7 +719,7 @@ impl SegmentStore {
 				// single timestamp run, the smallest cut there is.
 				let segment = encode_ingest_chunk(&schema, &timestamps, &values, batch.rows_per_page)?;
 				let bytes = segment.write_to_with(&self.frame_options(segment.row_count(), false, 0.0));
-				if bytes.len() as u64 > target && timestamps.len() > 1 {
+				if !super::chunk_within_bounds(bytes.len() as u64, target, timestamps.iter().all(|t| Some(t) == timestamps.first())) {
 					bail!("an ingest chunk of {} rows still encodes past the {target}-byte frame target", timestamps.len());
 				}
 				chunks.push((timestamps, values));
@@ -1292,5 +1292,24 @@ impl SegmentStore {
 	pub(crate) async fn remove_sidecar(&self, frame_path: &str) -> Result<()> {
 		let path = self.sidecar_path_for_frame(frame_path)?;
 		self.fs.remove_file(&path).await.with_context(|| format!("removing partial sidecar {}", path.display()))
+	}
+
+	/// Compute the frame target for an ingest batch (slice 984b).
+	/// When `size_tiered_writes` is on, classify by rows, bytes and aspect
+	/// cardinality; otherwise use the classic [`ingest_frame_target`].
+	async fn ingest_frame_target(&self, aspect: &str, batch: &IngestBatch, series_key: Option<&crate::SeriesKey>, whole_len: u64) -> Result<u64> {
+		if !self.size_tiered_writes {
+			return Ok(super::ingest_frame_target(&batch.groups));
+		}
+		let rows = batch.timestamps.len();
+		let bytes = whole_len;
+		let cardinality = if let Some(key) = series_key {
+			let count = self.index.series_count(aspect).await?;
+			if self.index.series_id_for(aspect, key).await?.is_none() { count.saturating_add(1) } else { count }.max(1)
+		} else {
+			0
+		};
+		let class = write_class::write_class(rows, usize::try_from(bytes).unwrap_or(usize::MAX), cardinality);
+		Ok(write_class::ingest_frame_target_for(&batch.groups, class))
 	}
 }

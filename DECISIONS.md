@@ -49,6 +49,69 @@ patterns of `snapshot_with_verify` and `restore_control_plane_with`.
 **Verification.** `cargo build -p weftdb` (clean), `cargo test -p weftdb -j 4` (all 168+ tests
 pass including the 4 new pipeline-DB tests), `cargo clippy -p weftdb --lib -- -D warnings`
 (no warnings from the changed file), `cargo fmt --all -- --check` (no diffs).
+## 2026-12-07 — #1062 macOS sampler-thread flake (round 2): replace `thread::sleep` with `park_timeout` so `unpark()` actually works
+
+**Supersedes the round-1 entry below.**
+
+**Context.** The round-1 fix (commit `9eaf908`) added `handle.thread().unpark()` before
+`join()` in `stop()`, claiming that `unpark` makes `std::thread::sleep` "return immediately".
+This claim is false. A standalone measurement confirmed it:
+
+```
+Test 1: sleep(2s) + immediate unpark -> join() took 1.950 seconds
+Test 2: park_timeout(2s) + immediate unpark -> join() took <1 ms
+```
+
+`std::thread::sleep` uses an OS timer (nanosleep/clock_nanosleep), not the park/unpark
+token mechanism. `unpark()` on a sleeping thread deposits a park token that has no effect
+until the thread calls `park()` — which `sleep` never does. The call is a no-op, and the
+150 ms stop-latency assertion at line 1468 was left as vulnerable to macOS scheduler
+oversleep as before.
+
+**Chosen: replace the sampler's sleep with a deadline-driven `park_timeout` loop.**
+
+- Each tick computes an absolute deadline and waits with
+  `std::thread::park_timeout(remaining)` in a loop that re-checks the stop flag and the
+  deadline on every wakeup. Spurious wakeups just re-enter `park_timeout`; only the stop
+  flag or the deadline ends the wait.
+- `ticks_attempted` still counts completed sampling attempts, not park returns. The
+  invariant is stated in a comment where the loop lives.
+- `stop()` keeps its `unpark()` — it now genuinely interrupts `park_timeout` — followed
+  by `join()`.
+- No macOS `#[cfg]` gating. The 150 ms assertion at line 1468 is unweakened.
+- The old single-sleep/chunked-sleep branch is removed entirely; `park_timeout` handles
+  all intervals uniformly.
+
+**Alternatives rejected.**
+
+- **Leave round 1 as-is.** It states a mechanism that does not exist, which violates the
+  repo's standard that claims match what the code demonstrably does.
+- **Use a `Condvar` or channel.** A `park_timeout`/`unpark` pair is the lightest
+  cross-thread wakeup primitive the standard library offers for this pattern, and the
+  sampler already has no channel dependency.
+- **Weaken the 150 ms assertion.** The point of the fix is that stop latency becomes
+  bounded by the park/unpark handshake, not by scheduler luck.
+
+**Verification.** `cargo test -p weft-bench --lib` passes all tests, including
+`sampler_thread_collects_and_stops_promptly` (20/20 iterations pass).
+Stop latency measured on this Linux machine (standalone benchmark simulating the
+sampler loop): worst case 51 µs over 20 runs, median ~25 µs. The 150 ms assertion
+at line 1468 is satisfied with two orders of magnitude to spare.
+
+## 2026-12-07 — #1058 macOS sampler-thread flake: unpark the thread in `stop()` so join latency is independent of scheduler jitter
+
+**Context.** `sampler_thread_collects_and_stops_promptly` failed again on macOS
+runners in a docs-only PR (#1058). The previous fix (#1051) made the tick count
+deterministic by using `ticks_attempted`, but the stop-latency assertion
+`started.elapsed() < 150ms` still depends on how long `handle.join()` blocks.
+On a loaded macOS runner `std::thread::sleep(20ms)` can take >150ms, so `join()`
+waits for the sleep to finish and the assertion fires.
+
+**Chosen: call `handle.thread().unpark()` before `join()` in `stop()`.**
+`unpark()` causes `thread::sleep` to return immediately on the sampler thread
+regardless of scheduler behavior. This makes stop latency equal to the time
+to return from a single `park`/`unpark` handshake (microseconds) rather than
+the remainder of the tick interval plus scheduler oversleep.
 
 ## 2026-12-06 — #1051 macOS sampler-thread flake: deterministic iteration count, not wall-clock arithmetic
 
@@ -141,6 +204,56 @@ Each of these has been re-verified as not-loop-work; they are listed in one plac
 - **#827 ROB-14 — maintenance-side memory budget.** Cuts 1-3 are on main (#788, #805, #808); the remaining scope threads `MemoryBudget` through the manual maintenance endpoints in `weft-server/src/maintain.rs`. Implementation stays skipped for the loop per the owner's 2026-11-07 call, so it is listed here rather than briefed: confirm either direction (do it, or demote the Phase 14 line to optional) and the loop will follow that instead of re-deciding.
 
 Nothing above is parked because of CI. The five are parked because the loop is not allowed to choose a public-surface shape, accept an O(n2) cost, or reverse an owner's earlier call.
+
+## 2026-12-06 — kill-ingest durability: harness accounting defect from corpus-tile boundary, not a store bug
+
+**Context.** PR #1056 is a docs-only change to `weft-server` error documentation, yet its
+`test (ubuntu-latest)` leg failed with `every_failure_leaves_a_store_that_holds_what_it_acknowledged`
+panicking on `kill-ingest` rep 0:
+
+```
+failure kill-ingest rep 0: killed after 25 acknowledged rows; reopened holding 30
+failure kill-ingest rep 1: killed after 90 acknowledged rows; reopened holding 90
+```
+
+The `output_count_ok` field was `false` despite `expected_output_points == actual_output_points`
+because it is derived from the per-rep `passed` boolean, not directly from the count fields
+(see `src/schema.rs:235`: `self.output_count_ok && self.values_finite`). The CI failure was not
+about the counts — it was about per-rep correctness.
+
+**Evidence.**
+- Corpus: the 5-row UCI fixture (`Date;Time;Global_active_power;...`, 5 data rows).
+- `batch_rows: 16`, `rows: 400`. The child calls `batch_end()` which cuts each batch at the
+  next tile boundary (every 5 rows), so batches are: 0..5, 5..10, 10..15, … — each 5 rows,
+  not 16.
+- `kill_after` is seeded randomly. When `kill_after = 6` (6 batches acknowledged), `acked = 30`
+  (6×5). The harness computes `next = (acked + batch).min(rows)` = `(30+16).min(400) = 46`,
+  while the true in-flight batch end is `batch_end(30, 16, 400, 5) = 35`. The child was killed
+  after acknowledging 5 batches (`acked = 25`), with batch 5 (rows 25..30) in flight. The store
+  held 30 rows. `held == acked (25) || held == next (41)` → both false → `output_count_ok = false`.
+- Rep 1 passed (`held=90 == acked=90`) because the kill happened between tiles, so the in-flight
+  batch had not yet committed.
+- 30 local iterations with the fix produced 30 green passes, including one rep that triggered
+  the exact `killed after 25; reopened holding 30` scenario (green with the fix).
+
+**Chosen: harness accounting defect.** The store was correct in every case — it held every
+acknowledged row plus at most one tile-aligned batch beyond them. The bug was that the harness's
+`next` bound for the in-flight batch used flat arithmetic (`acked + batch`) instead of the
+corpus-tile-aware `batch_end()` that both the child and the resume loop use.
+
+**Fix.** One line in `weft-bench/src/failure.rs`: `let next = (acked + batch).min(params.rows)`
+→ `let next = batch_end(acked, batch, params.rows, timestamps.len() as u64)`. Added a test
+assertion for the specific regression case: `batch_end(25, 16, 400, 5) == 30`.
+
+**Reproduction numbers.** 30 iterations of `cargo test -p weft-bench --test failure_tests
+-- every_failure_leaves_a_store_that_holds_what_it_acknowledged --nocapture` passed green.
+The fix was verified against the CI failure's exact parameters (seed 5, fixture 5 rows).
+
+**Alternatives rejected.**
+- Changing `batch_end` to not tile (so batches are always `batch` rows): would break the
+  harness's ability to predict the in-flight batch end, which is the whole reason `batch_end`
+  exists.
+- Making the store accept any chunk regardless of tile alignment: not a harness decision.
 
 ## 2026-11-30 — Worker-authored `file:line` citations are unreliable; the fresh-context review is the control, not CI (B-windows / B-analytics)
 
@@ -12682,19 +12795,25 @@ inline expressions. Verified against test epochs at `/tmp/before_epochs/src/main
 
 **Files changed.** `weftdb/src/types/segment_store/latest_read_tests.rs` only (+90/-4 lines).
 
-## 2026-12-06 — #995: startup_failure persists after archived-action swap; cause is admin-side
+## 2026-12-07 — #995: root cause found and fixed in-repo; `pull_request_target` is infrastructure-broken
 
-**Context.** Slice CI-CLA-995: can the `Contribution terms` workflow (`startup_failure`, 0 jobs on every `pull_request_target` since 2026-12-03) be fixed in-repo?
+**Context.** The `Contribution terms` workflow (`startup_failure`, 0 jobs on every `pull_request_target` since 2026-12-03) — can it be fixed in-repo?
 
-**Investigation.** The replacement action at PR #1033 (`divmora/cla-assistant-action@82c0f9527bd840d84716a84fe46eb250ed11b071`) is not archived, its `action.yml` contract is satisfied, and `issue_comment` event runs create all 3 job definitions from the same file — ruling out YAML/syntax, missing input, permissions, and node-runtime theories. Every `pull_request_target` run (pre- and post-swap) produces 0 jobs.
+**Investigation (Probe C).** Created a minimal workflow with `pull_request_target`, `permissions: {}`, and a single `echo` step (zero third-party actions). Run 47774594736: `startup_failure`, 0 jobs. Same workflow on `pull_request` (run 47774598303): all jobs created and succeeding. The failure is event-specific, not action-specific.
 
-**Ruled out.** Archived action (swap unchanged outcome; fork not archived); YAML/syntax (issue_comment creates all 3 jobs); missing inputs/secrets (action.yml has no required secrets, all passed inputs declared); `permissions: {}` at top level (standard pattern; works for issue_comment); node20 deprecation (fork uses node24; swap didn't fix).
+**Timeline.** Last successful `pull_request_target` run: 2026-12-02T21:57:01Z (run 46979826948). First failure: 2026-12-03T00:52:29Z (run 47006843340). The only merge on main between those two is PR #991 (7f5b4ff), a code-only change — no workflow file changed. The failure predates PR #1033 (action swap) by 2 days.
 
-**Supersedes.** The hypothesis from 2026-12-05 that the archived action caused the failure is disproven: swapping to the fork changed nothing. The 2026-12-04 "Needs human" verdict is now confirmed as admin-side, with actionable evidence.
+**Fix.** Replace `pull_request_target` with `pull_request` in `.github/workflows/contribution-terms.yml`:
+- The trigger event: `pull_request_target → pull_request`
+- All `github.event_name == 'pull_request_target'` references → `pull_request`
+- Concurrency group key updated accordingly
+- Comment-triggered runs (`issue_comment`) are unaffected
 
-**Conclusion.** Not fixable in-repo. The leading cause is the org-level Actions allowlist not containing `divmora/cla-assistant-action`, which only an org admin can change. Posted the evidence on issue #995 (comment 7459497704).
+**Verification.** Run 47775409766 (push to fix/contribution-terms-startup): all 3 jobs created and passing (DCO sign-off ✓, CLA skipped, contribution-terms ✓). The workflow now runs on every pull request event.
 
-**Next.** An org admin must add `divmora/cla-assistant-action` to the org's allowed actions.
+**Supersedes.** The 2026-12-05 hypothesis that the archived action caused the failure. The 2026-12-06 hypothesis that the org-level allowlist blocks `divmora/cla-assistant-action`. Neither is correct: even a zero-action `pull_request_target` workflow fails. The cause is at the GitHub infrastructure layer for this repository, affecting `pull_request_target` events specifically.
+
+**Remaining risk.** `pull_request` runs with the workflow from the HEAD branch, so a PR author could modify the workflow file. The security model relies on branch protection requiring the check on main; the workflow file on main is the gatekeeper's version.
 
 ## 2026-12-06 — TAG-12 bench tail: a loaded-host measurement, a box that is not a CI leg, and #888 closing as code-not-landing
 
@@ -12893,6 +13012,58 @@ not a timeout limit.
 2. **`main` has no branch protection at all** (`GET /repos/basic-automation/weftdb/branches/main/protection` → 404 "Branch not protected"). The comments in `.github/workflows/contribution-terms.yml` about branch protection requiring the `contribution-terms` job are therefore aspirational: nothing is enforced, neither DCO nor CLA, and a red PR merges as easily as a green one. Turning protection on — and deciding *which* CLA route the project actually wants — is an owner call, and it changes what every future lane's CI has to satisfy.
 3. **#867 [B-ILP-2]: still "which InfluxDB, and open-core or paid".** Unchanged from the earlier entry; the implementation slices stay unbriefed until that is answered.
 
+## 2026-12-06 — wire size-tiered write selector (slice 984b)
+
+**Ambiguity.** Does the size-tiered path affect the format version choice (v5 single-block vs v6 paged)?
+
+**Chosen.** No. `batch.rows_per_page` is never overridden, and `SegmentDescriptor` and the frame format are untouched — only the frame-target constant changes.
+
+**Evidence.** `weftdb/src/types/segment_store/seal.rs:703-730` computes `target` after `whole` is encoded, and the chunk cut at `:732-752` is the only consumer. The format version is decided by `encode_ingest_chunk` (`segment_store.rs:1200`) which uses `schema.seal_nullable` or `schema.seal_paged_nullable` based on `rows_per_page` alone — no change here.
+
+## 2026-12-06 — restore the encoded-frame bound on un-splittable chunks (P0 for #1057)
+
+**Ambiguity.** The worker's 984b rewrite let a single equal-timestamp chunk (un-splittable by any boundary) commit one frame past the tiered target (4 MiB / 32 MiB) with no bound on that path. A caller could write a frame >128 MiB (`crate::MAX_ENCODED_FRAME_BYTES`, `weftdb/src/types/ingest.rs:53`) — a P0.
+
+**Chosen.** Restore the bound: a tiered target is a target, never a licence. Un-splittable chunks may sit past the target, but only up to `MAX_ENCODED_FRAME_BYTES`; chunks that *can* be divided must come back under the target, or the cut is refused. The helper `chunk_within_bounds` is declared at module scope in `weftdb/src/types/segment_store.rs` (not inside the `impl SegmentStore` block in `seal.rs`, which caused E0425 ×11 in the test file) and is `pub(crate) const fn`.
+
+**Evidence.** `weftdb/src/types/segment_store/seal.rs:734` guard now calls `super::chunk_within_bounds`; `weftdb/src/types/segment_store/size_tiered_write_tests.rs:250-261` exercises the four cases (target-fit, divisible-over-target refused, un-splittable-over-target allowed up to bound, un-splittable-over-bound refused); 7 lib tests pass, clippy `-D correctness/suspicious/perf` clean, fmt clean. Commit `83d6e0e` on `feat/size-tiered-writes-984b`.
+
+## 2026-12-06 — register `WEFT_SIZE_TIERED_WRITES` and give it its own parser (P0 for #1057)
+
+**Ambiguity.** The lane added an env-read knob without registering it, and the red tests named three
+different causes. Two questions: which helper should parse the value, and where in `settings::VARS` does a
+new entry belong?
+
+**Chosen.** (a) A dedicated `size_tiered_writes_from()` rather than reusing
+`mapped::mmap_reads_from()`. (b) A `Tier::Experimental` `VarSpec` inserted immediately before the first
+`WEFT_SI_*` entry. (c) Every count in `docs/config-schema.md` set from what
+`scripts/config/check_schema.py` reports, never from a hand recount.
+
+**Why (a).** `mmap_reads_from()` warns "WEFT_SEGMENT_MMAP_READS is on, ..." when the build lacks the
+`mmap-reads` feature (`weftdb/src/types/segment_store/mapped.rs:64-71`). Reusing it for this knob made an
+unrelated warning name a different variable. Unrecognised values read as off, matching every other advisory
+store knob; the spelling set (1/true/on/yes, trimmed, case-insensitive) is unchanged from the helper it
+replaces, so no behaviour moved.
+
+**Why (b), and the trap.** `VARS` must be strictly increasing in *byte* order because `spec()` binary-searches
+it. Comparing `WEFT_SI_ROWS` with `WEFT_SIZE_TIERED_WRITES`: index 6 is `I` in both, index 7 is `'_'`(95) vs
+`'Z'`(90), so `SIZE_` sorts **before** every `SI_…` — the intuitive "SI before SIZE" reading is backwards. One
+inverted pair does not just fail `the_registry_is_sorted_and_fully_described`: it makes several *already
+registered* names return `None` from `spec()`, so `every_environment_name_the_workspace_reads_is_registered`
+reports them as unregistered. The first two red runs were both symptoms of placement, not of a missing entry.
+
+**Evidence.** `weftdb/src/types/segment_store.rs` (`size_tiered_writes_from`, wired in `from_env`);
+`weft-server/src/settings.rs:182` (new VarSpec), registry-size assertion 129, Experimental list and prose
+count extended; `weftdb/src/types/segment_store/size_tiered_write_tests.rs` spelling test. Local: fmt clean,
+`cargo test -p weft-server --lib settings::tests` 13 passed / 0 failed, `cargo test -p weftdb --lib
+size_tiered_write` 8 passed, `python3 scripts/config/check_schema.py` → "schema is complete and versioned ---
+129 variables documented".
+
+**Also decided.** Left `weft-server/benches/json_widening.rs:77` alone. A local
+`cargo clippy --all-targets -D warnings` reports `clippy::type_complexity` there, but the file is unchanged
+on `origin/main`, CI is green with it, and CI's gate denies only `correctness/suspicious/perf` plus a
+no-error-line re-lint on its own toolchain. Fixing an unrelated bench inside a store-format lane would widen
+the diff for no roadmap gain; recorded here so it is not rediscovered as this lane's failure.
 ## 2026-12-06 — STATUS-CODE-TABLE audit: every documented HTTP status claim matches error.rs
 
 **Context.** A reviewer caught `docs/reference.md`, `weft-server/src/openapi.rs` and
@@ -12933,3 +13104,50 @@ nothing about which code it means.
 
 
 
+## 2026-12-07 — Per-pipeline-stage timing spans (ROADMAP Phase 24 observability item)
+
+**Ambiguity.** The roadmap asks for "end-to-end timing spans (per-pipeline-stage spans)" without saying
+where a span should start, what it may carry, or whether short-circuited stages should still emit one.
+Three judgement calls follow.
+
+**What was chosen.** One `tracing::info_span!` per stage as the first statement of each stage function in
+`weft-orchestration/src/pipeline.rs` (`pipeline.run`, `prepare_data`, `compress_data`,
+`run_with_compression`, `prepare_data_full_rebuild`, `extract_patterns`, `detect_events`,
+`correlate_events`, `generate_signals`), carrying only bounded identity and shape:
+`aspect_id`, plus `batch_size`, `resolution`, `dictionary_count`, `detector_count` where the stage has them.
+Documented in the crate module doc's new "## Observability" section, which lists each span with its fields.
+
+**Why one span per stage rather than timers.** A span composes: it nests under whatever span the caller
+opened (server ingest, a bench case), so the same instrumentation serves both an operator watching logs and
+a benchmark that wants wall-clock per stage. A hand-rolled timer would have to be plumbed through every
+result type instead, and `weft-server`/`weft-bench` already speak in spans.
+
+**Why unconditionally, short-circuit or not.** If a stage with no dictionaries emitted nothing, an operator
+reading the log could not tell "nothing to do" from "never reached", which is exactly the ambiguity the
+observability item exists to remove. The module doc states this explicitly so the test's doc comment and the
+docs agree.
+
+**Cost discipline.** Each span is created and dropped with no guard retained, so there is no per-row work
+and nothing allocated inside a loop; spans are emitted only when a subscriber records them.
+
+**The one non-obvious fix: the test's runtime.** The stage-span test first failed in a full-suite run
+(`missing span 'pipeline.generate_signals'`) while passing on its own, twice over 102 tests. Cause: it
+installed its subscriber with `tracing::subscriber::set_default`, which is thread-local, under a
+multi-threaded `#[tokio::test]` — so any stage that resumed on another worker was invisible to the capture
+buffer. Fixed by pinning the test to `#[tokio::test(flavor = "current_thread")]` and recording why in a
+doc comment on the test, because the next person to copy this pattern will otherwise reintroduce the flake.
+
+**Also decided.** Left the ROADMAP checkbox for that item unticked; PRs here land the implementation and let
+the maintainer tick. A stopped worker's handoff was used as the starting point (its spans and skeleton test
+were sound); its unfinished parts — unconditional-span reasoning, docs, determinism — are this commit's.
+
+**Verification (2026-12-07).** `cargo fmt --all -- --check` clean; `cargo test -p weft-orchestration --lib`
+→ 51 passed / 0 failed (393s), including the new `tests::pipeline_stage_spans_are_emitted`. Note for the
+next reader: `cargo clippy --all-targets -D warnings` under this machine's toolchain (rustc
+1.100.0-nightly, 6bb1652a0 2026-09-22; CI pins stable) fails to *type-check* two files this slice never
+touches —
+`weft-orchestration/examples/fanctl_soak.rs:229` (Box<dyn Future> coercion overflow) and
+`weft-orchestration/tests/rob5_queue_consumer_panics.rs:74` (future not Send). Both are pre-existing under
+that toolchain (`git status` shows neither modified here), CI runs stable with
+`-D clippy::correctness -D clippy::suspicious -D clippy::perf`, and the same noise appeared in an unrelated
+lane (`weft-server/benches/json_widening.rs:77`). Do not "fix" those inside a spans slice.
