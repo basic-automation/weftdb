@@ -7,7 +7,7 @@
 //! The arm speaks the table-model REST API (`/rest/table/v1`), the HTTP path `IoTDB` ships; its native
 //! clients speak Thrift, which has no Rust client. Each load creates a fresh database holding one
 //! table `knots (v DOUBLE FIELD)` with no tags, one device, and sends the rows in time order as
-//! `insertTablet` requests of [`ROWS_PER_INSERT`] rows. In time order because `IoTDB` keeps rows that
+//! `insertTablet` requests of `ROWS_PER_INSERT` rows. In time order because `IoTDB` keeps rows that
 //! arrive behind ones already written in separate "unsequence" files that every query must merge.
 //! The reference server runs with `wal_mode=SYNC`, so a write is answered once its WAL entry is on
 //! disk, and with `timestamp_precision=ns`, which must be set before the server first starts.
