@@ -98,7 +98,7 @@ async fn pipeline_stage_spans_are_emitted() -> Result<()> {
 	let db_name = format!("pipeline_spans_{}", Uuid::new_v4());
 	let db = Database::new(&db_name).await?;
 	let subject = db.observe_subject("spans_test").await?;
-	let aspect = db.track_aspect(&subject.id(), "test_aspect", &Resolution::Minutes, None).await?;
+	let aspect = db.track_aspect(&subject.id(), "test_aspect", &Resolution::Hours, None).await?;
 
 	let start_time = Utc.with_ymd_and_hms(1970, 1, 1, 0, 0, 0).unwrap();
 	for i in 0..10 {

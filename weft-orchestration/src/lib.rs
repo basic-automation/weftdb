@@ -1806,8 +1806,6 @@ pub async fn filter_expired_signals(database: &Database, aspect_id: &AspectId, c
 #[cfg(test)]
 mod tests {
 
-	use std::sync::{Arc, Mutex};
-
 	use ::weftdb::database::traits::{AspectStructure, Inputs};
 	use batch_utils::*;
 	use bigdecimal::{BigDecimal, FromPrimitive};
@@ -1816,7 +1814,6 @@ mod tests {
 	use serde_json::json;
 	use serial_test::serial;
 	use splimes::Spline;
-	use tracing_subscriber::fmt::{format::FmtSpan, MakeWriter};
 	use weftdb::{AspectId, Database, DatasetId, InputMeasurement, Resolution};
 
 	use super::*;
