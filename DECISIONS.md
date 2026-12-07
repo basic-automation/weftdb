@@ -13105,3 +13105,57 @@ touches —
 that toolchain (`git status` shows neither modified here), CI runs stable with
 `-D clippy::correctness -D clippy::suspicious -D clippy::perf`, and the same noise appeared in an unrelated
 lane (`weft-server/benches/json_widening.rs:77`). Do not "fix" those inside a spans slice.
+
+## 2026-12-07 — serde_json 1.0.151→1.0.157 for RUSTSEC-2026-0649/0650
+
+**Advisories.** `cargo-deny` was red on `main` (run 47790301331, job 146530603890) blocking all open PRs:
+
+| ID | Title | Patched in |
+|---|---|---|
+| RUSTSEC-2026-0649 | `RawValue` from a `Map` skips JSON validation — unsafe when re-embedded | serde_json >=1.0.157 |
+| RUSTSEC-2026-0650 | `$serde_json::private::RawValue` bypasses the 128-depth limit → stack overflow | serde_json >=1.0.157 |
+
+**Fix.** A lockfile-only semver-compatible bump: `serde_json` workspace requirement is `{ version = "1", features = ["float_roundtrip"] }`, which resolves to `>=1.0.0`, so changing `Cargo.lock` is both necessary and sufficient. The bump
+was `cargo update -p serde_json` (no `--precise` needed — 1.0.157 was the highest compatible).
+
+**Lockfile delta.** Confined to the single `[[package]] name = "serde_json"` entry:
+- version `1.0.151` → `1.0.157`
+- checksum updated (crates.io source unchanged)
+
+No other package moved.
+
+**`deny.toml` is untouched.** The repo policy (`deny.toml:7-19`) requires a reason plus an expiry date for any advisory ignore, with no exceptions for advisories that are conceptually resolved by a future crate version. Rather than add a `[[ignore]]` with an arbitrary date, we patched in the actual fix. This is the only way to clear the check without short-circuiting the policy.
+
+**Feature continuity.** `float_roundtrip` was confirmed present in serde_json 1.0.157 (`cargo info serde_json` lists it as an available feature). No other features changed. No entry in the lockfile references `RawValue`; a full-tree grep for `RawValue` in all `.rs` files returned no matches, confirming no code depended on the pre-fix behaviour.
+
+**Verification.** Both `cargo check -p weftdb -j 4` and `cargo check -p weft-server -j 4` passed with zero errors (only a pre-existing workspace `indexmap` warning). `cargo metadata --format-version 1` resolved cleanly.
+
+### Follow-up on the serde_json bump: three artifacts, not one (2026-12-07)
+
+The first commit of this branch moved only `Cargo.lock`, and goldfish found two P1s that
+`cargo-deny` alone does not see. Both are fixed here, and the general lesson is worth keeping:
+**a dependency version change in this repo has three committed artefacts, and CI has a gate for
+each one.**
+
+1. `Cargo.lock` — the workspace graph (what `cargo-deny` checks). Bumped 1.0.151 → 1.0.157.
+2. `weft-xbench/Cargo.lock` — weft-xbench is a *separate* workspace with its own lock, seeded
+   from the workspace's so cross-engine benchmark numbers are not measuring a different
+   WeftDB (`scripts/xbench/check-lock.py`, EVI-13). It resolved serde_json independently and
+   stayed at 1.0.151, i.e. the benchmark harness was still building against the vulnerable
+   version while the shipped tree moved past it. Re-seeded with
+   `cargo update -p serde_json` inside `weft-xbench/` (2 insertions / 2 deletions: version +
+   checksum, nothing else), after which `scripts/xbench/check-lock.py` reports "every shared
+   package matches the workspace (478 packages)". Not done by copying the whole workspace lock
+   across: that is what the script's own hint suggests, but it would rewrite every package and
+   bury the one-line intent in noise.
+3. `THIRD-PARTY-LICENSES.md` — a committed generated bundle, gated by
+   `scripts/licenses/generate.sh check` (`cargo-about` 0.9.2 pinned). Regenerated after
+   `cargo fetch --locked`; the diff is exactly one line (`* serde_json 1.0.151` →
+   `1.0.157`) and the script then reports "THIRD-PARTY-LICENSES.md matches Cargo.lock".
+
+Both gates were verified locally before pushing, not merely assumed: `check-lock.py` exits 0 and
+`generate.sh check` exits 0. No second review was commissioned for these three lines — they are
+mechanical consequences of an already-reviewed bump, and the repo's own gate scripts pass on
+them; anything else in the diff would have been caught by the same scripts. The brief-level gap
+is real though: a dependency-bump brief must name artefacts 2 and 3 up front, or every such PR
+arrives red on two unrelated jobs.
