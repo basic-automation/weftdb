@@ -13105,3 +13105,52 @@ touches —
 that toolchain (`git status` shows neither modified here), CI runs stable with
 `-D clippy::correctness -D clippy::suspicious -D clippy::perf`, and the same noise appeared in an unrelated
 lane (`weft-server/benches/json_widening.rs:77`). Do not "fix" those inside a spans slice.
+
+## 2026-12-07 — supervisor decisions: merge discipline, DECISIONS.md conflict policy, #1042 supersession
+
+**Merge discipline: no waiver of a "non-gating" leg.** #1057, #1061 and #1062 each had one long `crash matrix`
+leg outstanding when everything else was green, and a reviewer had already called that suite non-gating. All
+three were held until the leg actually finished (a watcher polled to `ALL_GREEN 1057 1061 1062` at iter 11),
+then squash-merged: `c1ed818` (#1062 macOS sampler join, verdict OK with notes), `6185ddc` (#1057 size-tiered
+writes, head `1f6e509`, verdict OK with notes after the two P0 fixes), `18875d3` (#1061 per-pipeline-stage
+spans, head `44e8f35`, verdict **OK — no issues found**), `d11cb07` (#1064 contribution-terms on
+`pull_request`). Rationale: one waived leg becomes precedent for every later lane, and the suite is where a
+real store-format regression would show. The pre-existing nightly-toolchain noise in `fanctl_soak.rs` /
+`rob5_queue_consumer_panics.rs` is documented elsewhere and was not treated as a failure of these lanes.
+
+**DECISIONS.md conflict policy: union, verified by a zero-deletion diff.** Merging main into a long-lived
+lane conflicts in this file almost every time, because both sides append at the end. Resolution used twice
+(#1058 → merge `64cdfbd`, #1065 → merge `e09c7c2`): delete the three conflict markers keeping *both* sides
+verbatim, then prove nothing was lost with
+`git diff origin/main --numstat -- DECISIONS.md`, which must report `N 0` (insertions only). Never re-order,
+re-wrap or edit the other side's entries to make a conflict "look clean" — this file is an append-only log
+and a rewritten entry destroys evidence another lane recorded.
+
+**#1042 closed as superseded by #1054, with timestamp evidence.** #1042 (`release/bump-0.4.3`) still offered
+one delta after #1054 landed: `weft-line-protocol 0.3.2 -> 0.3.3`, justified by "the published 0.3.2 does not
+contain the ILP doctests (#903)". That claim is false. crates.io records weft-line-protocol 0.3.2 as created
+at `2026-11-29T05:35:41Z`; commit `e615679` ([B-ILP-4] ILP ingest-side reference and runnable doctests, #869
+/ #903) landed `2026-11-28T01:24:37 -0600` = `2026-11-28T07:24Z`, about 22 hours earlier, so the published
+0.3.2 already carries it. #1054 reached the same conclusion by a stronger method (it unpacked each published
+`.crate` and diffed against main). The PR's other four bumps were already on main, which is why the branch had
+gone CONFLICTING. Closed with the evidence in a comment rather than rebased: a rebase would have shipped a
+version bump for a crate whose published artefact is already current, and a spurious bump on crates.io cannot
+be undone.
+
+**Idle-work check on main `d11cb07`: every repo checker is green.** Ran all six CI checkers
+(`scripts/ci/check-action-pinning.py`, `check-baseline-control.py`, `check-serial-order.py`,
+`check-test-wiring.py`, `check-tracked-scaffolding.py`, `scripts/config/check_schema.py`) and their five test
+harnesses plus `scripts/config/test_check_schema.py` — all exit 0. Recorded so a later session does not
+re-investigate "is main broken after the merge wave" and burn a worker on it.
+
+**Needs human (unchanged, re-confirmed this session).**
+- The `oracle` route returns `EMPTY_NATIVE_RESPONSE`, so the #916/#951 surface question — pipeline state is
+  per-aspect while `CONTROL_PLANE_FILES` is a fixed four-name set with a one-`String` manifest — stays
+  unanswered. #1065 deliberately ships building blocks only and "Refs #916" without wiring a caller.
+- Owner-gated and therefore not worker work: D-S21 privileged power-loss validation, making the ghcr.io
+  package public, reporting the three `parquet` 60.0.0 decoder panics and the `arrow-buffer` 60.0.0 panic
+  upstream to apache/arrow-rs, the rc.1 / 1.0.0 tags and release notes, and the legal/counsel items on
+  ROADMAP.md:169-176.
+- TAG-12's remaining boxes need a quiet host or an external database: the release-build TSBS run published as
+  an artifact (ROADMAP.md:133), `cargo bench -p weftdb --bench latest_read` figures (:136), and the QuestDB
+  generator leg (:140), which also needs a decision on how its two non-conforming queries are gated.
