@@ -13496,3 +13496,33 @@ Also recorded because it changes how the lanes should be read: #1065's `test (ma
 third OS after ubuntu (run 47788502970) and windows. Every lane that branched before #1069 merges
 carries the in-crate copy of that test, so merging #1069 does not clear them: each needs `main`
 merged into its branch (or a re-run after the merge) before its own CI can be read as meaningful.
+
+### Docs lane: a stale ROADMAP pointer, and the macOS validation that needs a human — 2026-12-07
+
+Two things worth recording while the merge wave from today is still fresh.
+
+First, `ROADMAP.md`'s B-snapshot line still read "**#918** — plain schema fix, PR #949 open". It is not
+open: #949 merged on 2026-11-30 and issue #918 is closed (`pipeline_dictionaries` gained the unique
+constraint on `dictionary_name`, so the invariant no longer lives only in application code). The line now
+says so. Judgement call, recorded because it is a one-line correction inside a paragraph this slice did
+not otherwise touch: leaving a stale "open" pointer costs the next reader more than the edit does, and
+the alternative — rewriting the whole B-snapshot paragraph — would have buried the part that matters.
+The box itself stays **unticked**, deliberately and unchanged: #915's per-stage run records still gate
+it under the #238 public-surface freeze, exactly as `docs/roadmap-notes.md` argues.
+
+Second, **needs human**: PR #1008 (`macos-owner-tests`) is the macOS half of the SOA-17 calibration and
+power-loss validation work. It has been `CONFLICTING` since 2026-12-04 and no agent can finish it — the
+slice needs privileged host access on the macOS machine (AC power with Low Power Mode off, a real store
+for `scripts/crash-soak.sh`, a frozen calibration profile). I left it untouched rather than rebasing:
+a rebased branch would still be unverifiable here, and it is not a `routine/*` lane, so rewriting its
+history blind was the wrong trade. Whoever picks this up needs a clean macOS host and the acceptance
+profile fixed before the first run; until then the SOA-17 box cannot move either.
+
+Two process notes for whoever reads this file next. The goldfish review of #1069 was lost twice — once
+as a timeout after ~30 minutes of exploration that produced no verdict, once as a revive that returned a
+safety boilerplate block instead of a verdict — which is why the self-review recorded above stands as the
+review record for that PR. And the repository's own checkers behave differently outside a PR context:
+`scripts/ci/check-baseline-control.py` prints "no base ref: baseline control not applicable", which reads
+like a failure and cost me a false alarm today. Treat any checker output as informative only alongside its
+exit status, and verify a claimed commit or PR against `git`/`gh` before acting on it — two of the states I
+worked from this afternoon did not exist yet.
