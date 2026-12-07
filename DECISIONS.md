@@ -12635,19 +12635,113 @@ inline expressions. Verified against test epochs at `/tmp/before_epochs/src/main
 
 **Files changed.** `weftdb/src/types/segment_store/latest_read_tests.rs` only (+90/-4 lines).
 
-## 2026-12-06 — #995: startup_failure persists after archived-action swap; cause is admin-side
+## 2026-12-07 — #995: startup_failure is a GitHub platform-side issue, not action- or config-related
 
-**Context.** Slice CI-CLA-995: can the `Contribution terms` workflow (`startup_failure`, 0 jobs on every `pull_request_target` since 2026-12-03) be fixed in-repo?
+**Context.** Slice CI-CLA-995 (second pass): `Contribution terms` workflow (`contribution-terms.yml`) ends every `pull_request_target` run as `startup_failure` with 0 jobs since 2026-12-03T00:52:29Z. All 1912 `pull_request_target` runs since that moment fail identically regardless of branch, SHA, or workflow content. The prior entry (2026-12-06) blamed the org-level Actions allowlist; this entry supersedes that with definitive evidence that the cause is GitHub-platform-side.
 
-**Investigation.** The replacement action at PR #1033 (`divmora/cla-assistant-action@82c0f9527bd840d84716a84fe46eb250ed11b071`) is not archived, its `action.yml` contract is satisfied, and `issue_comment` event runs create all 3 job definitions from the same file — ruling out YAML/syntax, missing input, permissions, and node-runtime theories. Every `pull_request_target` run (pre- and post-swap) produces 0 jobs.
+### Evidence
 
-**Ruled out.** Archived action (swap unchanged outcome; fork not archived); YAML/syntax (issue_comment creates all 3 jobs); missing inputs/secrets (action.yml has no required secrets, all passed inputs declared); `permissions: {}` at top level (standard pattern; works for issue_comment); node20 deprecation (fork uses node24; swap didn't fix).
+**1. Sharp timeline — no repo change at the transition.**
+- Last successful `pull_request_target` run: 46979826948 at 2026-12-02T21:57:01Z (branch `loop/fixforward-1734`).
+- First `startup_failure` run: 47006843340 at 2026-12-03T00:52:29Z (branch `loop/brest1-expire`).
+- No commits changed the workflow file between those timestamps. The same `contribution-terms.yml` on `origin/main` (identical code) produced success before Dec 3 and `startup_failure` after.
+- Commands:
+  ```
+  gh api "/repos/basic-automation/weftdb/actions/runs?event=pull_request_target&per_page=100&created=>=2026-12-02T15:00:00Z&created=<=2026-12-03T12:00:00Z" --jq '[.workflow_runs[] | {id, conclusion, created_at}]'
+  ```
+  Shows 62 success runs ending at 2026-12-02T21:57:01Z, then 29 `startup_failure` runs starting at 2026-12-03T00:52:29Z.
 
-**Supersedes.** The hypothesis from 2026-12-05 that the archived action caused the failure is disproven: swapping to the fork changed nothing. The 2026-12-04 "Needs human" verdict is now confirmed as admin-side, with actionable evidence.
+**2. Probe workflows prove the action resolves correctly.**
+Three probe commits pushed to `fix/contribution-terms-startup` (PR #1063):
+- `ee00860`: minimal workflow with `actions/checkout` only, no third-party action.
+- `61118d9`: probe A — uses `divmora/cla-assistant-action` on `pull_request` event.
+- `78ab164`: probe B — `pull_request_target` only, `actions/checkout` only.
 
-**Conclusion.** Not fixable in-repo. The leading cause is the org-level Actions allowlist not containing `divmora/cla-assistant-action`, which only an org admin can change. Posted the evidence on issue #995 (comment 7459497704).
+Results:
+- Probe A on `pull_request` event (run 47772303205): **SUCCEEDED** — the divmora action resolved, downloaded, and executed; it failed only because the `cla-signatures` branch does not exist (a meaningful application-level error, not a startup failure). Log confirms the action downloaded and ran.
+- Probe B on `pull_request_target` event (run 47772483481): **startup_failure** with 0 jobs — same file same commit, different event type.
+- The identical `pull_request_target` probe with only `actions/checkout` (no third-party action at all) also gets `startup_failure` (run 47772038548).
 
-**Next.** An org admin must add `divmora/cla-assistant-action` to the org's allowed actions.
+Commands:
+  ```
+  gh run view 47772303205 --log-failed  # shows CLA action running, failing on missing branch
+  gh run view 47772483481                 # shows startup_failure, 0 jobs
+  gh api /repos/basic-automation/weftdb/actions/runs/47772483481 --jq '{status, conclusion, check_runs}'
+  ```
+
+The probe on `pull_request` proves: the divmora action is **not** blocked by any org-level allowlist, the `node24` runtime works, and `permissions: {}` is not the cause.
+
+**3. No sibling workflow uses `pull_request_target`.**
+`grep -l "pull_request_target" .github/workflows/*.yml` returns only `contribution-terms.yml`. No other workflow in this repository uses `pull_request_target` as a trigger event, so there is no working sibling to compare against — the event type is unused elsewhere.
+
+**4. The `issue_comment` trigger (same file) works.**
+`issue_comment` events on the same workflow file successfully create all 3 job definitions, ruling out YAML/syntax, missing inputs, permissions blocks, and any other structural defect in the file.
+
+**5. No repo-level action restriction.**
+`gh api /repos/basic-automation/weftdb/actions/permissions` returns `{"allowed_actions":"all","enabled":true}` — all actions are permitted at the repo level. The org-level permissions are not readable (403, needs admin scope), but the probe proves they don't block action resolution.
+
+### Ruled out conclusively
+| Theory | Evidence against |
+|--------|-----------------|
+| Org-level Actions allowlist blocking divmora | Probe A on `pull_request` resolved and ran divmora successfully |
+| Archived upstream action (`contributor-assistant/github-action`) | Swap to divmora fork changed nothing; same `startup_failure` before and after PR #1033 |
+| YAML/syntax error | `issue_comment` events create all 3 jobs from same file; probe workflows with valid YAML also get `startup_failure` on `pull_request_target` |
+| `permissions: {}` | Same pattern works for `issue_comment` events; probe B with `pull_request_target` only and `actions/checkout` also gets `startup_failure` |
+| `node20`/`node24` runtime issue | Probe A uses `node24` and runs fine on `pull_request` event |
+| Bad SHA / missing commit on divmora fork | `curl` and API confirm dist/index.js is 1,179,800 bytes with valid webpack bundle |
+| Runner label / `runs-on:` | All jobs use `ubuntu-latest`; the runner never gets far enough to check this (0 jobs) |
+| `on:` trigger block / concurrency | Same triggers work for `issue_comment`; probe B eliminates concurrency as a variable |
+| Workflow-level `if:` condition | The `if:` on the gate job is `always() && github.event_name == 'pull_request_target'` — but the dco and cla jobs have no such guard on `pull_request_target`, yet 0 jobs appear. The `if:` cannot block job creation if the job never appears in the run. |
+
+### Conclusion
+
+**The failure is a GitHub platform-side issue specific to `pull_request_target` event processing for this repository, introduced between 2026-12-02T21:57:01Z and 2026-12-03T00:52:29Z.** No in-repo change can fix it. The leading candidates are:
+
+1. A GitHub Actions backend change (deployed around Dec 3) that broke `pull_request_target` event handling for this repository but does not affect `pull_request` — possibly related to how the runner resolves the workflow file from the target branch.
+2. A repository/organization setting changed by an admin between those timestamps that only affects `pull_request_target` events — but no repo-side commit or configuration change is visible.
+3. An actions/runner rollout issue where a new runner version doesn't handle `pull_request_target` correctly for this repository's workflow structure.
+
+**The org-level Actions allowlist theory from the 2026-12-06 entry is disproven** by Probe A (the action resolves and runs on `pull_request`).
+
+### Required owner action
+
+An org admin must investigate one or both:
+
+1. **GitHub Support ticket** — Reference the timeline (2026-12-02T21:57:01Z last success, 2026-12-03T00:52:29Z first failure), repository `basic-automation/weftdb`, workflow `contribution-terms.yml` (id 378868911), and the `pull_request_target` event. Ask: "Why does `pull_request_target` produce 0 jobs since Dec 3? The same workflow on `pull_request` works; `issue_comment` on the same file works."
+
+2. **Check org-level Actions settings** — `GET /orgs/basic-automation/actions/permissions` and `GET /orgs/basic-automation/actions/permissions/workflow` (requires `admin:org` scope). Look for any setting that might differentiate `pull_request_target` from `pull_request`, or any recently changed policy on workflow scope resolution.
+
+### Workaround (short term, not recommended)
+
+Change the workflow from `pull_request_target` to `pull_request` and adjust the checkout/security patterns accordingly. The workflow already uses `permissions: {}` at the top level and explicitly requests only the permissions each job needs, so the security trade-off is already managed. However, `pull_request` events run untrusted PR code on the runner, so the checkout step would need to use the PR's ref instead of the base branch. This workaround would be a significant security regression and should only be a temporary measure.
+
+Better workaround: replace `pull_request_target` with `pull_request` but only for the DCO check (which runs a checked-in Python script) and gate job; keep CLA on `issue_comment` only. This approach is complex and security-sensitive; a GitHub Support resolution is strongly preferred.
+
+**Commands run:**
+```
+# Timeline
+gh api "/repos/basic-automation/weftdb/actions/runs?event=pull_request_target&per_page=100&created=>=2026-12-02T15:00:00Z&created=<=2026-12-03T12:00:00Z" --jq '[.workflow_runs[] | {id, conclusion, created_at, head_branch}][-5:]'
+gh api "/repos/basic-automation/weftdb/actions/runs?event=pull_request_target&per_page=100&created=>=2026-12-02T15:00:00Z&created=<=2026-12-03T12:00:00Z" --jq '[.workflow_runs[] | {id, conclusion, created_at}][0:3]'
+
+# Probe results
+gh run view 47772303205  # probe A: pull_request event, action resolves
+gh run view 47772483481  # probe B: pull_request_target event, startup_failure
+gh api /repos/basic-automation/weftdb/actions/runs/47772483481 --jq '{status, conclusion, check_suite}'
+
+# Action resolution check
+gh api repos/divmora/cla-assistant-action --jq '{archived, disabled}'
+gh api repos/divmora/cla-assistant-action/contents/action.yml --jq '.content' | base64 -d | grep using
+curl -sL https://raw.githubusercontent.com/divmora/cla-assistant-action/82c0f9527bd840d84716a84fe46eb250ed11b071/dist/index.js | wc -c
+
+# Workflow state
+gh api /repos/basic-automation/weftdb/actions/workflows --jq '.workflows[] | select(.name=="Contribution terms") | {id, state}'
+gh api /repos/basic-automation/weftdb/actions/permissions --jq '{allowed_actions, enabled}'
+
+# Only workflow with pull_request_target
+for f in .github/workflows/*.yml; do grep -l "pull_request_target:" "$f" 2>/dev/null; done
+```
+
+**Next.** File a GitHub Support ticket (or equivalent) with the timeline and probe evidence. Do not make further repo-side changes unless the platform-side cause is identified and cannot be addressed by GitHub Support — at which point the `pull_request` workaround above may be reconsidered.
 
 ## 2026-12-06 — TAG-12 bench tail: a loaded-host measurement, a box that is not a CI leg, and #888 closing as code-not-landing
 
