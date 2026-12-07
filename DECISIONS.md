@@ -13639,3 +13639,44 @@ boxes only: it does not change the load bar for any other box, and it creates no
 - Keeping `GROUP BY` and failing the run: the query would be lost to a syntax change that does not alter its meaning.
 
 **Marked in the report, not in the JSON.** The rendered TSBS table marks those `questdb` rows † and explains them (`tsbs_questdb::asks_another_question`). The JSON rows carry no flag, because adding one would change schema v9 for a fact that the arm and query names already determine. No timing from this arm is published yet.
+
+## 2026-12-04 — DRAFT (Needs human): Darwin evidence for SOA-17 and the power-loss line
+
+**Status: draft for Justin's review, not a decision.** Nothing below takes effect, and
+no ROADMAP line flips on Mac evidence, until this entry is accepted and the DRAFT marker
+removed.
+
+**Context.** PR #1008 lets `scripts/crash-soak.sh` and the power-loss harnesses run on macOS,
+judged against `bench/profiles/soa-17-acceptance-darwin.json`. The Linux profile's
+environment rules name things a Mac does not have: decision 19's reference volume
+`/mnt/weftbench` (ext4, no LUKS) and the `performance` CPU governor. Read literally, no Mac
+run can be publishable calibration evidence. This entry proposes the substitutions.
+
+**Proposed ruling.**
+
+1. **Volume.** A dedicated, unencrypted, case-sensitive APFS volume at `/Volumes/weftbench`
+   on the Mac's internal SSD stands in for decision 19's `/mnt/weftbench` for Darwin runs.
+   It is the reference volume for Darwin evidence only; Darwin and Linux results are never
+   compared for drift against each other's baselines (different filesystem, fsync semantics
+   and hardware).
+2. **Governor.** macOS has no CPU governor. On AC power, Low Power Mode off
+   (`pmset -g` reports `lowpowermode 0`), and the whole run held awake by
+   `caffeinate -dimsu` (`crash-soak.sh` re-execs under it) together substitute for the
+   Linux `performance` governor in the quiesce gate. The verdict records all three in its
+   `governor` field.
+3. **Unchanged.** Load average below 1.0 at start, no other cargo/rustc/weft processes,
+   every R1–R8 tolerance, the crash-matrix and growth gates, and the
+   `--skip-quiesce-check` = machinery-check rule apply to Darwin runs exactly as written.
+
+**What it does not settle.**
+
+- Whether tart alone counts for the power-loss line. The line names QEMU; tart needs its
+  own ruling. QEMU with `hvf` acceleration is the literal named mechanism on a Mac.
+- Whether a Mac run of the soak counts before SOA-17B paces the soak ticks: the current
+  "~10 h" soak finishes in about a second, so it gives no endurance coverage on any host.
+- Re-freeze review: the Darwin profile is a second frozen profile; changing it needs the
+  same review as a threshold change.
+
+**Also fixed in this branch.** `verdict.publishable_requires` in the Darwin profile said
+"performance governor", which no Mac can satisfy; it now names the AC / Low Power Mode /
+caffeinate triple and points here.
