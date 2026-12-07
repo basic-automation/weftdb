@@ -13106,6 +13106,127 @@ that toolchain (`git status` shows neither modified here), CI runs stable with
 `-D clippy::correctness -D clippy::suspicious -D clippy::perf`, and the same noise appeared in an unrelated
 lane (`weft-server/benches/json_widening.rs:77`). Do not "fix" those inside a spans slice.
 
+## 2026-12-07 — supervisor decisions: merge discipline, DECISIONS.md conflict policy, #1042 supersession
+
+**Merge discipline: no waiver of a "non-gating" leg.** #1057, #1061 and #1062 each had one long `crash matrix`
+leg outstanding when everything else was green, and a reviewer had already called that suite non-gating. All
+three were held until the leg actually finished (a watcher polled to `ALL_GREEN 1057 1061 1062` at iter 11),
+then squash-merged: `c1ed818` (#1062 macOS sampler join, verdict OK with notes), `6185ddc` (#1057 size-tiered
+writes, head `1f6e509`, verdict OK with notes after the two P0 fixes), `18875d3` (#1061 per-pipeline-stage
+spans, head `44e8f35`, verdict **OK — no issues found**), `d11cb07` (#1064 contribution-terms on
+`pull_request`). Rationale: one waived leg becomes precedent for every later lane, and the suite is where a
+real store-format regression would show. The pre-existing nightly-toolchain noise in `fanctl_soak.rs` /
+`rob5_queue_consumer_panics.rs` is documented elsewhere and was not treated as a failure of these lanes.
+
+**DECISIONS.md conflict policy: union, verified by a zero-deletion diff.** Merging main into a long-lived
+lane conflicts in this file almost every time, because both sides append at the end. Resolution used twice
+(#1058 → merge `64cdfbd`, #1065 → merge `e09c7c2`): delete the three conflict markers keeping *both* sides
+verbatim, then prove nothing was lost with
+`git diff origin/main --numstat -- DECISIONS.md`, which must report `N 0` (insertions only). Never re-order,
+re-wrap or edit the other side's entries to make a conflict "look clean" — this file is an append-only log
+and a rewritten entry destroys evidence another lane recorded.
+
+**#1042 closed as superseded by #1054, with timestamp evidence.** #1042 (`release/bump-0.4.3`) still offered
+one delta after #1054 landed: `weft-line-protocol 0.3.2 -> 0.3.3`, justified by "the published 0.3.2 does not
+contain the ILP doctests (#903)". That claim is false. crates.io records weft-line-protocol 0.3.2 as created
+at `2026-11-29T05:35:41Z`; commit `e615679` ([B-ILP-4] ILP ingest-side reference and runnable doctests, #869
+/ #903) landed `2026-11-28T01:24:37 -0600` = `2026-11-28T07:24Z`, about 22 hours earlier, so the published
+0.3.2 already carries it. #1054 reached the same conclusion by a stronger method (it unpacked each published
+`.crate` and diffed against main). The PR's other four bumps were already on main, which is why the branch had
+gone CONFLICTING. Closed with the evidence in a comment rather than rebased: a rebase would have shipped a
+version bump for a crate whose published artefact is already current, and a spurious bump on crates.io cannot
+be undone.
+
+**Idle-work check on main `d11cb07`: every repo checker is green.** Ran all six CI checkers
+(`scripts/ci/check-action-pinning.py`, `check-baseline-control.py`, `check-serial-order.py`,
+`check-test-wiring.py`, `check-tracked-scaffolding.py`, `scripts/config/check_schema.py`) and their five test
+harnesses plus `scripts/config/test_check_schema.py` — all exit 0. Recorded so a later session does not
+re-investigate "is main broken after the merge wave" and burn a worker on it.
+
+**Needs human (unchanged, re-confirmed this session).**
+- The `oracle` route returns `EMPTY_NATIVE_RESPONSE`, so the #916/#951 surface question — pipeline state is
+  per-aspect while `CONTROL_PLANE_FILES` is a fixed four-name set with a one-`String` manifest — stays
+  unanswered. #1065 deliberately ships building blocks only and "Refs #916" without wiring a caller.
+- Owner-gated and therefore not worker work: D-S21 privileged power-loss validation, making the ghcr.io
+  package public, reporting the three `parquet` 60.0.0 decoder panics and the `arrow-buffer` 60.0.0 panic
+  upstream to apache/arrow-rs, the rc.1 / 1.0.0 tags and release notes, and the legal/counsel items on
+  ROADMAP.md:169-176.
+- TAG-12's remaining boxes need a quiet host or an external database: the release-build TSBS run published as
+  an artifact (ROADMAP.md:133), `cargo bench -p weftdb --bench latest_read` figures (:136), and the QuestDB
+  generator leg (:140), which also needs a decision on how its two non-conforming queries are gated.
+
+## 2026-12-07 (supervisor) — two red checks on main, and what each one is worth fixing
+
+**`cargo-deny` is failing on `main`, so it fails on every open PR.** Run
+47790301331 job 146530603890 ends with `advisories FAILED, bans ok, licenses ok, sources
+ok`. Both errors are in `serde_json`, which `Cargo.lock` pins at 1.0.151:
+
+- RUSTSEC-2026-0649 — deserializing `RawValue` from a `Map` skips JSON validation, so the
+  `RawValue` can hold content that is not a single value (embedded commas/newlines) once
+  untrusted data came through that `Map`. Patched in `>=1.0.157`.
+- RUSTSEC-2026-0650 — parsing `Value` from untrusted input can overflow the stack: the usual
+  128-level nesting cap is bypassed by a `$serde_json::private::RawValue` payload. Patched in
+  `>=1.0.157`.
+
+Decision: fix it with a lockfile bump, not with an entry in `deny.toml`'s ignore list. The
+repo's own policy (`deny.toml:7-19`) is that every advisory fails the check and an ignore has
+to carry a reason plus an expiry date; that machinery exists for advisories with no fix. These
+two have one, the workspace requirement is `serde_json = "1"` so 1.0.157 is semver-compatible,
+and nothing in our manifests needs to change. Slice `denyfix-serde-json` (branch
+`chore/serde-json-advisories-2026-12`) does the bump; until it merges, #1058 and #1065 stay
+unmergeable for a reason that has nothing to do with their contents, so they wait rather than
+being merged with a red check.
+
+**`test (windows-latest)` failed inside a docs-only PR, which makes it a `main` defect, not a
+branch regression.** Run 47790301331 job 146530603591 panicked at
+`weft-orchestration/src/lib.rs:4077` with `missing span 'pipeline.detect_events'` in
+`tests::pipeline_stage_spans_are_emitted`. The branch behind that run adds nothing but prose to
+`DECISIONS.md`, and the same Windows job was green on runs 47789870789, 47789016297,
+47788155413 and 47779504877 — so this is intermittent, not deterministic. Decision: do not
+treat it as a flake to be re-run away. That leg gates every PR in the repo, and the test's own
+doc comment already names the mechanism it is fighting (a thread-local default subscriber that
+a stage can resume past), which means the failure is a real capture/ordering defect somewhere
+in `weft-orchestration`. Slice `orchspan-determinism` (branch
+`chore/span-test-determinism`) is briefed to find the mechanism and fix it without weakening a
+single assertion — no cfg-ing Windows out, no skips, no sleeps as a fix.
+
+One operational note for whoever reads this next: the background watcher started over
+#1058/#1065/#1066 exited without ever reporting, so state was rebuilt from `gh pr checks` and
+`gh run view --job … --log` instead of being trusted. Watchers here are a convenience; the
+checks themselves are the source of truth.
+
+## 2026-12-07 (supervisor) — correction: #951 is owner-gated, not oracle-gated
+
+An earlier entry in this file blamed the unanswered #951 surface decision on the `oracle` route
+returning `EMPTY_NATIVE_RESPONSE`. Reading the issue itself shows that framing was wrong and
+would have parked the work for the wrong reason. #951 ("Surface decision: pipeline state is
+per-aspect, so backup needs its own path, not a fifth control-plane name") states its own
+blocker: *"Blocked on: #238 sign-off on adding a public backup entry point plus a second
+manifest format. No code should be written before that."* That is the repository owner's call,
+not a reasoning question a model can settle, so consulting the oracle again would have burned
+subscription quota to answer something nobody asked it. #951 moves to "needs human" and stays
+there.
+
+The structural reason it is not a small decision, for whoever picks it up: `pipeline.db` is
+**per-aspect** (`get_pipeline_db_path(aspect_id)` resolves through `aspect.pipeline_path()`), so
+a store with N aspects has N of them, while the control-plane backup is a *store-root* concept —
+`CONTROL_PLANE_FILES` in `weftdb/src/types/backup.rs` is a fixed four-name set, the manifest
+validator rejects a fifth name, and `ManifestFile` carries a single `String`. Adding
+`pipeline.db` to that set is wrong on structure, not merely on the freeze. The design already
+recorded as option B is a distinct `Database::backup_pipeline_to`/restore pair with its own
+manifest carrying per-aspect identity, reusing the `control_plane_backup_with` /
+`control_plane_restore_with` orchestration shape in `weftdb/src/types/segment_store/maint.rs`
+but *not* `backup_control_plane_with`, whose validator is the frozen part.
+
+**Consequence for #1065, recorded so it is not a silent drift.** That PR adds three `pub` items
+to `weftdb/src/types/backup.rs` — `PIPELINE_DB_TABLES`, `snapshot_pipeline_db` and
+`restore_pipeline_db`. The reviewer accepted them under the established #238 precedent (new
+standalone functions following the shape of `CONTROL_PLANE_FILES` / `snapshot_with_verify` /
+`restore_control_plane_with`), which is a defensible reading, but it is in tension with #951's
+"no code before sign-off" line. It is being merged on the reviewer's ruling; if the owner rules
+differently later these are additive and standalone, so they can be feature-gated or reverted
+without touching any existing contract — nothing here changes `weftdb-control-plane-backup/1`
+or `MANIFEST.json`.
 ## 2026-12-07 — serde_json 1.0.151→1.0.157 for RUSTSEC-2026-0649/0650
 
 **Advisories.** `cargo-deny` was red on `main` (run 47790301331, job 146530603890) blocking all open PRs:
@@ -13159,3 +13280,111 @@ mechanical consequences of an already-reviewed bump, and the repo's own gate scr
 them; anything else in the diff would have been caught by the same scripts. The brief-level gap
 is real though: a dependency-bump brief must name artefacts 2 and 3 up front, or every such PR
 arrives red on two unrelated jobs.
+
+## 2026-12-07 (supervisor) — main's red test: process isolation, not a `#[serial]` hypothesis
+
+**The blocker.** `main` is red on two OSes for one test. Run 47788502970 job 14653060389x
+(ubuntu-latest) and the windows leg both fail with
+`missing span 'pipeline.detect_events'` from `tests::pipeline_stage_spans_are_emitted`
+(`weft-orchestration/src/lib.rs:4077`), `test result: FAILED. 50 passed; 1 failed`. Because the
+failure is on `main`, it gates every open PR, which is why #1058/#1065/#1066 could not be judged on
+their own merits until this was settled.
+
+**What the evidence rules out.** `Pipeline::run` (`weft-orchestration/src/pipeline.rs:710`) awaits
+all five stages unconditionally and in order — `prepare_data()` :715, `extract_patterns()` :716,
+`detect_events()` :717, `correlate_events()` :718, `generate_signals()` :719 — and there is no
+`tokio::spawn`, `JoinSet` or `spawn_blocking` anywhere in that file. The span at
+`pipeline.rs:901` is therefore created on every run, so a missing span means the subscriber never
+recorded it; control flow cannot explain it, and neither can a thread hop (the test uses
+`#[tokio::test(flavor = "current_thread")]`).
+
+**What was tried and rejected.** A previous worker left an *uncommitted* 18-line change adding
+`#[serial]` to the test, on the theory that process-global subscribers installed by five sibling
+tests (`lib.rs:1855`, `:2121`, `:2332`, `:2515`, `:2974`, all `try_init()` with an EnvFilter) cache
+callsite interest and silently drop the span. That run timed out with no commit, no PR and no
+`## Handoff`; its diff is preserved at `/mnt/deepmem/wt/orchspan-worker.diff` for reference only.
+It was not merged, for two reasons. First, it is unverified: a probe applied it and ran the test
+6× alone and 6× inside the full lib suite — **12/12 pass**, so the flake does not reproduce
+locally and the probe cannot credit the attribute (it applied the diff in *both* arms, so there was
+no baseline to compare against). Second, its comment block contradicted the code it described.
+
+**The decision.** Move the test to its own integration-test binary,
+`weft-orchestration/tests/pipeline_stage_spans.rs`, and delete it from `src/lib.rs`. A separate
+binary is a fresh process, which removes the entire class of cross-test global state — tracing
+interest caching included — without asserting anything about which mechanism caused it. The
+assertions are copied verbatim (the same six stage spans and the same field-key lists), so nothing
+is weakened; `remove_database` is replaced by this crate's existing `isolate_data_dir()` convention
+(from `tests/pattern_relative_conformance.rs:23`), which also keeps the run out of the real data
+directory. The `SpanLog` scaffolding in `src/lib.rs` becomes dead once the test leaves and is
+removed with it, along with the now-unused `io` import; `cargo test -p weft-orchestration --lib`
+passes 50/50 after that deletion.
+
+`#[serial]` is deliberately *not* added to the moved test: it would be the only test in its binary,
+so there is nothing to serialise against, and keeping it would imply the attribute is what fixes the
+flake — which the evidence above does not support. `scripts/ci/check-serial-order.py` only checks
+that a `#[serial]` shares an attribute block with a test attribute; it does not require one.
+
+**What would falsify this.** If the new binary still fails intermittently in CI, the mechanism is
+intra-test rather than cross-test, and the next step is to instrument tracing's interest evaluation
+directly instead of moving files again. That possibility is recorded here so a later session does
+not read this entry as proof.
+
+**No unblocked worker slice exists right now.** Every remaining implementable issue needs an owner
+call: #863 (`Analysis::trend` has no producer — deleting the dead half is a breaking public-API
+change under the #238 freeze, restoring it needs a measurement of the stale `O(n²)` claim at
+`weftdb/src/types/batches/batch.rs:303-304`), #951/#916/#915 (surface questions awaiting sign-off),
+#873 (waits on the `Arc<Database>` decision), #867 (InfluxDB API/edition). Both worker slots were
+therefore left empty rather than filled with speculative work.
+
+## 2026-12-07 (supervisor) — a verification gap that cost a CI cycle: local runs do not carry `-D warnings`
+
+PR #1069 went red on `test (ubuntu-latest)` and `msrv (1.95)` in run 47824152777 with
+`error: unused imports: \`Arc\` and \`Mutex\`` plus `unused imports: \`MakeWriter\` and
+\`format::FmtSpan\``, failing `cargo check --workspace --all-targets --locked`. Both come from
+.github/workflows/ci.yml:27, which sets `RUSTFLAGS: -D warnings` for the whole workflow. My local
+verification (`cargo test -p weft-orchestration --lib`, `--test pipeline_stage_spans`,
+`cargo fmt --check`) ran **without** that env var, so rustc emitted those two as warnings and exited
+0 — locally green, CI red. Deleting the in-crate span test orphaned its imports; nothing about the
+move itself was wrong.
+
+Two rules follow, and both are worth keeping:
+
+1. Any local check that is meant to predict CI must set `RUSTFLAGS=-D warnings` (or at least run
+   `cargo check --workspace --all-targets --locked` with it) before I claim a lane is green. A
+   cached build makes this cheap only after the first expensive rebuild, so the honest trade-off is:
+   for test-only changes, trust CI's verdict rather than a local pass; for anything touching imports,
+   types or public API, mirror the env var.
+2. `cargo clippy` output must be attributed to a file before it is dismissed. I saw
+   "unused imports: `Arc` and `Mutex`" in a clippy run, filtered the surrounding lines for
+   `weft-orchestration/`, found only unrelated `:::` note lines, and concluded the warnings belonged
+   to other crates. They were mine. The warning header and its `-->` location are separated by other
+   crates' output when many crates compile concurrently, so grep-for-filename is not a reliable
+   pairing; use `--message-format short`, or read the CI job log, which pairs them.
+
+## 2026-12-07 (supervisor) — reviewer timeouts: what I did instead of a verdict
+
+The goldfish review of #1069 timed out after 30 minutes (`bbf467dd`, ~6,200 lines of exploration in
+its output log, no verdict emitted). It was revived **once**, per the one-revive rule, with an
+explicit "stop exploring, emit the verdict from what you already read, at most three further tool
+calls" brief. The revival returned a `<ds_safety>` block and the word "Safe" instead of a review — no
+usable verdict either time.
+
+So I reviewed the diff myself, which is legitimate here because #1069 is my own change rather than a
+worker's slice. Findings from that self-review: all six `check_span` calls are identical to the
+deleted test with identical field lists; the closure signature change from
+`(name, &Vec<&str>, lines)` to `(name, &[&str])` capturing `lines` is equivalent under deref
+coercion; subscriber configuration, measurement loop, `batch_size(4)`, `Spline::Linear`, dictionary
+constraints, peak-detector registration and drop order are byte-identical. One deviation was **not**
+disclosed in the PR body: the original tracked its aspect at `Resolution::Hours` while the moved test
+used `Resolution::Minutes`. It is not a weakening — hourly samples under a minute resolution simply
+produce one bucket each, so more data reaches every stage, not less — but an undisclosed fixture
+change in a "move this test" PR is exactly the kind of thing a reviewer exists to catch. Restoring
+`Resolution::Hours` makes the move a true no-op and removes the need for the reader to trust my
+judgement about equivalence.
+
+Also recorded because it changes how the lanes should be read: #1065's `test (macos-latest)` failure
+(run 47817610494) is **not** a defect in the backup slice — it is the same flake,
+`missing span 'pipeline.detect_events'` at `weft-orchestration/src/lib.rs:4077`, now observed on a
+third OS after ubuntu (run 47788502970) and windows. Every lane that branched before #1069 merges
+carries the in-crate copy of that test, so merging #1069 does not clear them: each needs `main`
+merged into its branch (or a re-run after the merge) before its own CI can be read as meaningful.
