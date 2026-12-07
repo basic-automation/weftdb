@@ -13335,3 +13335,56 @@ change under the #238 freeze, restoring it needs a measurement of the stale `O(n
 `weftdb/src/types/batches/batch.rs:303-304`), #951/#916/#915 (surface questions awaiting sign-off),
 #873 (waits on the `Arc<Database>` decision), #867 (InfluxDB API/edition). Both worker slots were
 therefore left empty rather than filled with speculative work.
+
+## 2026-12-07 (supervisor) — a verification gap that cost a CI cycle: local runs do not carry `-D warnings`
+
+PR #1069 went red on `test (ubuntu-latest)` and `msrv (1.95)` in run 47824152777 with
+`error: unused imports: \`Arc\` and \`Mutex\`` plus `unused imports: \`MakeWriter\` and
+\`format::FmtSpan\``, failing `cargo check --workspace --all-targets --locked`. Both come from
+.github/workflows/ci.yml:27, which sets `RUSTFLAGS: -D warnings` for the whole workflow. My local
+verification (`cargo test -p weft-orchestration --lib`, `--test pipeline_stage_spans`,
+`cargo fmt --check`) ran **without** that env var, so rustc emitted those two as warnings and exited
+0 — locally green, CI red. Deleting the in-crate span test orphaned its imports; nothing about the
+move itself was wrong.
+
+Two rules follow, and both are worth keeping:
+
+1. Any local check that is meant to predict CI must set `RUSTFLAGS=-D warnings` (or at least run
+   `cargo check --workspace --all-targets --locked` with it) before I claim a lane is green. A
+   cached build makes this cheap only after the first expensive rebuild, so the honest trade-off is:
+   for test-only changes, trust CI's verdict rather than a local pass; for anything touching imports,
+   types or public API, mirror the env var.
+2. `cargo clippy` output must be attributed to a file before it is dismissed. I saw
+   "unused imports: `Arc` and `Mutex`" in a clippy run, filtered the surrounding lines for
+   `weft-orchestration/`, found only unrelated `:::` note lines, and concluded the warnings belonged
+   to other crates. They were mine. The warning header and its `-->` location are separated by other
+   crates' output when many crates compile concurrently, so grep-for-filename is not a reliable
+   pairing; use `--message-format short`, or read the CI job log, which pairs them.
+
+## 2026-12-07 (supervisor) — reviewer timeouts: what I did instead of a verdict
+
+The goldfish review of #1069 timed out after 30 minutes (`bbf467dd`, ~6,200 lines of exploration in
+its output log, no verdict emitted). It was revived **once**, per the one-revive rule, with an
+explicit "stop exploring, emit the verdict from what you already read, at most three further tool
+calls" brief. The revival returned a `<ds_safety>` block and the word "Safe" instead of a review — no
+usable verdict either time.
+
+So I reviewed the diff myself, which is legitimate here because #1069 is my own change rather than a
+worker's slice. Findings from that self-review: all six `check_span` calls are identical to the
+deleted test with identical field lists; the closure signature change from
+`(name, &Vec<&str>, lines)` to `(name, &[&str])` capturing `lines` is equivalent under deref
+coercion; subscriber configuration, measurement loop, `batch_size(4)`, `Spline::Linear`, dictionary
+constraints, peak-detector registration and drop order are byte-identical. One deviation was **not**
+disclosed in the PR body: the original tracked its aspect at `Resolution::Hours` while the moved test
+used `Resolution::Minutes`. It is not a weakening — hourly samples under a minute resolution simply
+produce one bucket each, so more data reaches every stage, not less — but an undisclosed fixture
+change in a "move this test" PR is exactly the kind of thing a reviewer exists to catch. Restoring
+`Resolution::Hours` makes the move a true no-op and removes the need for the reader to trust my
+judgement about equivalence.
+
+Also recorded because it changes how the lanes should be read: #1065's `test (macos-latest)` failure
+(run 47817610494) is **not** a defect in the backup slice — it is the same flake,
+`missing span 'pipeline.detect_events'` at `weft-orchestration/src/lib.rs:4077`, now observed on a
+third OS after ubuntu (run 47788502970) and windows. Every lane that branched before #1069 merges
+carries the in-crate copy of that test, so merging #1069 does not clear them: each needs `main`
+merged into its branch (or a re-run after the merge) before its own CI can be read as meaningful.
