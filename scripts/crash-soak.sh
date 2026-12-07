@@ -25,6 +25,9 @@
 #      read off the SoakReport's R1-R8 rules, not its overall outcome (see
 #      the profiles file: coverage is Insufficient by construction because
 #      the stock soak-run runs no oracle, derived-read, or backup lane).
+#      The soak ticks are paced to the clock (SOA-17B) and the phase also
+#      gates on the report's recorded elapsed wall-clock reaching the
+#      planned duration within one tick interval.
 #   4. Drift: with --baseline, `weft-bench soak-compare` judges metric drift
 #      against the previous calibration's soak report at the frozen
 #      tolerances. Without a baseline this run becomes the baseline and the
@@ -56,7 +59,26 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-profile="bench/profiles/soa-17-acceptance.json"
+# Host platform. Linux and macOS are both reference platforms; each has its
+# own frozen profile (same thresholds, its own reference volume) and its own
+# quiesce gate. See bench/profiles/soa-17-acceptance-darwin.json.
+host_os="$(uname -s)"
+case "$host_os" in
+	Linux) profile="bench/profiles/soa-17-acceptance.json" ;;
+	Darwin) profile="bench/profiles/soa-17-acceptance-darwin.json" ;;
+	*) echo "crash-soak: unsupported host OS $host_os (Linux and Darwin only)" >&2; exit 2 ;;
+esac
+
+# macOS: keep the machine awake for the whole run (idle, display, disk and
+# system sleep; -s holds only on AC power, which the quiesce gate requires).
+# Re-exec under caffeinate once so every phase, including the ~10 h soak, is
+# covered and the assertion drops when the script exits.
+if [ "$host_os" = "Darwin" ] && [ -z "${WEFT_CAFFEINATED:-}" ]; then
+	case " $* " in *" --dry-run "*) : ;; *)
+		export WEFT_CAFFEINATED=1
+		exec caffeinate -dimsu bash "$0" "$@"
+	;; esac
+fi
 root=""
 stage=""
 uci=""
@@ -172,6 +194,7 @@ sys.exit(0 if len(c) >= 2 and all(b > a for a, b in zip(c, c[1:])) else 1)' "$ch
 if [ "$dry_run" -eq 1 ]; then
 	cat <<EOF
 crash-soak: dry run (nothing will execute)
+  host        : $host_os$( [ "$host_os" = Darwin ] && echo " (run is wrapped in caffeinate -dimsu)")
   profile     : $profile
   beta tag    : $profile_tag
   root        : $root
@@ -195,8 +218,8 @@ git merge-base --is-ancestor "$profile_tag" HEAD \
 	|| { echo "crash-soak: HEAD does not descend from $profile_tag (run on the beta-tagged store)" >&2; exit 1; }
 git_sha="$(git rev-parse HEAD)"
 echo "crash-soak: beta tag $profile_tag is an ancestor of $git_sha"
-[ -d "$root" ] || { echo "crash-soak: reference root not found: $root (decision 19 volume /mnt/weftbench)" >&2; exit 1; }
-free_gb="$(df -BG --output=avail "$root" | tail -1 | tr -dc '0-9')"
+[ -d "$root" ] || { echo "crash-soak: reference root not found: $root (reference volume for $host_os, see $profile)" >&2; exit 1; }
+free_gb="$(python3 -c 'import shutil,sys; print(shutil.disk_usage(sys.argv[1]).free // 2**30)' "$root")"
 [ "${free_gb:-0}" -ge "$profile_min_free_gb" ] \
 	|| { echo "crash-soak: only ${free_gb:-?} GB free under $root, need $profile_min_free_gb GB" >&2; exit 1; }
 echo "crash-soak: ${free_gb} GB free under $root"
@@ -205,18 +228,36 @@ export TMPDIR="$stage/tmp"
 echo "crash-soak: TMPDIR=$TMPDIR (growth and failure-test stores land on the reference volume)"
 
 quiesce_status="passed"
-if [ -r /proc/loadavg ]; then
-	load1="$(cut -d' ' -f1 /proc/loadavg)"
+# os.getloadavg reads /proc/loadavg on Linux and sysctl vm.loadavg on macOS.
+if load1="$(python3 -c 'import os; print(f"{os.getloadavg()[0]:.2f}")' 2>/dev/null)"; then
 	if python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) < 1.0 else 1)' "$load1"; then
 		echo "crash-soak: 1-minute load average $load1 (< 1.0)"
 	else
 		quiesce_status="FAILED: 1-minute load average $load1 (need < 1.0)"
 	fi
 else
-	quiesce_status="unavailable: /proc/loadavg unreadable"
+	quiesce_status="unavailable: load average unreadable"
+fi
+# No other cargo/rustc/weft processes (the profile's host requirement).
+busy="$(pgrep -lx 'cargo|rustc|weft-bench|weft-server' 2>/dev/null | grep -v "^$$ " || true)"
+if [ -n "$busy" ]; then
+	quiesce_status="FAILED: other build/weft processes running: $(echo "$busy" | tr '\n' ' ')"
 fi
 governor="unavailable"
-if [ -r /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor ]; then
+if [ "$host_os" = "Darwin" ]; then
+	# macOS has no CPU governor. Its equivalent of "performance": on AC power,
+	# Low Power Mode off, and sleep held off by caffeinate (re-exec above).
+	lpm="$(pmset -g | awk '/lowpowermode/ {print $2}')"
+	power_src="$(pmset -g batt | head -1 | sed -n "s/.*'\(.*\)'.*/\1/p")"
+	governor="darwin: power=${power_src:-unknown} lowpowermode=${lpm:-unknown} caffeinate=${WEFT_CAFFEINATED:-no}"
+	if [ "${lpm:-1}" != "0" ]; then
+		quiesce_status="FAILED: Low Power Mode is on (sudo pmset -a lowpowermode 0)"
+	elif [ "$power_src" != "AC Power" ]; then
+		quiesce_status="FAILED: running on ${power_src:-unknown power} (need AC Power)"
+	else
+		echo "crash-soak: $governor"
+	fi
+elif [ -r /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor ]; then
 	governor="$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor)"
 	if [ "$governor" != "performance" ]; then
 		quiesce_status="FAILED: CPU governor is $governor (need performance)"
@@ -268,7 +309,11 @@ if [ -z "$uci" ]; then
 else
 	[ -f "$uci" ] || { echo "crash-soak: --uci file not found: $uci" >&2; exit 2; }
 fi
-corpus_sha="$(sha256sum "$uci" | cut -d' ' -f1)"
+if command -v sha256sum >/dev/null; then
+	corpus_sha="$(sha256sum "$uci" | cut -d' ' -f1)"
+else
+	corpus_sha="$(shasum -a 256 "$uci" | cut -d' ' -f1)"
+fi
 
 # --- Phase 1: growth ------------------------------------------------------
 echo "crash-soak: phase 1: growth to $checkpoints rows (seed $seed)"
@@ -338,25 +383,40 @@ fi
 # The verdict reads the rules, not the report's overall outcome: coverage is
 # Insufficient by construction (the stock soak-run runs no oracle,
 # derived-read, or backup lane), so the overall outcome would fail every
-# calibration. Pass needs R7 Pass and no evaluated rule Fail.
-if ! python3 - "$soak_report" <<'PY' > "$stage/soak/soak-summary.json"
+# calibration. Pass needs R7 Pass and no evaluated rule Fail — and, since
+# SOA-17B, the soak must actually have occupied its planned duration: the
+# report's `run.elapsed_secs` (wall-clock from harness start to finish)
+# must reach `duration_secs` within one tick interval. The tolerance is one
+# interval because the last tick starts one interval before the planned
+# end; a run that paced exactly but was cut at the last tick's start still
+# counts. A report with no `elapsed_secs` (a pre-v9 binary) fails the gate
+# rather than passing on an unmeasured duration.
+if ! python3 - "$soak_report" "$duration_secs" "$ticks" <<'PY' > "$stage/soak/soak-summary.json"
 import json, sys
 doc = json.load(open(sys.argv[1]))
+duration_secs = float(sys.argv[2])
+ticks = int(sys.argv[3])
 rules = {r["id"]: r["outcome"] for r in doc["slo"]["rules"]}
 failed = sorted(rid for rid, outcome in rules.items() if outcome == "fail")
 not_evaluated = sorted(rid for rid, outcome in rules.items() if outcome == "not-evaluated")
-ok = not failed and rules.get("R7") == "pass"
+elapsed = doc["run"].get("elapsed_secs")
+tolerance = duration_secs / ticks if ticks else 0.0
+min_elapsed = duration_secs - tolerance
+elapsed_ok = elapsed is not None and elapsed >= min_elapsed
+ok = not failed and rules.get("R7") == "pass" and elapsed_ok
 print(json.dumps({"ok": ok, "rules": rules, "failed": failed,
                   "not_evaluated": not_evaluated,
+                  "elapsed_secs": elapsed, "duration_secs": duration_secs,
+                  "min_elapsed_secs": min_elapsed,
                   "overall_outcome": doc["slo"]["outcome"],
                   "overall_summary": doc["slo"]["summary"]}, indent=2))
 sys.exit(0 if ok else 1)
 PY
 then
-	echo "crash-soak: phase 3 FAILED: a soak rule failed or R7 did not pass (see $stage/soak/soak-summary.json)" >&2
+	echo "crash-soak: phase 3 FAILED: a soak rule failed, R7 did not pass, or the soak did not occupy its planned duration (see $stage/soak/soak-summary.json)" >&2
 	exit 1
 fi
-echo "crash-soak: phase 3 PASS: R7 passed, no evaluated rule failed (NotEvaluated rules are recorded in the verdict, not counted as passes)"
+echo "crash-soak: phase 3 PASS: R7 passed, no evaluated rule failed, soak elapsed covers its planned duration (NotEvaluated rules are recorded in the verdict, not counted as passes)"
 
 # --- Phase 4: drift against the baseline ----------------------------------
 drift_status="no baseline: this run becomes the baseline; the drift check starts on the next run"
@@ -377,7 +437,7 @@ else
 fi
 
 # --- Verdict + staging -----------------------------------------------------
-python3 - "$stage" "$profile" "$git_sha" "$corpus_sha" "$quiesce_status" "$governor" "$drift_status" "$compare_verdict" "${overrides[@]}" <<'PY'
+python3 - "$stage" "$profile" "$git_sha" "$corpus_sha" "$quiesce_status" "$governor" "$drift_status" "$compare_verdict" ${overrides[@]+"${overrides[@]}"} <<'PY'
 import hashlib, json, sys
 stage, profile, git_sha, corpus_sha, quiesce, governor, drift, compare_verdict = sys.argv[1:9]
 overrides = sys.argv[9:]
@@ -411,7 +471,7 @@ md = ["# SOA-17 calibration verdict", "",
       f"- seed: `{verdict['seed']}`, corpus sha256 `{corpus_sha[:12]}`",
       f"- growth: {'PASS' if growth['ok'] else 'FAIL'} ({', '.join(str(c) for c in growth['checkpoints'])} rows)",
       "- crash: PASS (every cell green)",
-      f"- soak: R7 {'Pass' if soak['rules'].get('R7') == 'pass' else soak['rules'].get('R7')}, failed: {soak['failed'] or 'none'}, not evaluated: {', '.join(soak['not_evaluated']) or 'none'}",
+      f"- soak: R7 {'Pass' if soak['rules'].get('R7') == 'pass' else soak['rules'].get('R7')}, failed: {soak['failed'] or 'none'}, not evaluated: {', '.join(soak['not_evaluated']) or 'none'}, elapsed: {soak.get('elapsed_secs')}s of {soak.get('duration_secs')}s planned",
       f"- drift: {drift}",
       f"- quiesce: {quiesce} (governor {governor})",
       f"- overrides: {'; '.join(overrides) if overrides else 'none'}",
@@ -431,7 +491,7 @@ for f in "$stage"/growth/*__weftdb.json "$stage"/growth/*.manifest.json "$stage"
 	[ -f "$f" ] && extras+=("$f")
 done
 [ -n "$compare_verdict" ] && extras+=("$compare_verdict" "$stage/soak/compare-verdict.md")
-bash scripts/bench/stage-artifacts.sh --report "$stage/verdict.json" --out "$bench_report_dir" -- "${extras[@]}"
+bash scripts/bench/stage-artifacts.sh --report "$stage/verdict.json" --out "$bench_report_dir" -- ${extras[@]+"${extras[@]}"}
 tar -czf "$stage/soa-17-calibration.tar.gz" -C "$stage" bench-report
 echo "crash-soak: verdict: $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["overall"])' "$stage/verdict.json")"
 echo "crash-soak: staged artifacts in $bench_report_dir (tarball $stage/soa-17-calibration.tar.gz)"

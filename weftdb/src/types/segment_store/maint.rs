@@ -996,7 +996,7 @@ impl SegmentStore {
 		let rows = self.index.rows(aspect).await?;
 		let input = rows.iter().find(|row| row.desc.id == id).cloned().ok_or_else(|| crate::StoreError::UnknownSegment { aspect: aspect.to_string(), segment: id })?;
 		if !input.desc.time_sorted {
-			return Err(anyhow::anyhow!("segment {id} of aspect {aspect:?} is out of order; reconcile it before splitting"));
+			return Err(crate::StoreError::UnsortedSegment { aspect: aspect.to_string(), segment: id }.into());
 		}
 		let schema = self.require_schema(aspect).await?;
 		self.retired_name(&input)?;

@@ -19,6 +19,27 @@
 //! 4. **Correlation**: Link patterns to events
 //! 5. **Signal Generation**: Create predictions for future events
 //!
+//! ## Observability
+//!
+//! Each stage emits a `tracing` span named after its step, so one end-to-end run can be timed stage by
+//! stage with any subscriber that records spans (`FmtSpan::CLOSE`, or a collector taking the same
+//! events). The spans are instrumentation only: turning them on changes no results.
+//!
+//! | Span | Fields |
+//! | --- | --- |
+//! | `pipeline.run` | `aspect_id` |
+//! | `pipeline.prepare_data` | `aspect_id`, `batch_size`, `resolution` |
+//! | `pipeline.compress_data` | `aspect_id` |
+//! | `pipeline.run_with_compression` | `aspect_id` |
+//! | `pipeline.prepare_data_full_rebuild` | `aspect_id`, `batch_size`, `resolution` |
+//! | `pipeline.extract_patterns` | `aspect_id`, `dictionary_count` |
+//! | `pipeline.detect_events` | `aspect_id`, `detector_count` |
+//! | `pipeline.correlate_events` | `aspect_id`, `dictionary_count` |
+//! | `pipeline.generate_signals` | `aspect_id` |
+//!
+//! A span is emitted whether or not its stage had work to do, so a missing stage means the run never
+//! reached it rather than that it did nothing.
+//!
 //! ## Pipeline Architecture
 //!
 //! Each **Aspect** can have exactly one **Pipeline**, which is persisted in the Aspect's

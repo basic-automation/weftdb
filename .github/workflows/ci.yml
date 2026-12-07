@@ -136,6 +136,10 @@ jobs:
       - run: python3 tools/check_claims.py --registry bench/claims.json --readme docs/reference.md --root .
       # Every workflow action must be pinned to a commit SHA (#626).
       - run: python3 scripts/ci/check-action-pinning.py
+      # Unit tests for the pinning guard (explicit step, same reason).
+      - run: python3 scripts/ci/test_check_action_pinning.py
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
       # The configuration schema must be complete and versioned (PAC-5a).
       - run: python3 scripts/config/check_schema.py
         env:

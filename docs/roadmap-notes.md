@@ -961,6 +961,29 @@ A debug `--tsbs-queries --reps 5` run over the reference file passed all twelve 
 2. `double-groupby-*`: decide how a mean is compared (an exact rational `sum / count` on both sides, or the store's `avg` against a stated tolerance) before adding it.
 3. The other engines' TSBS SQL, TimescaleDB first, each checked against `TsbsCpu`.
 
+## 2026-12-03 — Routine: QuestDB answers TSBS's own queries (TAG-12, #341)
+
+**What landed.** `weft-xbench --tsbs-queries --questdb ADDR` loads the TSBS file over QWP into the table TSBS's QuestDB loader ends up with, and asks it the SQL from TSBS's QuestDB generator. That SQL was read from TSBS `master` (`c08b6b9`): [`databases/questdb/devops.go`](https://github.com/timescale/tsbs/blob/master/cmd/tsbs_generate_queries/databases/questdb/devops.go), [`databases/questdb/common.go`](https://github.com/timescale/tsbs/blob/master/cmd/tsbs_generate_queries/databases/questdb/common.go), [`internal/utils/time_interval.go`](https://github.com/timescale/tsbs/blob/master/internal/utils/time_interval.go) (`StartString` is `time.RFC3339`, so whole seconds), [`cmd/tsbs_load_questdb/creator.go`](https://github.com/timescale/tsbs/blob/master/cmd/tsbs_load_questdb/creator.go) and [`process.go`](https://github.com/timescale/tsbs/blob/master/cmd/tsbs_load_questdb/process.go) (no `CREATE TABLE`, raw ILP over TCP), and [`pkg/targets/questdb/serializer.go`](https://github.com/timescale/tsbs/blob/master/pkg/targets/questdb/serializer.go) (integer fields keep their `i` suffix, so ILP creates `LONG` columns). The choices are in `DECISIONS.md` 2026-12-03. A new `TsbsArm::reference` hook gates each arm against the question its own SQL asks. It defaults to the shared reference, so the other three arms are unchanged.
+
+**Probed on QuestDB 10.1.0** (the digest `xbench-smoke.yml` pins), against a throwaway table:
+- TSBS's `double-groupby` (`SAMPLE BY 1h GROUP BY timestamp, hostname`) is refused with "SELECT query must not contain both GROUP BY and SAMPLE BY". The same query without the `GROUP BY` returns one row per hour and host, so the arm drops that line.
+- `cpu-max-all`'s `hour(timestamp) AS hour` comes back as an `INT` hour of the day, one row per bucket.
+- `groupby-orderby-limit` returns the five earliest one-minute buckets, oldest first.
+- `latest by hostname` (the pre-6.2 syntax) still runs.
+- `SAMPLE BY 1m` buckets are calendar-aligned (a reading at 00:59:50 lands in the 00:59:00 bucket).
+
+**Runtime check (not a benchmark).** The debug build ran as `weft-xbench --scales tiny --reps 5 --load-reps 1 --tsbs /mnt/weftbench/tsbs/cpu-only.lp --tsbs-queries --questdb 127.0.0.1:<port>`, against a throwaway `questdb/questdb` 10.1.0 container (commit mode sync, telemetry off, loopback port) and with `TMPDIR` in the run's scratch dir. It exited 0 after 15 min 50 s. `weftdb-store` and `questdb` each answered all fifteen query types on the same 5 instances each, over 10 hosts and 604,810 readings, with 0 mismatches. The row totals were 31,401 and 31,402. The one extra row is the whole-second floor, as with ClickHouse: `single-groupby-1-1-1` returned 303 rows against 302. `cpu-max-all-32-24` was skipped with TSBS's reason. The server kept no table afterwards. The evidence is in `/mnt/deepmem/Development/weftdb-routine/runs/20261203-025745/` (`xbench-tsbs-qdb.log`, `xbench-tsbs-qdb/xbench.json`, schema v9, and `xbench-tsbs-qdb-rerender/report.md`, rendered by the final build, with the † rows). The load average was 39–54 and the build was unoptimised, so **no timing is quoted** and no arm is compared with another.
+
+**Research: two QuestDB behaviours the arm relies on** (read 2026-12-03).
+- QuestDB's [`SAMPLE BY` reference](https://questdb.com/docs/query/sql/sample-by/) documents calendar alignment as the default. It also says that `cairo.sql.sampleby.default.alignment.calendar=false` in `server.conf` makes first-observation alignment the default. Under that setting the `single-groupby`, `double-groupby` and `cpu-max-all` buckets would no longer be epoch-aligned and the gate would fail them, which is the right outcome. The reference host and CI run the default.
+- QuestDB's [`LATEST ON` reference](https://questdb.com/docs/query/sql/latest-on/) documents only `LATEST ON ts PARTITION BY col`, and the 6.2 [release note](https://questdb.com/blog/2022/01/27/release-sql-jit-compiler/) introduced that form without removing `LATEST BY`. Nothing read says `LATEST BY` is deprecated, and 10.1.0 runs it. If a future QuestDB drops it, TSBS's `lastpoint` for QuestDB stops running, and the live test will show it.
+
+**Also landed.** `weft-xbench`'s `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --lib` now passes. `origin/main` had five links to private items, not the three the 2026-12-01 note counted.
+
+**Next (tomorrow).**
+1. On a quiet host: `cargo bench -p weftdb --bench latest_read`, then a release-build `--tsbs-queries --timescale --clickhouse --questdb` run over `/mnt/weftbench/tsbs/cpu-only.lp`, published as a report artifact only if the host is quiet. This is the remaining TAG-12 TSBS sub-item. Do not compare QuestDB's † rows with the other arms'.
+2. "Tagged fixtures and freeze docs" (TAG-12's last sub-item) has no definition on the roadmap line. Read `DECISIONS.md` and the TAG-12 issue for its scope before starting it.
+
 ## 2026-12-01 — Routine: TimescaleDB and ClickHouse answer TSBS's own queries (TAG-12, #341)
 
 **What landed.** `weft-xbench --tsbs-queries --timescale URL` now loads the TSBS file into TimescaleDB in TSBS's own loader layout and asks it the SQL TSBS's TimescaleDB generator writes, on the same seeded instances WeftDB answers. The results are reported as the `timescaledb` arm of `tsbs_queries`. The layout and the SQL were read from TSBS `master` (`c08b6b9`): [`databases/timescaledb/devops.go`](https://github.com/timescale/tsbs/blob/master/cmd/tsbs_generate_queries/databases/timescaledb/devops.go), [`databases/timescaledb/common.go`](https://github.com/timescale/tsbs/blob/master/cmd/tsbs_generate_queries/databases/timescaledb/common.go) (`goTimeFmt`), [`pkg/query/config/config.go`](https://github.com/timescale/tsbs/blob/master/pkg/query/config/config.go) (`--timescale-use-tags` and `--timescale-use-time-bucket` both default true), and [`pkg/targets/timescaledb/creator.go`](https://github.com/timescale/tsbs/blob/master/pkg/targets/timescaledb/creator.go) with [`implemented_target.go`](https://github.com/timescale/tsbs/blob/master/pkg/targets/timescaledb/implemented_target.go) (12-hour chunks, `create_default_indexes=>FALSE`, a `(tags_id, time DESC)` and a `(time DESC)` index, `--field-index-count 0`). The judgement calls are in `DECISIONS.md` 2026-12-01: `sum` and `count(*)` beside `double-groupby`'s `avg`, row order imposed in the client where TSBS's is collation-dependent or absent, and `ANALYZE` after the load.
@@ -1504,3 +1527,68 @@ comments; updated 2026-12-02). Re-check when a 0.9.0 stable ships, or if #9770 i
    against the 120-minute cap, then close #979 or reopen the remedy question with the figures.
 2. On a quiet host: `cargo bench -p weftdb --bench latest_read`, then the release-build TSBS-query
    run over the full file (TAG-12; both still waiting on a quiet host, load 48–69 all of this run).
+
+## 2026-12-06 — the `latest_read` figures landed on a loaded host, and what a quiet-host run means (TAG-12)
+
+`cargo bench -p weftdb --bench latest_read` finished on this machine. Medians, per segment count:
+
+| segments | `whole_series_last` | `read_latest_of` | ratio |
+| --- | --- | --- | --- |
+| 1 | 13.618 ms | 3.195 ms | 4.3x |
+| 8 | 20.142 ms | 694.55 µs | 29x |
+| 64 | 57.267 ms | 218.00 µs | 263x |
+
+The bench prints its own host load, and this run's lines read `load=22.46 23.86 25.95` at the start and `20.72 23.63 25.41` at the end. `ROADMAP.md` `:136` asks for the run on a quiet host, and [`docs/benchmark-policy.md`](benchmark-policy.md) requires a claim record for any figure a doc quotes, so these numbers are recorded here as a **non-claim** — no `bench/claims.json` entry, no checkbox flipped — and the load numbers travel with them so the next run has something honest to compare against. The shape (a flat per-read cost for `read_latest_of` against a cost that grows with the segment count for the whole-series read) is what `:135` predicted and what `docs/research/latest-read-path-status.md` argued.
+
+`ROADMAP.md` `:133` — "a release-build run over the full file on a quiet host, published as a report artifact" — was read as if it wanted a CI leg. It cannot be one: the fixture is `/mnt/weftbench/tsbs/cpu-only.lp` at 207,025,857 bytes and is not in the tree, a leg would cost roughly 45 minutes per leg on a shared runner, and a runner has no way to know when the host is quiet. The debug-profile run at `e7e29c65` took 8 min 20 s, of which about 7 min was the first reference replay, so even a warm run does not fit a per-PR budget. What satisfies the box is a host run in a quiet window whose report lands under the repo's bench-reporting path, which is what the `fan-out-2026-12-02` entry in `bench/claims.json` does (host, release profile, toolchain recorded there).
+
+`#888` [CHRONO-2] settled the same way a measurement settles: the oracle re-read the code and the answer was that B2/B3 should not land as code. `TimeDelta` in `weft-physical-type/src/time_delta.rs` refuses negative values and only interops with `std::time::Duration`, so routing the `weft-orchestration` minute offsets through it would silently break negative spans; weftdb's own chrono reads sit behind the #238 surface freeze. Phase A (the census, PR #1023) and B1 (the newtype) are done; B2/B3 fold into Phase C #890, which is where a consumer that needs the type without a chrono round-trip will exist.
+
+## 2026-12-07 — Routine: `latest_read` and the release-build TSBS-query run at load 9–13 (TAG-12, #341)
+
+Both quiet-host boxes under TAG-12 (`ROADMAP.md` "Run `cargo bench -p weftdb --bench latest_read` on a quiet host" and "A release-build run over the full file on a quiet host") were run this morning, in the quietest window this routine has seen since 2026-11-23. They still fall short of the boxes' single-digit-load bar, so **nothing here is a claim**: no `bench/claims.json` entry, and no figure is quoted in a consumer doc. Each run records its 1-minute load at start and end. The 1-minute load reached single digits at the start of each `latest_read` run but not at the end, and it never did during the TSBS run. CPU pressure (`/proc/pressure/cpu` `some avg10`) stayed between 0.05 % and 2.6 % throughout, while IO pressure sat near 30 %. Most of the load average was therefore tasks blocked on the spinning-disk array, not CPU contention. Both benches keep their stores off that array: `latest_read` uses tmpfs, and the TSBS run used a throwaway directory on `/mnt/weftbench`, removed afterwards. Ruled 2026-12-07 (Justin): a CPU-pressure bar counts as quiet for these two boxes — `/proc/pressure/cpu` `some avg10` < 5 % at both ends with the store off the spinning array — so today's runs satisfy them and ROADMAP L133 and L137 tick (DECISIONS.md 2026-12-07).
+
+Host: AMD Ryzen 9 7950X3D, 124 GB. Source `4cdabfb`. Toolchain: the host default, `rustc 1.100.0-nightly (6bb1652a0 2026-09-22)`. GPU idle (0 %).
+
+**`cargo bench -p weftdb --bench latest_read`, two runs** (criterion medians, 20 samples):
+
+| segments | `whole_series_last` run 1 / run 2 | `read_latest_of` run 1 / run 2 | 2026-12-06 (load 20–26) |
+| --- | --- | --- | --- |
+| 1 | 11.345 ms / 14.950 ms | 2.6995 ms / 2.7826 ms | 13.618 ms / 3.195 ms |
+| 8 | 14.138 ms / 15.738 ms | 408.27 µs / 405.19 µs | 20.142 ms / 694.55 µs |
+| 64 | 41.833 ms / 40.490 ms | 209.78 µs / 201.97 µs | 57.267 ms / 218.00 µs |
+
+Run 1's load was `9.05 14.30 19.27` at the start and `11.16 13.85 18.75` at the end. Run 2's was `8.90 11.26 15.87` at the start and `10.94 11.22 15.51` at the end. `read_latest_of` repeats within 4 % between the runs at every segment count. The whole-series read does not: at one segment it moved 32 % (11.3 to 15.0 ms), so a single run of that arm is not a number to quote. The shape matches the 2026-12-06 run. The latest read's cost falls as the segment count grows, because the segment holding the series' greatest `max_ts` gets smaller. The whole-series read's cost grows with the segment count. Evidence: `/mnt/deepmem/Development/weftdb-routine/runs/20261207-025745/latest_read-bench.log` and `latest_read-bench-2.log`.
+
+**`weft-xbench --scales tiny --reps 100 --load-reps 1 --tsbs /mnt/weftbench/tsbs/cpu-only.lp --tsbs-queries`, release build** (the profile's fat LTO and codegen-units = 1; built in 7 min 48 s). This is the first release-profile TSBS-query run. It took 37 s end to end. Every query passed its gate on all 100 instances over 10 hosts and 604,810 readings. `cpu-max-all-32-24` was skipped with TSBS's reason (the file holds 10 hosts). The load was `12.92 14.20 15.34` at the start and `12.47 13.96 15.21` at the end. p50 [bootstrap CI] and p95, in ms, WeftDB alone, not compared with any engine:
+
+| query | p50 [CI] | p95 |
+| --- | --- | --- |
+| single-groupby-1-1-1 | 0.197 [0.193, 0.201] | 0.306 |
+| single-groupby-1-1-12 | 0.423 [0.421, 0.427] | 0.510 |
+| single-groupby-1-8-1 | 1.367 [1.361, 1.379] | 1.549 |
+| single-groupby-5-1-1 | 0.864 [0.860, 0.869] | 1.029 |
+| single-groupby-5-1-12 | 1.949 [1.945, 1.954] | 2.001 |
+| single-groupby-5-8-1 | 6.944 [6.835, 7.035] | 8.355 |
+| cpu-max-all-1 | 1.894 [1.886, 1.901] | 2.241 |
+| cpu-max-all-8 | 15.865 [15.721, 15.984] | 18.121 |
+| high-cpu-1 | 1.333 [1.250, 1.368] | 1.853 |
+| high-cpu-all | 10.775 [10.567, 11.157] | 14.255 |
+| groupby-orderby-limit | 1.612 [1.605, 1.635] | 2.064 |
+| double-groupby-1 | 2.602 [2.584, 2.626] | 3.711 |
+| double-groupby-5 | 13.147 [13.058, 13.393] | 15.339 |
+| double-groupby-all | 26.254 [26.060, 26.632] | 28.834 |
+| lastpoint | 14.904 [14.707, 15.105] | 17.354 |
+
+Evidence: `/mnt/deepmem/Development/weftdb-routine/runs/20261207-025745/xbench-tsbs-release.log` and `xbench-tsbs-release/` (`xbench.json` schema v9, `report.md`, `report.html`). One observation is directional only: `lastpoint` takes 14.9 ms for 100 series (10 hosts × 10 fields), about 150 µs per series. That is in line with `read_latest_of`'s ~200 µs per series above, so `lastpoint` is now bounded by one latest read per series rather than by reading every series whole.
+
+**A bug the report exposed.** The report header said "Engines: weftdb 0.3.0", but the arms link the path weftdb at 0.4.3. The `weftdb` entry was filled from `weft-bench`'s crate version. It is fixed in this run's first commit, and the test reads `weftdb/Cargo.toml` so that reverting the fix fails it. Every `xbench.json` written before the fix names the wrong weftdb version. Their `source_commit` field still identifies the build.
+
+**Research: how the other engines answer `lastpoint`.** I read these sources this run:
+
+- TimescaleDB SkipScan ([docs](https://docs.timescale.com/use-timescale/latest/query-data/skipscan), [build/how-it-works post](https://www.tigerdata.com/blog/skipscan-in-timescaledb-why-distinct-was-slow-how-we-built-it-and-how-you-can-use-it), [2.20 release post](https://www.tigerdata.com/blog/speed-without-sacrifice-2500x-faster-distinct-queries-10x-faster-upserts-bloom-filters-timescaledb-2-20)). SkipScan answers `DISTINCT ON (tags_id) … ORDER BY tags_id, time DESC` by jumping between keys of a BTREE whose first column is the DISTINCT column. The docs require that index shape. The 2.20 post says SkipScan was extended to columnstore (compressed) hypertables, so on a TSBS TimescaleDB load with TSBS's `(tags_id, time DESC)` index, `lastpoint` is an index skip, not a scan. The vendor's speed-up figures are its own measurements and are not repeated here.
+- QuestDB `LATEST ON` ([reference](https://questdb.com/docs/query/sql/latest-on/)). `LATEST ON ts PARTITION BY sym` stops as soon as it has found the latest row for every distinct value when the partition key is a single `SYMBOL` column. With any non-`SYMBOL` key column, it scans the whole table, or the `WHERE` time range. TSBS's QuestDB loader makes `hostname` a `SYMBOL`, so its `lastpoint` is on the fast path. This bears on the open QuestDB TSBS item (`ROADMAP.md`, held by PR #999): a QuestDB `lastpoint` timing measures this early-exit path.
+
+Nothing from these sources adds or flips a ROADMAP item. Each engine, like `read_latest_of`, answers `lastpoint` from an index of each series' newest data rather than by scanning, so this run's TSBS figures are not a WeftDB-only advantage and none is claimed.
+
+**Next step.** The deliverable for both boxes is a run whose end-of-run 1-minute load is single-digit. Alternatively, the owner rules that a CPU-pressure bar (for example, `some avg10` < 5 % at both ends with the store off the spinning array) counts as quiet, and then today's runs satisfy it. Either way the commands are above and take under ten minutes from a warm target. Publishing a quiet-host TSBS report should also produce a `bench/claims.json` entry only if a doc quotes it.

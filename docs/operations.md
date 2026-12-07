@@ -200,6 +200,88 @@ operator stages the binary, the unit finds it at the compiled-in path
 
 ---
 
+## Embedded shutdown recipe
+
+An embedded process (e.g. `omarchy-fancontrol`) that links `weftdb`
+into its own binary owns its service supervision and cannot rely on the
+shipped unit's `TimeoutStopSec=90`. When the process receives SIGTERM,
+the stop budget is whatever the integrator's unit declares — and if it
+is shorter than the exit time, systemd sends SIGKILL before the store
+closes cleanly. Every such stop is, from the store's point of view, a
+crash.
+
+### Shutdown order
+
+1. Release the integrator's own resources (close sensor handles, flush
+   output files, stop background threads).
+2. Call
+   [`weftdb::types::close_idle_databases(Duration::ZERO)`](../../weftdb/src/types/database/mod.rs:220).
+   Passing `Duration::ZERO` closes every cached database handle
+   immediately, regardless of how long it has been idle. This is the
+   "fast close before dropping the `Database`" path the reporter asked
+   for in [#1014](https://github.com/basic-automation/weftdb/issues/1014).
+3. Drop the `Database` handles and exit.
+
+The function returns the number of handles closed. At ~2,100 store files
+that is on the order of **30 ms** (see the close-cost bench below).
+
+### Measured close cost
+
+From the bench at `weftdb/benches/close_cost.rs` (PR
+[#1028](https://github.com/basic-automation/weftdb/pull/1028)):
+
+| Handles | Open + close per handle |
+| ------- | ------------------------ |
+| 50      | 17.6 µs                 |
+| 250     | 12.9 µs                 |
+| 1000    | 15.2 µs                 |
+| 2000    | 16.2 µs                 |
+
+The cost is flat across the range. An exit that takes >10 s is not
+paying this close path — the time goes elsewhere (pool teardown, WAL
+flush, or dropping the async runtime with handles still cached).
+
+### Tuning knobs that affect the close
+
+- **`WEFT_DB_IDLE_CLOSE_SECS`** (default 300 s; `0` keeps every file
+  open). The on-demand auto-sweep closes handles idle this long. At exit
+  `close_idle_databases(ZERO)` overrides it and closes everything.
+- **`WEFT_IDLE_HANDLE_SWEEP_SECS`** (default 300 s; `0` disables). The
+  periodic maintenance tick calls `close_idle_databases(after)` on its
+  schedule, so a store that never triggers the on-demand sweep still
+  gets handles closed between ticks.
+- **`WEFT_POOL_MAX_IDLE`** (default 4 connections per file and role;
+  `0` turns pooling off). Fewer idle connections means less per-file
+  teardown at shutdown.
+- **`WEFT_CONN_CACHE_KIB`** (default 2048 KiB). The per-connection page
+  cache. The operator's `perf` profile shows ~22 % of cycles in
+  `pread64` — a cache too **small** for the working set. Raise it.
+- **`WEFT_METADATA_CACHE_KIB`** (default 8192 KiB for the root
+  `metadata.db`). The catalog walk cache; a separate variable because
+  the root file is one file shared by all aspects.
+
+### What a SIGKILL costs
+
+When systemd kills the process before the store closes, every database
+file that was mid-write is left with a non-empty `-wal` plus a stale
+`-shm`. On the next start the open-recovery path must replay those WAL
+files. The bench in [#1028](https://github.com/basic-automation/weftdb/pull/1028)
+found that `kill -9` mid-open of 50 fresh stores left **42 of 50** with
+a non-empty `-wal` and a stale `-shm`. With 2,100 files and six SIGKILLs
+per day (the operator's `RuntimeMaxSec=4h` workaround), the store pays
+open-recovery on every restart.
+
+The shipped unit's `TimeoutStopSec=90`
+([`packaging/systemd/weft-server.service:105`](../packaging/systemd/weft-server.service))
+is deliberately generous — the server's own drain (active connections,
+task drain, store close) fits within that budget. An integrator writing
+their own unit should set a stop timeout that exceeds the sum of their
+own drain and the measured ~30 ms close, plus headroom. The default
+systemd `TimeoutStopSec` (90 s on modern systemd, shorter on some
+distributions) is what silently turns every restart into a crash.
+
+---
+
 ## Container
 
 The [Running in a container](reference.md#running-in-a-container) section of

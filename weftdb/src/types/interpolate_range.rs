@@ -344,6 +344,71 @@ impl SegmentStore {
 		});
 		Ok(StoredStream { unit: tick, chunks, run })
 	}
+
+	/// Suggest a symmetric margin that widens `[start, end]` so the read likely holds at least
+	/// `target_knots` non-null samples of `aspect`.
+	///
+	/// The margin is estimated from the non-null sample density in `[start, end]`. **It is an
+	/// estimate**: local density outside the window can differ, so a caller that applies it can
+	/// still get [`TooManyRows`](StoredWindowError::TooManyRows) (which is what [`MAX_KNOTS`]
+	/// exists for) or [`NoSample`](StoredWindowError::NoSample) at the edges.
+	///
+	/// Returns `Ok(0)` when `[start, end]` already holds at least `target_knots` non-null samples,
+	/// or when the window already holds [`MAX_KNOTS`] or more rows (density cannot be reliably
+	/// estimated from an already-dense window).
+	///
+	/// # Errors
+	///
+	/// Returns [`StoredWindowError::NoSample`] when `[start, end]` has no non-null sample.
+	/// Returns an error when `start > end`, `aspect` is undeclared, or `target_knots` is 0 or
+	/// exceeds [`MAX_KNOTS`].
+	pub async fn suggest_interpolation_margin(&self, aspect: &str, start: i64, end: i64, target_knots: usize) -> Result<i64> {
+		self.suggest_interpolation_margin_of(aspect, crate::SeriesId::UNTAGGED, start, end, target_knots).await
+	}
+
+	/// [`suggest_interpolation_margin`](Self::suggest_interpolation_margin) of one series (TAG-8):
+	/// only the samples of `series` are counted toward density.
+	///
+	/// # Errors
+	///
+	/// As [`suggest_interpolation_margin`](Self::suggest_interpolation_margin).
+	pub async fn suggest_interpolation_margin_of(&self, aspect: &str, series: crate::SeriesId, start: i64, end: i64, target_knots: usize) -> Result<i64> {
+		anyhow::ensure!(start <= end, "suggest_interpolation_margin: start {start} is after end {end}");
+		anyhow::ensure!(target_knots >= 1, "suggest_interpolation_margin: target_knots {target_knots} is 0");
+		anyhow::ensure!(target_knots <= MAX_KNOTS, "suggest_interpolation_margin: target_knots {target_knots} exceeds MAX_KNOTS ({MAX_KNOTS})");
+		self.schema_for(aspect).await?.with_context(|| format!("aspect {aspect:?} is not declared"))?;
+
+		let (timestamps, values) = self.read_time_range_of(aspect, series, start, end).await?;
+		let present = values.iter().filter(|v| v.is_some()).count();
+		let total_rows = timestamps.len();
+
+		if present == 0 {
+			return Err(StoredWindowError::NoSample { aspect: aspect.to_string(), lo: start, hi: end }.into());
+		}
+		if present >= target_knots || total_rows >= MAX_KNOTS {
+			return Ok(0);
+		}
+
+		// Compute symmetric margin from observed non-null density in u128 to avoid overflow.
+		// i128 intermediates keep the sign safe for negative timestamps.
+		let span = i128::from(end).saturating_sub(i128::from(start)).unsigned_abs().max(1);
+		let present_u = u128::try_from(present).unwrap_or(u128::MAX);
+		let target_u = u128::try_from(target_knots).unwrap_or(u128::MAX);
+		let max_knots_u = u128::try_from(MAX_KNOTS).unwrap_or(u128::MAX);
+
+		// margin = ceil(span * (target - present) / (2 * present))
+		let needed = target_u.saturating_sub(present_u);
+		let margin_raw = (span * needed).div_ceil(2 * present_u);
+
+		// MAX_KNOTS bound: widened window at observed density must not exceed MAX_KNOTS rows.
+		// margin ≤ ceil(span * (MAX_KNOTS - present) / (2 * present))
+		let slack = max_knots_u.saturating_sub(present_u);
+		let margin_capped = (span * slack).div_ceil(2 * present_u);
+
+		let margin = margin_raw.min(margin_capped);
+		let margin_i64 = i64::try_from(margin).unwrap_or(i64::MAX);
+		Ok(margin_i64)
+	}
 }
 
 #[cfg(test)]
@@ -356,6 +421,7 @@ mod tests {
 	use weft_physical_type::{AspectSchema, PhysicalType};
 
 	use super::*;
+	use crate::{IngestBatch, SeriesSelector, TagSet};
 
 	fn dec(s: &str) -> BigDecimal {
 		BigDecimal::from_str(s).expect("decimal")
@@ -509,6 +575,129 @@ mod tests {
 		assert_eq!(instants.as_slice(), whole.timestamps());
 		assert_eq!(kinds.as_slice(), whole.kinds());
 		assert_eq!(values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), whole.values().iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+		drop(store);
+	}
+
+	// -------------------------------------------------------------------------
+	// suggest_interpolation_margin tests (B-RES-985A)
+	// -------------------------------------------------------------------------
+
+	#[tokio::test]
+	async fn sparse_window_gets_a_margin_that_turns_extrapolation_into_interpolation() {
+		let dir = TempDir::new().expect("tempdir");
+		let store = line_store(&dir).await;
+		let linear = Interpolator::new(Spline::Linear, Resolution::Seconds);
+
+		// [95, 105] holds exactly one knot (at 100). target_knots=4.
+		let margin = store.suggest_interpolation_margin("line", 95, 105, 4).await.expect("margin");
+		assert!(margin > 0, "margin should be positive for sparse data: got {margin}");
+
+		// Apply the margin to interpolate_range: edges should be Interpolated, not Extrapolated.
+		let padded = store.interpolate_range("line", 95, 105, margin, linear).await.expect("interpolates with margin");
+		assert_eq!(padded.kinds()[0], PointKind::Interpolated, "first point should be interpolated with margin {margin}");
+		assert_eq!(padded.kinds()[10], PointKind::Interpolated, "last point should be interpolated with margin {margin}");
+		// Without margin the edges are extrapolated.
+		let bare = store.interpolate_range("line", 95, 105, 0, linear).await.expect("interpolates without margin");
+		assert_eq!(bare.kinds()[0], PointKind::Extrapolated, "without margin the first point is extrapolated");
+		assert_eq!(bare.kinds()[10], PointKind::Extrapolated, "without margin the last point is extrapolated");
+		drop(store);
+	}
+
+	#[tokio::test]
+	async fn dense_window_returns_zero_margin() {
+		let dir = TempDir::new().expect("tempdir");
+		let store = line_store(&dir).await;
+		// [0, 190] holds 20 knots; target_knots=10 is already satisfied.
+		let margin = store.suggest_interpolation_margin("line", 0, 190, 10).await.expect("margin");
+		assert_eq!(margin, 0, "dense window should return 0 margin, got {margin}");
+		// Even target_knots == present returns 0.
+		let margin2 = store.suggest_interpolation_margin("line", 0, 190, 20).await.expect("margin");
+		assert_eq!(margin2, 0, "window with exactly target_knots should return 0 margin, got {margin2}");
+		drop(store);
+	}
+
+	#[tokio::test]
+	async fn null_only_window_returns_no_sample() {
+		let dir = TempDir::new().expect("tempdir");
+		let store = SegmentStore::open(dir.path()).await.expect("opens");
+		store.declare("null_test", &AspectSchema::new(PhysicalType::F64, BigDecimal::from(0), TimeUnit::Seconds)).await.expect("declares");
+		// Seal a window where every value is null.
+		let ts = vec![100_i64, 110, 120];
+		let vs: Vec<Option<BigDecimal>> = vec![None, None, None];
+		store.seal_declared_nullable("null_test", &ts, &vs).await.expect("seals");
+
+		let err = store.suggest_interpolation_margin("null_test", 90, 130, 4).await.expect_err("should error");
+		assert!(matches!(err.downcast_ref::<StoredWindowError>(), Some(StoredWindowError::NoSample { aspect, lo: 90, hi: 130 }) if aspect == "null_test"));
+		assert!(err.to_string().contains("no stored sample"), "{err}");
+
+		// Empty window (no rows at all) also returns NoSample.
+		let err2 = store.suggest_interpolation_margin("null_test", 200, 300, 4).await.expect_err("should error");
+		assert!(matches!(err2.downcast_ref::<StoredWindowError>(), Some(StoredWindowError::NoSample { .. })));
+		drop(store);
+	}
+
+	#[tokio::test]
+	async fn bad_arguments_produce_clean_errors_and_large_span_saturates_safely() {
+		let dir = TempDir::new().expect("tempdir");
+		let store = line_store(&dir).await;
+
+		// Undeclared aspect.
+		let err = store.suggest_interpolation_margin("nope", 0, 10, 4).await.expect_err("undeclared aspect should error");
+		assert!(err.to_string().contains("not declared"), "{err}");
+
+		// start > end.
+		let err = store.suggest_interpolation_margin("line", 10, 0, 4).await.expect_err("start after end should error");
+		assert!(err.to_string().contains("is after end"), "{err}");
+
+		// target_knots == 0.
+		let err = store.suggest_interpolation_margin("line", 0, 10, 0).await.expect_err("target_knots 0 should error");
+		assert!(err.to_string().contains("target_knots") && err.to_string().contains('0'), "{err}");
+
+		// target_knots > MAX_KNOTS.
+		let err = store.suggest_interpolation_margin("line", 0, 10, MAX_KNOTS + 1).await.expect_err("target_knots > MAX_KNOTS should error");
+		assert!(err.to_string().contains("MAX_KNOTS"), "{err}");
+
+		// Huge span × huge target_knots: one knot in an enormous window saturates without overflow
+		// and the result is bounded by the MAX_KNOTS cap.
+		let huge_margin = store.suggest_interpolation_margin("line", i64::MIN / 2, i64::MAX / 2, 1_000_000).await.expect("huge values should saturate, not overflow");
+		assert!(huge_margin >= 0, "margin {huge_margin} should be non-negative");
+
+		drop(store);
+	}
+
+	#[tokio::test]
+	async fn margin_of_isolates_one_series() {
+		let dir = TempDir::new().expect("tempdir");
+		let store = SegmentStore::open(dir.path()).await.expect("opens");
+		store.declare("tagged", &AspectSchema::new(PhysicalType::F64, BigDecimal::from(0), TimeUnit::Seconds)).await.expect("declares");
+
+		// Series A: one knot at 100.
+		let a_tags = TagSet::from_pairs([("host", "a")]).expect("valid tags");
+		store.ingest("tagged", &IngestBatch::dense("a-key", vec![100], vec![BigDecimal::from(100)]).with_groups(a_tags)).await.expect("ingests series a");
+
+		// Series B: dense knots at every 10 seconds from 0 to 190.
+		let b_tags = TagSet::from_pairs([("host", "b")]).expect("valid tags");
+		let ts_b: Vec<i64> = (0..=19).map(|i| i * 10).collect();
+		let vs_b: Vec<BigDecimal> = ts_b.iter().map(|&t| BigDecimal::from(2 * t)).collect();
+		store.ingest("tagged", &IngestBatch::dense("b-key", ts_b, vs_b).with_groups(b_tags)).await.expect("ingests series b");
+
+		// Get series IDs through the public resolve_series API.
+		let series_a = store.resolve_series("tagged", &SeriesSelector::exact([("host", Some("a"))]).expect("valid selector")).await.expect("resolve").expect("series a registered");
+		let series_b = store.resolve_series("tagged", &SeriesSelector::exact([("host", Some("b"))]).expect("valid selector")).await.expect("resolve").expect("series b registered");
+
+		// Series A alone in [95, 105] has 1 knot, needs margin for target_knots=4.
+		let margin_a = store.suggest_interpolation_margin_of("tagged", series_a, 95, 105, 4).await.expect("margin for series a");
+		assert!(margin_a > 0, "sparse series a needs margin > 0, got {margin_a}");
+
+		// Series B alone in [95, 105] has exactly 1 knot at 100.
+		// That's fine — the point is that the _of variant considers only the specified series.
+		let margin_b = store.suggest_interpolation_margin_of("tagged", series_b, 95, 105, 4).await.expect("margin for series b");
+		assert!(margin_b > 0, "sparse series b also needs margin > 0, got {margin_b}");
+
+		// UNTAGGED sees no data in this window → NoSample (no series UNTAGGED was written).
+		let err = store.suggest_interpolation_margin("tagged", 95, 105, 4).await.expect_err("untagged series has no data in window");
+		assert!(matches!(err.downcast_ref::<StoredWindowError>(), Some(StoredWindowError::NoSample { .. })));
+
 		drop(store);
 	}
 

@@ -8,6 +8,38 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 
 ## [Unreleased]
 
+### Library crates - 2026-12-06
+
+Patch releases of the library crates that changed since their last crates.io version. Every
+change is additive; no crate needs a minor bump. The binary crates (`weft-server`,
+`weft-tui`, `weft-bench`) are unchanged.
+
+- **weftdb 0.4.3.** `Database::suggest_interpolation_margin` and
+  `suggest_interpolation_margin_of` suggest a density-adaptive interpolation margin (#985).
+  New `Error::UnknownSegment` (#997) and `Error::UnsortedSegment` (#1017) variants, on the
+  `#[non_exhaustive]` error enum, type the unknown-segment and unsorted-segment refusals.
+  Idle pooled connections are re-checked under the pool lock before their files are freed
+  (#992). There is a size-tiered write selector, advisory only (#984a). Requires
+  weft-physical-type 0.3.3.
+- **weft-physical-type 0.3.3.** The `time_delta` module adds the `TimeDelta` newtype
+  (CHRONO-2B1, #888).
+- **weft-orchestration 0.4.1.** `build_processed_batch_queue_with_report` returns a
+  `BatchProcessReport` listing the batches that were processed and those that failed, with
+  the reason for each (#905). It also re-exports `BatchId` and `BatchFailureReason`.
+  Requires weftdb 0.4.3.
+- **weft-arrow 0.3.2 and weft-arrow-store 0.3.3.** No code changes. They now depend on
+  weft-physical-type 0.3.3, weft-arrow 0.3.2 and weftdb 0.4.3. The published
+  weft-arrow-store 0.3.2 still required weftdb 0.3.
+- **weftdb-client 0.1.2.** README only.
+
+### Fixed
+
+- **`weft-xbench` reports the weftdb version its arms link (TAG-12).** The `weftdb` row of a
+  report's `engines` list carried `weft-bench`'s crate version, so a run on weftdb 0.4.3 said
+  "weftdb 0.3.0". It now carries `weftdb::database::config::VERSION`. Reports written before
+  this fix name the wrong weftdb version; their `source_commit` still identifies the build.
+
+
 ### Added
 
 - **`weft-bench --failure-tagged-rows N` sizes each series of a tagged failure test (#979).**
@@ -33,6 +65,10 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
   or `CARGO_TARGET_DIR` set it built the binary and then exited 127. It now asks `cargo metadata`
   where the target directory is. The hosted runner's is `./target`, so CI is unaffected.
 
+## [1.0.0-beta.3] - 2026-12-05
+
+Built on weftdb 0.4.2. The SOA-17 soak driver now paces its ticks to the clock and records elapsed wall-clock time, and ingest growth assembles batches across corpus copies instead of capping each batch at the corpus boundary. The OpenAPI Maintenance tag is now derived from each route's declared scope, the unsorted-segment refusal is typed as 409 segment_not_sorted, and arrow/parquet move to 60.2.0.
+
 ## [1.0.0-beta.2] - 2026-12-04
 
 Built on weftdb 0.4.2, whose dictionary save no longer rewrites every pattern on each run (one thread at 100% CPU and growing memory on large stores; see 0.4.2 in CHANGELOG.md).
@@ -56,6 +92,15 @@ Built on weftdb 0.4.2, whose dictionary save no longer rewrites every pattern on
   TSBS's `ANY INNER JOIN` runs with `any_join_distinct_right_table_keys = 1`: under ClickHouse's
   current default, its `double-groupby` returns one row per host (timescale/tsbs#278). No timing
   from this is published.
+- **`weft-xbench --tsbs-queries --questdb ADDR` asks QuestDB TSBS's own queries (TAG-12,
+  #341).** The file is loaded over QWP into the table TSBS's QuestDB loader ends up with (`SYMBOL`
+  `hostname`, `LONG` fields, a `timestamp` column, day partitions) and each of the fifteen query
+  types is answered with the SQL TSBS's QuestDB generator writes, on whole-second windows,
+  reported as the `questdb` arm of `tsbs_queries`. `double-groupby` drops TSBS's `GROUP BY` line,
+  which QuestDB 10.1.0 refuses beside `SAMPLE BY`. TSBS's QuestDB `cpu-max-all` returns the hour of
+  the day and its `groupby-orderby-limit` the earliest five minutes, and each is gated against
+  that question, not the other engines'; the rendered report marks those rows † and says so. No
+  timing from this is published.
 
 ## [0.4.2] - 2026-12-03
 
@@ -3333,7 +3378,7 @@ before this release. A bare "0.1" in them means splimes 0.1.
   request by default (`weft_server::MAX_INTERPOLATE_OUTPUT_POINTS`), on every
   `/api/v1/interpolate*` endpoint; set `WEFT_MAX_INTERPOLATE_POINTS` to change it. The
   variable is read once at startup, and a value that is not a positive integer stops
-  `weft-server` from starting. A larger grid is a `400` that names its size and the
+  `weft-server` from starting. A larger grid is a `422 result_too_large` that names its size and the
   limit, refused before anything is allocated; before, a fine resolution over a long
   range tried to allocate all of it.
 - **`weft-server` calibrates the interpolation backends at startup.** Once the listener
@@ -3730,7 +3775,7 @@ before this release. A bare "0.1" in them means splimes 0.1.
   preflight (enough to trigger maintenance, backups and ingest), or reach the API
   through DNS rebinding. While bound to a loopback address (including the IPv4-mapped
   `[::ffff:127.0.0.1]`), the server now answers only requests addressed to `localhost`,
-  `127.0.0.0/8` or `[::1]` (`421 Misdirected Request` otherwise, `/health` and `/ready`
+  `127.0.0.0/8` or `[::1]` (`403 host_not_allowed` otherwise, `/health` and `/ready`
   included) and refuses a state-changing request whose `Origin` is not a loopback origin
   (`403`). Clients that send no `Origin`, such as `curl`, are unaffected. Pages served by
   another local web server (any loopback origin, on any port) are still trusted until
@@ -3744,7 +3789,8 @@ before this release. A bare "0.1" in them means splimes 0.1.
   advisories, replaced the unmaintained `bincode` (RUSTSEC-2025-0141), and removed the
   unsound `lru` 0.16 (RUSTSEC-2026-0253) by disabling turso's unused full-text search.
 
-[Unreleased]: https://github.com/basic-automation/weftdb/compare/v1.0.0-beta.2...HEAD
+[Unreleased]: https://github.com/basic-automation/weftdb/compare/v1.0.0-beta.3...HEAD
+[1.0.0-beta.3]: https://github.com/basic-automation/weftdb/compare/v1.0.0-beta.2...v1.0.0-beta.3
 [1.0.0-beta.2]: https://github.com/basic-automation/weftdb/compare/v1.0.0-beta.1...v1.0.0-beta.2
 [1.0.0-beta.1]: https://github.com/basic-automation/weftdb/compare/v0.4.0...v1.0.0-beta.1
 [0.4.0]: https://github.com/basic-automation/weftdb/compare/v0.3.7...v0.4.0

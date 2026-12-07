@@ -544,9 +544,9 @@ pub struct SplitResponse {
 /// [`ApiError::aspect_not_found`] when the aspect is undeclared,
 /// [`ApiError::busy`] when another maintenance operation held the aspect for the
 /// whole wait, `404 segment_not_found` when the segment id does not exist
-/// in the aspect (#997), and [`ApiError::internal`] on a read/seal/control-plane
-/// failure or the out-of-order segment refusal (which remains an unstructured
-/// `anyhow!` for a follow-up slice).
+/// in the aspect (#997), `409 segment_not_sorted` when the segment is not
+/// time-sorted (#1017), and [`ApiError::internal`] on a read/seal/control-plane
+/// failure.
 pub async fn split_segment(State(state): State<AppState>, Path(aspect): Path<String>, StrictQuery(params): StrictQuery<SplitParams>) -> Result<Json<SplitResponse>, ApiError> {
 	let store = state.store().cloned().ok_or_else(ApiError::unconfigured)?;
 	let budget = state.memory_budget().clone();
@@ -739,6 +739,108 @@ pub async fn expire_aspect(State(state): State<AppState>, Path(aspect): Path<Str
 	let sweep = store.purge_expired(now).await.map_err(|err| maintenance_error(&err))?;
 	drop(store);
 	Ok(Json(ExpireResponse::from(sweep)))
+}
+
+// ── B-REST-3 (#880): metadata repair and rollup backfill endpoints ────────
+
+/// Response body for `POST /api/v1/storage/metadata/rebuild` — the store-wide
+/// aspect-metadata rebuild.
+#[derive(Debug, Clone, Serialize)]
+pub struct RebuildAllMetadataResponse {
+	/// Number of aspects whose rollup was rebuilt from the segment index.
+	pub aspects_rebuilt: usize,
+}
+
+/// Handle `POST /api/v1/storage/metadata/rebuild`: re-derive **every** aspect's
+/// rollup from the durable segment index (roadmap #880).
+///
+/// Delegates to [`SegmentStore::rebuild_all_metadata`](weftdb::SegmentStore::rebuild_all_metadata).
+///
+/// # Errors
+///
+/// [`ApiError::unconfigured`] when no store is attached, or
+/// [`ApiError::internal`] when the store reports a read or write failure.
+pub async fn rebuild_all_metadata(State(state): State<AppState>) -> Result<Json<RebuildAllMetadataResponse>, ApiError> {
+	let store = state.store().cloned().ok_or_else(ApiError::unconfigured)?;
+	drop(state);
+	let aspects_rebuilt = store.rebuild_all_metadata().await.map_err(ApiError::internal)?;
+	drop(store);
+	Ok(Json(RebuildAllMetadataResponse { aspects_rebuilt }))
+}
+
+/// Serializable representation of a rebuilt aspect's metadata.
+#[derive(Debug, Clone, Serialize)]
+pub struct AspectMetadataResponse {
+	/// Number of sealed segments recorded for the aspect.
+	pub segment_count: usize,
+	/// Total rows (present and null) across every segment.
+	pub total_rows: u64,
+	/// Total null rows across every segment.
+	pub total_nulls: u64,
+	/// Total realized on-disk bytes across every `.weftseg` frame.
+	pub total_bytes: u64,
+	/// The number of sealed segments whose timestamps are **not** monotonic
+	/// non-decreasing.
+	pub unsorted_segments: usize,
+	/// The inclusive `(min, max)` timestamp span, or `null` when the aspect
+	/// holds no non-empty segment.
+	pub time_range: Option<(i64, i64)>,
+	/// The inclusive `(min, max)` value span as decimal strings, or `null`
+	/// when the aspect holds no value-bearing segment.
+	pub value_range: Option<(String, String)>,
+}
+
+impl From<weftdb::AspectMetadata> for AspectMetadataResponse {
+	fn from(meta: weftdb::AspectMetadata) -> Self {
+		Self { segment_count: meta.segment_count, total_rows: meta.total_rows, total_nulls: meta.total_nulls, total_bytes: meta.total_bytes, unsorted_segments: meta.unsorted_segments, time_range: meta.time_range, value_range: meta.value_range.map(|(lo, hi)| (lo.to_string(), hi.to_string())) }
+	}
+}
+
+/// Handle `POST /api/v1/storage/{aspect}/metadata/rebuild`: recompute one
+/// aspect's rollup from its segment index (roadmap #880).
+///
+/// Delegates to [`SegmentStore::rebuild_aspect_metadata`](weftdb::SegmentStore::rebuild_aspect_metadata).
+///
+/// # Errors
+///
+/// [`ApiError::unconfigured`] when no store is attached,
+/// [`ApiError::aspect_not_found`] when the aspect is undeclared, or
+/// [`ApiError::internal`] when the store reports a read or write failure.
+pub async fn rebuild_aspect_metadata(State(state): State<AppState>, Path(aspect): Path<String>) -> Result<Json<AspectMetadataResponse>, ApiError> {
+	let store = state.store().cloned().ok_or_else(ApiError::unconfigured)?;
+	drop(state);
+	// Undeclared aspect → 404 (mirrors the read surface's not-found semantics).
+	if store.schema_for(&aspect).await.map_err(|err| error::classify_read(&err))?.is_none() {
+		return Err(ApiError::aspect_not_found(format!("aspect `{aspect}` has no declared schema in the segment store")));
+	}
+	let meta = store.rebuild_aspect_metadata(&aspect).await.map_err(ApiError::internal)?;
+	drop(store);
+	Ok(Json(AspectMetadataResponse::from(meta)))
+}
+
+/// Response body for `POST /api/v1/storage/rollups/backfill` — the number of
+/// missing rollup rows materialized.
+#[derive(Debug, Clone, Serialize)]
+pub struct BackfillRollupsResponse {
+	/// Number of rollup rows that were missing and have now been rebuilt.
+	pub rollups_backfilled: usize,
+}
+
+/// Handle `POST /api/v1/storage/rollups/backfill`: backfill the materialized
+/// rollup rows that are missing (roadmap #880).
+///
+/// Delegates to [`SegmentStore::backfill_missing_rollups`](weftdb::SegmentStore::backfill_missing_rollups).
+///
+/// # Errors
+///
+/// [`ApiError::unconfigured`] when no store is attached, or
+/// [`ApiError::internal`] when the store reports a read or write failure.
+pub async fn backfill_missing_rollups(State(state): State<AppState>) -> Result<Json<BackfillRollupsResponse>, ApiError> {
+	let store = state.store().cloned().ok_or_else(ApiError::unconfigured)?;
+	drop(state);
+	let rollups_backfilled = store.backfill_missing_rollups().await.map_err(ApiError::internal)?;
+	drop(store);
+	Ok(Json(BackfillRollupsResponse { rollups_backfilled }))
 }
 
 #[cfg(test)]
@@ -1680,7 +1782,7 @@ mod tests {
 	}
 
 	/// B-REST-2 (#879): the split endpoint refuses an out-of-order segment with
-	/// the same error class the library reports.
+	/// the typed `409 segment_not_sorted` (#1017).
 	#[tokio::test]
 	async fn split_segment_endpoint_refuses_an_out_of_order_segment() {
 		let dir = TempDir::new().unwrap();
@@ -1691,15 +1793,13 @@ mod tests {
 		let uri = format!("/api/v1/storage/price/split?segment={}&at=15", d.id);
 		let response = router.oneshot(Request::builder().method("POST").uri(uri).body(Body::empty()).unwrap()).await.unwrap();
 		let status = response.status();
-		// The library returns an error that falls through `maintenance_error` → `classify_typed` →
-		// `ApiError::internal` (500) because it is an unstructured `anyhow::Error`, not a typed one.
-		// The sibling maintenance routes behave the same way for this condition.
-		assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+		// The library now returns a typed `StoreError::UnsortedSegment`, so
+		// `maintenance_error` → `classify_typed` maps it to `409 segment_not_sorted`.
+		assert_eq!(status, StatusCode::CONFLICT);
 		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
 		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-		// Same opaque 500 envelope as the unknown-segment case: code and sentence, not cause text.
-		assert_eq!(json["code"], "internal", "body: {json}");
-		assert_eq!(json["error"], "the server could not complete the request", "body: {json}");
+		assert_eq!(json["code"], "segment_not_sorted", "body: {json}");
+		assert!(json["error"].as_str().unwrap().contains("out of order"), "body: {json}");
 		assert_eq!(store.segment_count("price").await.unwrap(), 1, "a rejected split leaves the store untouched");
 		drop(store);
 		dir.close().unwrap();
