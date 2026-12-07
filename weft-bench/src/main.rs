@@ -557,7 +557,7 @@ async fn run_fan_out_workload(cli: &Cli) -> anyhow::Result<ExitCode> {
 /// summary of it.
 async fn run_crash_matrix(cli: &Cli, profile: &IngestProfile, corpus: &weft_bench::UciCorpus) -> anyhow::Result<ExitCode> {
 	let uci = cli.uci.clone().ok_or_else(|| anyhow::anyhow!("--crash-matrix needs --uci"))?;
-	let params = weft_bench::failure::FailureParams { uci, column: cli.uci_column.clone(), corpus_rows: cli.ingest_rows, rows: cli.failure_rows, reps: cli.failure_reps, compact_to: cli.failure_compact_to, kill_within: std::time::Duration::from_millis(cli.failure_kill_within_ms), seed: cli.seed, exe: std::env::current_exe()? };
+	let params = weft_bench::failure::FailureParams { uci, column: cli.uci_column.clone(), corpus_rows: cli.ingest_rows, rows: cli.failure_rows, tagged_rows: cli.failure_tagged_rows, reps: cli.failure_reps, compact_to: cli.failure_compact_to, kill_within: std::time::Duration::from_millis(cli.failure_kill_within_ms), seed: cli.seed, exe: std::env::current_exe()? };
 	let seeds: Vec<u64> = (0..cli.crash_matrix_seeds as u64).map(|offset| cli.seed.wrapping_add(offset)).collect();
 	let metadata = RunMetadata::capture(rfc3339_now());
 	let cells = weft_bench::crash_matrix::run_matrix(profile, &corpus.timestamps, &corpus.values, corpus.decimal_scale, &params, &seeds).await.map_err(|e| anyhow::anyhow!("crash matrix failed to run: {e:#}"))?;
@@ -583,7 +583,7 @@ async fn run_crash_matrix(cli: &Cli, profile: &IngestProfile, corpus: &weft_benc
 /// `--failure`: each failure test in turn, one report each (#147).
 async fn run_failures(cli: &Cli, profile: &IngestProfile, corpus: &weft_bench::UciCorpus) -> anyhow::Result<ExitCode> {
 	let uci = cli.uci.clone().ok_or_else(|| anyhow::anyhow!("--failure needs --uci"))?;
-	let params = weft_bench::failure::FailureParams { uci, column: cli.uci_column.clone(), corpus_rows: cli.ingest_rows, rows: cli.failure_rows, reps: cli.failure_reps, compact_to: cli.failure_compact_to, kill_within: std::time::Duration::from_millis(cli.failure_kill_within_ms), seed: cli.seed, exe: std::env::current_exe()? };
+	let params = weft_bench::failure::FailureParams { uci, column: cli.uci_column.clone(), corpus_rows: cli.ingest_rows, rows: cli.failure_rows, tagged_rows: cli.failure_tagged_rows, reps: cli.failure_reps, compact_to: cli.failure_compact_to, kill_within: std::time::Duration::from_millis(cli.failure_kill_within_ms), seed: cli.seed, exe: std::env::current_exe()? };
 	let metadata = RunMetadata::capture(rfc3339_now());
 	let mut code = ExitCode::SUCCESS;
 	for &failure in &cli.failure {
@@ -1399,6 +1399,9 @@ struct Cli {
 	failure: Vec<weft_bench::failure::Failure>,
 	/// Ingest mode: rows each failure rep's store is fed (`--failure-rows`).
 	failure_rows: u64,
+	/// Ingest mode: rows each series of a tagged failure test's store is fed
+	/// (`--failure-tagged-rows`); `None` for `failure_rows`.
+	failure_tagged_rows: Option<u64>,
 	/// Ingest mode: failures injected per test (`--failure-reps`).
 	failure_reps: usize,
 	/// Ingest mode: rows a failure test's compaction coalesces toward (`--failure-compact-to`).
@@ -1722,6 +1725,7 @@ impl Cli {
 			compressed_query_compact: None,
 			failure: Vec::new(),
 			failure_rows: 1_000_000,
+			failure_tagged_rows: None,
 			failure_reps: 5,
 			failure_compact_to: 65_536,
 			failure_kill_within_ms: 2_000,
@@ -1835,6 +1839,7 @@ impl Cli {
 				self.failure = if which == "all" { weft_bench::failure::Failure::ALL.to_vec() } else { vec![weft_bench::failure::Failure::parse(&which).ok_or_else(|| format!("--failure: {which:?} is not kill-ingest, kill-compaction, corrupt-segment or all"))?] };
 			}
 			"--failure-rows" => self.failure_rows = parse_growth_checkpoints(&take_value(key)?).map_err(|_| "--failure-rows needs one row count of at least 2 (e.g. 1M)".to_string()).and_then(|v| if v.len() == 1 { Ok(v[0]) } else { Err("--failure-rows takes one row count".to_string()) })?,
+			"--failure-tagged-rows" => self.failure_tagged_rows = Some(parse_growth_checkpoints(&take_value(key)?).map_err(|_| "--failure-tagged-rows needs one row count of at least 2 (e.g. 334k)".to_string()).and_then(|v| if v.len() == 1 { Ok(v[0]) } else { Err("--failure-tagged-rows takes one row count".to_string()) })?),
 			"--failure-reps" => self.failure_reps = parse_positive(key, &take_value(key)?)?,
 			"--failure-compact-to" => self.failure_compact_to = parse_positive(key, &take_value(key)?)? as u64,
 			"--failure-kill-within-ms" => self.failure_kill_within_ms = parse_positive(key, &take_value(key)?)? as u64,
@@ -2717,6 +2722,11 @@ INGEST OPTIONS (with --ingest):
                              acknowledged row exactly and never serve a wrong value.
                              One report per test; latency is the reopen time
         --failure-rows <N>   Rows each rep's store is fed [default: 1M]
+        --failure-tagged-rows <N>
+                             Rows each series of a tagged test's store is fed; the
+                             tagged tests write 3 series, so a third of
+                             --failure-rows matches the untagged tests' work
+                             [default: --failure-rows]
         --failure-reps <N>   Failures per test [default: 5]
         --failure-compact-to <ROWS>
                              Segment rows the killed compaction aims at [default: 65536]
@@ -2934,12 +2944,13 @@ mod tests {
 	#[test]
 	fn failure_takes_a_test_or_all_and_stands_alone() {
 		let cli = expect_run(&["--ingest", "--uci", "u.txt", "--failure", "all", "--failure-rows", "2M", "--failure-reps", "3"]);
-		assert_eq!((cli.failure.len(), cli.failure_rows, cli.failure_reps), (6, 2_000_000, 3));
+		assert_eq!((cli.failure.len(), cli.failure_rows, cli.failure_tagged_rows, cli.failure_reps), (6, 2_000_000, None, 3));
+		assert_eq!(expect_run(&["--ingest", "--uci", "u.txt", "--failure", "all", "--failure-tagged-rows", "334k"]).failure_tagged_rows, Some(334_000));
 		assert_eq!(expect_run(&["--ingest", "--uci", "u.txt", "--failure", "kill-ingest"]).failure, [weft_bench::failure::Failure::KillIngest]);
 		assert_eq!(expect_run(&["--ingest", "--uci", "u.txt", "--failure", "kill-ingest-tagged"]).failure, [weft_bench::failure::Failure::KillIngestTagged]);
 		assert_eq!(expect_run(&["--ingest", "--uci", "u.txt", "--failure", "kill-compaction-tagged"]).failure, [weft_bench::failure::Failure::KillCompactionTagged]);
 		assert_eq!(expect_run(&["--ingest", "--uci", "u.txt", "--failure", "corrupt-segment-tagged"]).failure, [weft_bench::failure::Failure::CorruptSegmentTagged]);
-		for bad in [&["--ingest", "--uci", "u.txt", "--failure", "power-loss"][..], &["--failure", "kill-ingest"][..], &["--ingest", "--uci", "u.txt", "--failure", "all", "--query-mix", "3"][..]] {
+		for bad in [&["--ingest", "--uci", "u.txt", "--failure", "power-loss"][..], &["--failure", "kill-ingest"][..], &["--ingest", "--uci", "u.txt", "--failure", "all", "--query-mix", "3"][..], &["--ingest", "--uci", "u.txt", "--failure", "all", "--failure-tagged-rows", "1"][..], &["--ingest", "--uci", "u.txt", "--failure", "all", "--failure-tagged-rows", "1,2"][..]] {
 			assert!(run_cli(bad).is_err(), "{bad:?}");
 		}
 	}

@@ -13680,3 +13680,41 @@ run can be publishable calibration evidence. This entry proposes the substitutio
 **Also fixed in this branch.** `verdict.publishable_requires` in the Darwin profile said
 "performance governor", which no Mac can satisfy; it now names the AC / Low Power Mode /
 caffeinate triple and points here.
+
+## 2026-12-05 — The crash matrix's tagged cells get their untagged twins' total work, not a longer timeout (#979, TAG-12)
+
+**Ambiguous.** #979 lists four remedies for the `crash matrix` job running into its own 120-minute
+cap (raise the cap for scheduled runs, shard the matrix, trim the pull-request leg, narrow the
+trigger) and picks none. The TAG-12 handoff of 2026-11-17 (`docs/roadmap-notes.md`) had already
+said what to do if the tagged cells made the matrix run long: lower `--rows` for them instead of
+dropping them.
+
+**Measured first.** Two of the 2026-12-05 runs, read from their logs (`gh run view --log`), cell by
+cell: run 47468471384 spent 7.3 min building and 93 min in cells, of which the three tagged cells
+took 73 min (`kill-ingest-tagged` 19.7, `kill-compaction-tagged` 30.1, `corrupt-segment-tagged`
+23.3); run 47487947298 spent 56 min in cells, 43.5 of them tagged. Both are 78%. Each tagged cell
+fed every one of its three series `--rows` (100,000), so it did three times its twin's ingest, and
+took 3.2–3.9 times as long.
+
+**Chosen.** `weft-bench --failure-tagged-rows N` feeds each series of a tagged test `N` rows, and
+`scripts/crash-matrix.sh` passes a third of `--rows` (rounded up, 33,334) unless `--tagged-rows`
+says otherwise. Every tagged cell then ingests the same 100,000 rows in total as its untagged twin,
+in 5-row batches as before (the generated fixture is five rows, and a batch never wraps it), so each
+series still sees about 6,700 batches and the kill point, compaction and byte flip still land among
+interleaved series. The flag defaults to `--failure-rows` per series, so a direct `--failure` run
+is unchanged.
+
+**Rejected.**
+- Raising `timeout-minutes`: the soak would still take up to 109 minutes of runner time on every
+  core-crate pull request, and a slow runner would still decide the verdict.
+- Sharding: three jobs each rebuilding `weft-bench` in release (7 minutes each) to run the same
+  work, and the one `bench-report` artifact becomes three.
+- Dropping the tagged cells from the pull-request leg: those cells are TAG-12's multi-series crash
+  evidence, and the 2026-11-17 handoff named dropping them as the thing not to do.
+- Narrowing the `paths:` trigger: a separate question (which diffs deserve the soak) that does not
+  shorten a run that does fire.
+
+**Not verified here.** CI does not run for this branch (`[skip ci]`). If a tagged cell's time scales with
+its rows, the per-cell figures above put the two runs at about 60 and 36 minutes (build, untagged
+cells and the fault-injection tail unchanged, tagged cells at a third). The first `crash matrix` run after this lands
+is the measurement, and #979 stays open until it shows the job well inside the cap.

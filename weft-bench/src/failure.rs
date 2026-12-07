@@ -96,6 +96,12 @@ impl Failure {
 		}
 	}
 
+	/// Whether the test writes [`TAGGED_SERIES`] tagged series rather than one untagged aspect.
+	#[must_use]
+	pub const fn is_tagged(self) -> bool {
+		matches!(self, Self::KillIngestTagged | Self::KillCompactionTagged | Self::CorruptSegmentTagged)
+	}
+
 	/// Parse a CLI name.
 	#[must_use]
 	pub fn parse(s: &str) -> Option<Self> {
@@ -114,6 +120,10 @@ pub struct FailureParams {
 	pub corpus_rows: usize,
 	/// Rows each rep's store is fed.
 	pub rows: u64,
+	/// Rows each series of a tagged test's store is fed; `None` feeds each series `rows`. A tagged
+	/// test writes [`TAGGED_SERIES`] series, so `rows / TAGGED_SERIES` gives it the same total work
+	/// as its untagged twin (the crash matrix does this, #979).
+	pub tagged_rows: Option<u64>,
 	/// Failures injected per test (`>= 1`).
 	pub reps: usize,
 	/// Rows a compaction coalesces toward.
@@ -126,6 +136,19 @@ pub struct FailureParams {
 	pub exe: PathBuf,
 }
 
+impl FailureParams {
+	/// The rows each series of `failure`'s store is fed: `tagged_rows` (or `rows`) for a tagged
+	/// test, `rows` for an untagged one.
+	#[must_use]
+	pub fn series_rows(&self, failure: Failure) -> u64 {
+		if failure.is_tagged() {
+			self.tagged_rows.unwrap_or(self.rows)
+		} else {
+			self.rows
+		}
+	}
+}
+
 /// Run one failure test, `params.reps` times; one result.
 ///
 /// # Errors
@@ -134,7 +157,8 @@ pub struct FailureParams {
 /// a store operation the harness itself makes failing. What the reopened store holds is not an
 /// error: a wrong answer fails the result's gate.
 pub async fn run_failure(failure: Failure, profile: &IngestProfile, timestamps: &[i64], values: &[BigDecimal], value_scale: u8, params: &FailureParams) -> anyhow::Result<BenchResult> {
-	anyhow::ensure!(params.reps > 0 && params.rows >= 2 && profile.batch_rows > 0 && params.compact_to > 0, "failure tests need reps, rows, a batch size and a compaction target above zero");
+	anyhow::ensure!(params.reps > 0 && params.rows >= 2 && params.tagged_rows.is_none_or(|r| r >= 2) && profile.batch_rows > 0 && params.compact_to > 0, "failure tests need reps, rows, a batch size and a compaction target above zero");
+	let series_params = FailureParams { rows: params.series_rows(failure), ..params.clone() };
 	anyhow::ensure!(timestamps.len() >= 2 && timestamps.len() == values.len(), "a failure-test corpus needs at least two rows and as many values as timestamps");
 	let stride = timestamps[1] - timestamps[0];
 	let tiled = Tiled { timestamps, values, period: timestamps[timestamps.len() - 1] - timestamps[0] + stride };
@@ -175,7 +199,7 @@ pub async fn run_failure(failure: Failure, profile: &IngestProfile, timestamps: 
 				(recovery, held, ok, format!("killed after {acked} acknowledged rows; reopened holding {held}"))
 			}
 			// Boxed: inline, the tagged reps' futures push callers past clippy's `large_futures`.
-			Failure::KillIngestTagged | Failure::KillCompactionTagged | Failure::CorruptSegmentTagged => Box::pin(tagged_rep(failure, profile, &tiled, value_scale, params, &root, &mut rng)).await?,
+			Failure::KillIngestTagged | Failure::KillCompactionTagged | Failure::CorruptSegmentTagged => Box::pin(tagged_rep(failure, profile, &tiled, value_scale, &series_params, &root, &mut rng)).await?,
 			Failure::KillCompaction => {
 				seal(&root, &profile.aspect, value_scale, &tiled, params.rows, batch).await?;
 				let kill_ms = rng.random_range(0..=u64::try_from(params.kill_within.as_millis()).unwrap_or(u64::MAX));
@@ -235,7 +259,7 @@ pub async fn run_failure(failure: Failure, profile: &IngestProfile, timestamps: 
 		eprintln!("failure {} rep {rep}: {note}", failure.as_str());
 	}
 	let measured_ns = samples.iter().copied().fold(0_u64, u64::saturating_add);
-	Ok(BenchResult { schema_version: SCHEMA_VERSION, profile: format!("{}-{}", profile.name, failure.as_str()), adapter: "weftdb".to_string(), workload: WORKLOAD_FAILURE.to_string(), reps: samples.len(), dataset: DatasetMeta { input_points: usize::try_from(params.rows)?, output_points: samples.len(), irregular: false, missingness_fraction: 0.0, seed: params.seed, signal_shape: None }, latency: LatencyStats::from_samples(&samples), latency_ci: None, throughput_points_per_sec: 0.0, timing: TimingBreakdown { dataset_generation_ns: 0, measured_ns, end_to_end_ns: span_ns(started) }, correctness: CorrectnessReport { output_count_ok: passed, expected_output_points: samples.len(), actual_output_points: samples.len(), values_finite: true, result_sha256: Some(digest.finish()) }, accuracy: None, storage: None, cold_warm: ColdWarm::from_samples(&samples), gpu_pool: None, adapter_info: None, growth: None, online: None, compressed_query: None, analytics: None, samples_ns: samples, between_run: None, gpu_economics: None })
+	Ok(BenchResult { schema_version: SCHEMA_VERSION, profile: format!("{}-{}", profile.name, failure.as_str()), adapter: "weftdb".to_string(), workload: WORKLOAD_FAILURE.to_string(), reps: samples.len(), dataset: DatasetMeta { input_points: usize::try_from(series_params.rows.saturating_mul(if failure.is_tagged() { TAGGED_SERIES } else { 1 }))?, output_points: samples.len(), irregular: false, missingness_fraction: 0.0, seed: params.seed, signal_shape: None }, latency: LatencyStats::from_samples(&samples), latency_ci: None, throughput_points_per_sec: 0.0, timing: TimingBreakdown { dataset_generation_ns: 0, measured_ns, end_to_end_ns: span_ns(started) }, correctness: CorrectnessReport { output_count_ok: passed, expected_output_points: samples.len(), actual_output_points: samples.len(), values_finite: true, result_sha256: Some(digest.finish()) }, accuracy: None, storage: None, cold_warm: ColdWarm::from_samples(&samples), gpu_pool: None, adapter_info: None, growth: None, online: None, compressed_query: None, analytics: None, samples_ns: samples, between_run: None, gpu_economics: None })
 }
 
 /// The child process, which reports progress on stdout one line at a time and is meant to be killed.
