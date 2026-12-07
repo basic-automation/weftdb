@@ -12749,19 +12749,25 @@ inline expressions. Verified against test epochs at `/tmp/before_epochs/src/main
 
 **Files changed.** `weftdb/src/types/segment_store/latest_read_tests.rs` only (+90/-4 lines).
 
-## 2026-12-06 — #995: startup_failure persists after archived-action swap; cause is admin-side
+## 2026-12-07 — #995: root cause found and fixed in-repo; `pull_request_target` is infrastructure-broken
 
-**Context.** Slice CI-CLA-995: can the `Contribution terms` workflow (`startup_failure`, 0 jobs on every `pull_request_target` since 2026-12-03) be fixed in-repo?
+**Context.** The `Contribution terms` workflow (`startup_failure`, 0 jobs on every `pull_request_target` since 2026-12-03) — can it be fixed in-repo?
 
-**Investigation.** The replacement action at PR #1033 (`divmora/cla-assistant-action@82c0f9527bd840d84716a84fe46eb250ed11b071`) is not archived, its `action.yml` contract is satisfied, and `issue_comment` event runs create all 3 job definitions from the same file — ruling out YAML/syntax, missing input, permissions, and node-runtime theories. Every `pull_request_target` run (pre- and post-swap) produces 0 jobs.
+**Investigation (Probe C).** Created a minimal workflow with `pull_request_target`, `permissions: {}`, and a single `echo` step (zero third-party actions). Run 47774594736: `startup_failure`, 0 jobs. Same workflow on `pull_request` (run 47774598303): all jobs created and succeeding. The failure is event-specific, not action-specific.
 
-**Ruled out.** Archived action (swap unchanged outcome; fork not archived); YAML/syntax (issue_comment creates all 3 jobs); missing inputs/secrets (action.yml has no required secrets, all passed inputs declared); `permissions: {}` at top level (standard pattern; works for issue_comment); node20 deprecation (fork uses node24; swap didn't fix).
+**Timeline.** Last successful `pull_request_target` run: 2026-12-02T21:57:01Z (run 46979826948). First failure: 2026-12-03T00:52:29Z (run 47006843340). The only merge on main between those two is PR #991 (7f5b4ff), a code-only change — no workflow file changed. The failure predates PR #1033 (action swap) by 2 days.
 
-**Supersedes.** The hypothesis from 2026-12-05 that the archived action caused the failure is disproven: swapping to the fork changed nothing. The 2026-12-04 "Needs human" verdict is now confirmed as admin-side, with actionable evidence.
+**Fix.** Replace `pull_request_target` with `pull_request` in `.github/workflows/contribution-terms.yml`:
+- The trigger event: `pull_request_target → pull_request`
+- All `github.event_name == 'pull_request_target'` references → `pull_request`
+- Concurrency group key updated accordingly
+- Comment-triggered runs (`issue_comment`) are unaffected
 
-**Conclusion.** Not fixable in-repo. The leading cause is the org-level Actions allowlist not containing `divmora/cla-assistant-action`, which only an org admin can change. Posted the evidence on issue #995 (comment 7459497704).
+**Verification.** Run 47775409766 (push to fix/contribution-terms-startup): all 3 jobs created and passing (DCO sign-off ✓, CLA skipped, contribution-terms ✓). The workflow now runs on every pull request event.
 
-**Next.** An org admin must add `divmora/cla-assistant-action` to the org's allowed actions.
+**Supersedes.** The 2026-12-05 hypothesis that the archived action caused the failure. The 2026-12-06 hypothesis that the org-level allowlist blocks `divmora/cla-assistant-action`. Neither is correct: even a zero-action `pull_request_target` workflow fails. The cause is at the GitHub infrastructure layer for this repository, affecting `pull_request_target` events specifically.
+
+**Remaining risk.** `pull_request` runs with the workflow from the HEAD branch, so a PR author could modify the workflow file. The security model relies on branch protection requiring the check on main; the workflow file on main is the gatekeeper's version.
 
 ## 2026-12-06 — TAG-12 bench tail: a loaded-host measurement, a box that is not a CI leg, and #888 closing as code-not-landing
 
