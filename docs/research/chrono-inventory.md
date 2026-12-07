@@ -122,7 +122,7 @@ All source files counted from `rg -cn 'chrono::' --type rust`. Total: **~272 lin
 
 | Category                       | Count | Key crates                          |
 |--------------------------------|-------|-------------------------------------|
-| **Clock reads (`Utc::now`)**   | 37    | weftdb (25), weft-bench (10), rest |
+| **Clock reads (`Utc::now`)**   | 51 (32 under `src/`, 19 under `tests/`/`benches/`/`examples/`) | weftdb (24), weft-orchestration (16), weft-server (8) |
 | **Duration arithmetic**        | ~77   | weftdb (compression, outputs), orchestration, detectors |
 | **Instant timestamp**          | ~68   | weftdb (input_measurement, measurement, aspect, database/inputs) |
 | **RFC 3339 formatting**        | ~40   | weft-bench (main, manifest, e2e), weft-reduce, weft-server, weft-xbench |
@@ -144,6 +144,40 @@ All source files counted from `rg -cn 'chrono::' --type rust`. Total: **~272 lin
 | weft-tui          | ~2          | ~5                     | Display formatting              |
 | weft-line-protocol| ~1          | ~1                     | Timestamp offset (minor)        |
 | compat/v010       | ~1          | ~1                     | Legacy fixture generation       |
+
+### 3.3.1 Verified clock-read census (2026-12-03, re-measured at `f85ddee`)
+
+An earlier draft of this document (and issue #889) put the clock-read count at 37 with weftdb at 25 and
+weft-bench at 10. That figure is not reproducible and is superseded. The table below was produced by
+`grep -rn --include='*.rs' 'Utc::now' <crate> | wc -l` per crate, counting every occurrence of the token
+(including `Utc::now` passed as a function reference, and including doc comments that show the call):
+
+| Crate | `Utc::now` total | under `src/` | `tests/` + `benches/` + `examples/` |
+|-------|-----------------|--------------|--------------------------------------|
+| weftdb | 24 | 9 | 15 |
+| weft-orchestration | 16 | 12 | 4 |
+| weft-server | 8 | 8 | 0 |
+| weft-bench | 1 | 1 | 0 |
+| weft-xbench | 1 | 1 | 0 |
+| weft-tui | 1 | 1 | 0 |
+| weft-reduce, weft-client, weft-line-protocol, weft-physical-type | 0 | 0 | 0 |
+| **total** | **51** | **32** | **19** |
+
+Three corrections follow from it:
+
+- **weft-server's 8 are all production**, and none of them looks like a call: they are `Utc::now` passed as
+  a function reference into `map_or_else` / `unwrap_or_else` as the fallback when a request omits its
+  window — `weft-server/src/downsample.rs:242,243,674,675` and `weft-server/src/interpolate.rs:441,442,884,885`.
+  A census that greps for `Utc::now()` with parentheses misses every one of them.
+- **Phase A is already partly done in `weft-bench`**: the ~21 `RunMetadata::capture(…)` call sites at
+  `weft-bench/src/main.rs` (for example `:210`, `:236`, `:262`) already read `SystemTime::now()` and only
+  use chrono as the RFC 3339 *formatter*. That crate's remaining chrono use is formatting, not clock
+  reading, so a "migrate weft-bench's clocks" slice would be re-doing finished work; what is left there is
+  collapsing the duplicated `DateTime::<Utc>::from_timestamp_millis(…)` expression into one helper.
+- **`weft-xbench` declares chrono directly, not through the workspace**: `weft-xbench/Cargo.toml:23` is
+  `chrono = { version = "0.4", features = ["serde"] }` while every other crate uses
+  `chrono = { workspace = true, … }`. Phase D's "delete the workspace entry" step would leave that crate
+  building against its own pinned chrono, so its `Cargo.toml` has to be part of the purge.
 
 ### 3.4 Serde feature usage
 
@@ -221,13 +255,39 @@ The major migration blockers:
 
 2. **Duration arithmetic in orchestration** (weft-orchestration, 54 lines). The detector and batch-utility code chains `Duration::seconds()`, `.num_seconds()`, `.checked_add()`, `.max()`/`.min()` operations. A newtype wrapping `i64` nanoseconds would preserve most expressions but the transition touches ~77 call sites.
 
-3. **Server-side TimeDelta** (weft-server, 5 sites). `chrono::TimeDelta::seconds()` is used for interpolation window expansion. Replaceable by a wrapper but breaks one function signature.
+3. **Server-side TimeDelta** (weft-server). The three explicit `chrono::TimeDelta::` call sites
+   (`weft-server/src/interpolate.rs:1440,1442,1445`) are all inside test modules. Production code obtains a
+   `TimeDelta` only implicitly, by subtracting `DateTime<Utc>` values for the interpolation window (for
+   example the `margin = end - start` default in `weft-server/src/stored_interpolate.rs`). A replacement
+   therefore has to cover the implicit window arithmetic, not five named call sites.
 
 ### 5.3 Recommended migration order
 
-1. **Phase A — Clock read replacement (low-hanging fruit):** Replace all 37 `Utc::now()` calls with `std::time::SystemTime::now()`. This removes the largest single chrono feature-group without touching any public API. The database/inputs.rs uses `.timestamp_millis()` on the result, which is a direct `.duration_since()` call.
+1. **Phase A — Clock read replacement (low-hanging fruit):** 32 `Utc::now` sites live under a `src/` tree (51 including `tests/`, `benches/` and `examples/`; see §3.3.1). Replace them with `std::time::SystemTime::now()`, keeping chrono as the RFC 3339 formatter wherever the value is rendered. This removes the largest single chrono feature-group without touching any public API. It is **partly done already**: `weft-bench`'s run-metadata timestamps and `weftdb`'s `fn now_ms() -> i64` (`weftdb/src/types/segment_store.rs`) already read `SystemTime`, and weftdb has only 9 `Utc::now` sites left under `src/` — the largest remaining block is `weft-server`'s 8 window-fallback reads, which are function references (`map_or_else(Utc::now, …)`), not calls.
 
 2. **Phase B — Duration newtype (internal crates):** Introduce a `weft-physical-type::TimeDelta` (or similar) that wraps `i64` nanoseconds and provides arithmetic ops. Migrate weftdb (non-public), weft-orchestration, weft-server, weft-reduce internal Duration uses. Keep `chrono::Duration` in published API structs (Event) until the next breaking release.
+
+    **Phase B status (2026-12-05).** Phase B splits into three steps with distinct blockers.
+    B1 is the `TimeDelta` type itself, a chrono-free i128-nanosecond newtype in `weft-physical-type`
+    (see Risk 4); merged as `6995687` (PR #994, 2026-12-05). No `weftdb` call site uses it yet.
+    B2 is the `weftdb` call sites. What the public-surface freeze (#238) actually pins is **two**
+    public items typed `chrono::Duration` — `Event::duration` at `weftdb/src/types/event.rs:116`
+    and `calculate_tier_aggressiveness` at `weftdb/src/types/compression/mod.rs:257` — plus the
+    on-disk `duration_serde` at `weftdb/src/types/compression/config.rs:201-225`. Four more
+    `Duration` items are often assumed to be chrono-typed and are not: `STAGING_SWEEP_AGE` at
+    `weftdb/src/types/backup.rs:470` (that file imports no chrono at all) and
+    `DEFAULT_MAINTENANCE_WAIT`, `DEFAULT_MAINTENANCE_BREAKER_COOLDOWN`,
+    `DEFAULT_DECODE_BREAKER_COOLDOWN` at `weftdb/src/types/segment_store.rs:806,877,889` — they are
+    `std::time::Duration` (`use std::time::{Duration, Instant}` at `:81`), so migrating them is
+    already chrono-free and is not blocked by the freeze. Internal `weftdb` duration arithmetic
+    (compression tiers, `analyze_range`, maintenance sweeps) is the rest of B2 and is not frozen.
+    B3 is the remaining call sites outside weftdb (the bulk of the ~77 Duration uses, §3.2),
+    e.g. `weft-orchestration/src/lib.rs:837-840` where `chrono::Duration::hours|days|seconds|minutes`
+    is built from a runtime `i64`; `Duration::days(n)` would panic past 106,751 days if converted to
+    a `TimeDelta::days(n)` call, but chrono's own Duration does not, so a replacement must saturate.
+    Risk 4 already records the i128 sizing and the existing workarounds at
+    `weftdb/src/types/signal.rs`, `weftdb/src/types/database/outputs.rs`, and
+    `weft-orchestration/src/lib.rs`.
 
 3. **Phase C — Instant newtype (internal + published boundary):** Define `weftdb::Instant` as a newtype over `i64` (epoch milliseconds). Replace `DateTime<Utc>` in weftdb's internal signatures and public API types (`InputMeasurement`, `Measurement`, aspect methods). This is semver-breaking and must be scheduled for the next major version of both `weftdb` and `weftdb-client`.
 
@@ -238,7 +298,7 @@ The major migration blockers:
 | Phase | Files touched | New type surface | Breaking? | Effort |
 |-------|---------------|------------------|-----------|--------|
 | A | ~10 (database/inputs.rs, lib.rs, orchestration/src/lib.rs) | None | No | 1–2 days |
-| B | ~25 (orchestration, weftdb compression/outputs/server) | `TimeDelta` in weft-physical-type | No (internal only) | 3–5 days |
+| B | ~25 (orchestration, weftdb compression/outputs/server) | `TimeDelta` in weft-physical-type | B2 partly frozen by #238: 2 public items + `duration_serde` | 3–5 days; B1 merged as `6995687` |
 | C | ~20 (weftdb types, weft-client types.rs) | `Instant` in weftdb or weft-physical-type | Yes (semver major) | 5–10 days |
 | D | Workspace + 9 Cargo.toml | — | No | 1 hour |
 
@@ -252,8 +312,107 @@ The major migration blockers:
 
 3. **weftdb's public surface is large.** The `pub use types::*` in `weftdb/src/lib.rs` re-exports every public type from the `types` module that contains chrono. Replacing those types is a single coordinated change but must be tested for downstream consumers.
 
-4. **`chrono::Duration` has no nanosecond overflow on hours/days** — the `i64` nanosecond replacement must guard against overflow in `.days()`, `.hours()`, etc. (currently chrono uses `i64::MAX` days of nanoseconds, i.e., ~292M years, which is safe in practice).
+4. **`chrono::Duration` does not have a nanosecond `i64` inside it.** It is a normalised pair — `secs: i64`
+   plus `nanos: i32` — so its span is about ±292 billion years, while an `i64`-nanosecond replacement caps at
+   **292.4 years**. `DateTime<Utc>` itself reaches only about ±262,000 years, so the pair is not merely
+   academic: a caller can ask for a span that an `i64`-ns newtype cannot hold. `weft-physical-type::TimeDelta`
+   under #888 (PR #994) is sized in `i128` nanoseconds rather than `i64` for exactly this reason, and
+   three sites already work around
+   the ceiling: `units_between` in `weftdb/src/types/signal.rs` computes in `i128`, `analyze_range` in
+   `weftdb/src/types/database/outputs.rs` writes
+   `total_duration.num_nanoseconds().unwrap_or(i64::MAX)`, and `weft-orchestration/src/lib.rs` builds
+   `chrono::Duration` values from runtime `i64` magnitudes. Chrono's coarse accessors truncate **toward
+   zero** (`Duration::hours(-25).num_days() == -1`) and **panic** past their own product range
+   (`TimeDelta::days(106_752)`), where chrono does neither; the replacement must match the truncation and
+   saturate instead of panicking.
 
 5. **TimeZone operations are test-only or rare.** The 12 `TimeZone` uses are primarily in test helpers (`.with_ymd_and_hms()`) and the interpolation/downsample endpoint's UTC construction. These can remain behind a `#[cfg(test)]` chrono dependency if desired.
 
 6. **`compat` directory** — `compat/v010/weftdb` is a fixed snapshot of an old crate surface. It should keep its chrono dependency as-is and not be migrated (its purpose is to produce test fixtures for the legacy binary format).
+---
+
+## 7. Phase A close-out census (8604217, 2026-12-05)
+
+**Phase A is complete: there is no chrono wall-clock read left in shipping code.** Issue #889 was
+closed as completed on this evidence rather than implemented, and the census below is the record.
+
+Method: `git grep -nE 'Utc::now|Local::now' 8604217 -- '*.rs'` → **48 matches in 22 files**, every match
+classified by a scripted pass that (a) brace-matches to the nearest enclosing `#[cfg(test)]` module,
+(b) attributes a whole file to tests when it is only included under `#[cfg(test)]`, (c) applies path
+rules for `/tests/`, `/benches/`, `/examples/`, and (d) treats a line whose first token is `//`, `///`,
+`//!` or `#` as documentation. Parenthesis-free grep, per §3.3.1's warning about function references.
+
+| bucket | matches |
+| --- | --- |
+| **production code** | **0** |
+| unit tests (inline `#[cfg(test)]` modules) | 15 |
+| whole files included only under `#[cfg(test)]` | 2 |
+| integration tests (`*/tests/`) | 16 |
+| doc comments and doc examples | 12 |
+| examples (`*/examples/`) | 2 |
+| benches (`*/benches/`) | 1 |
+
+The `(b)` rule matters: `weft-orchestration/src/lib.rs:446-449` declares `mod memory_test;` and
+`mod pattern_fix_test;` **under `#[cfg(test)]`**, and a first pass that only looked at `mod x {` blocks
+miscounted `weft-orchestration/src/pattern_fix_test.rs:10` as a production read.
+
+**Superseded numbers in this document** — all true when §3 was written, all finished since: §3.1's
+"`Utc::now()` for clock reads (37 sites)", §3.2's "**Clock reads (`Utc::now`)** 51 (32 under `src/`,
+19 under `tests/`/`benches/`/`examples/`)", and §6 item 1's Phase A plan ("32 `Utc::now` sites live under
+a `src/` tree … the largest remaining block is `weft-server`'s 8 window-fallback reads"). Those 8 reads
+are now `weft-server/src/clock.rs` (`#1001`, `#1003`), whose `now_utc() -> DateTime<Utc>` wraps
+`DateTime::<Utc>::from(SystemTime::now())` and carries a test that it agrees with `chrono::Utc::now()`
+within 100 ms. `weft-bench/src/clock.rs:11` and `weft-tui/src/ui.rs:914` go through `SystemTime` too.
+
+**What is still open is not clock reads.**
+
+Corrected current counts, measured the same way: **18 `Utc::now()` call sites remain repo-wide** — 16
+under `*/tests/` and 2 examples — and **0 in production**. Counted by the §3.3.1 classification pass
+(brace-matched `#[cfg(test)]`, doc lines excluded). The wider **pattern**
+`Utc::now|Utc::today|Local::now|Instant::now|SystemTime::now`, counted raw with
+`git grep -cE … -- '*.rs' | awk -F: '{s+=$NF}END{print s+0}'`, returns **394 matches across 96 files**
+as of this measurement (401 across 97 once `weft-server/src/clock.rs`'s own comment is on `main`); that
+figure is a ceiling, not a call count, because it also matches doc comments (22 of them) and bare
+function references. The split by what the *call* is, each column measured with its own pattern:
+
+| what the call is | matches | where |
+| --- | --- | --- |
+| `Instant::now()` — monotonic | 261 | `weft-bench` harnesses (45 each in `bin/cold_open_matrix.rs` and `bin/phase14_cold_open_matrix.rs`, 32 in `src/matrix.rs`), `weft-server` daemons (32 in `reconcile_daemon.rs`, 16 in `query.rs`), and test deadlines (`weftdb/tests/coordinated_shutdown.rs` 30, `weftdb/tests/wal_wear.rs` 19) |
+| `SystemTime::now()` — epoch | 81 | 33 in `weftdb/src` (28 in `database/mod.rs`, 4 in `backup.rs`), `weftdb/tests/query_bench_load.rs` 4, the rest scattered |
+| `Utc::now()` — chrono clock read | 47 | of which **18** are the §3.3.1 classification: 16 in `*/tests/`, 2 in examples, **0 production**; the other 29 are doc comments, doc examples and prose |
+| *residual*: bare references, `DateTime::<Utc>::from(…)`, prose | 6 | e.g. `weft-server/src/backup_daemon.rs:355` passes `SystemTime::now` as a clock function and `weftdb/src/types/database/conn_pool.rs:135` does `LazyLock::new(std::time::Instant::now)` — parenthesis-free reads §3.3.1 warns about |
+
+The 2 example sites are `weft-orchestration/examples/fanctl_soak.rs:394`
+(`let start = Utc::now() - total;`, `total = Duration::seconds((o.hours * 3600.0) as i64)`) and
+`weftdb/examples/capture_rss.rs:37` (`let start = chrono::Utc::now() - chrono::Duration::seconds(rows);`).
+Both subtract a `chrono::Duration` from the clock read, so they are **not convertible** by Phase A alone:
+the arithmetic is Phase B (`#888) wearing a clock-read costume. (An earlier version of this section cited
+`weftdb/examples/query_examples.rs`, `soa_demo.rs`, `benchmark_quick.rs` and `custom_pipeline.rs`; none of
+those four files exists in this repository at any revision — they were confabulated paths, corrected here
+after a fresh-context review disproved them.)
+
+`weft-orchestration`'s clock reads are **16, not 5** — all 16 are in `#[cfg(test)]` code (`lib.rs` test
+module plus the `mod memory_test;` / `mod pattern_fix_test;` files §3.2 counted as production). Its
+`DateTime<Utc>` surface is Phase C (#890): `weft-orchestration/src/sync/ingest.rs:129,144,153`
+(`pub fn to_iso8601(&self) -> String`, `pub fn from_iso8601(s: &str) -> Result<DateTime<Utc>>`, and a
+`DateTime<Utc>` field) and `weft-orchestration/src/pipeline.rs:2725`
+(`query_probability(&self, &EventID, &SignalType, DateTime<Utc>)`), whose doc example at
+`pipeline.rs:406` still writes `Utc::now()`.
+
+**The reason those 18 are not scheduled yet:** the test and example sites build `DateTime<Utc>` values for APIs that still *take* `DateTime<Utc>`. Converting them now would be cosmetic; they move when Phase C (#890) moves the public type. That is the difference between Phase A being finished and the dependency being gone.
+ Monotonic and epoch reads — `Instant::now()`,
+`SystemTime::now()` — are **401 raw pattern matches across 97 files** on current `main` (261 + 81 calls,
+plus the doc and reference residual above), concentrated in `weft-bench`'s harnesses, the `weft-server`
+daemons and test deadlines: that is Phase C (#890). `chrono::Duration` arithmetic inside `weftdb` is
+Phase B (#888) — **107 matches across 21 files** by the same raw count, the largest Phase B block.
+Phase D (#891, dropping the dependency) stays blocked because `chrono` is pulled in transitively by
+`turso_core` 0.8.1 and `arrow-array`/`parquet` **60.2.0** (moved from 60.0.0 by #1027) regardless of what
+our own code does.
+
+**Operational lesson, recorded because it cost a slice that never existed:** #889's remaining-site list
+named `weftdb/src/sync/peer.rs`, `weft-xbench/src/seed_log.rs` and `weftdb/tests/experiment_matrix_fuzz.rs`.
+None of the three is on `8604217` (`git cat-file -e` fails for all three) and none contains a `chrono`
+token; the brief written from that list would have sent a worker to edit files that are not there.
+Verify every site list with `git cat-file -e` / `git grep` against the current `origin/main` before
+writing any brief, and do not send a git command's stderr to `/dev/null` when the absence of a match is
+the finding.

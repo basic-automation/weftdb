@@ -157,6 +157,9 @@ const SQUASH_QUERY: &[QueryParam] = &[query("max_segments", false, "integer", "S
 /// `CompactParams`: the compact endpoint's query half.
 const COMPACT_QUERY: &[QueryParam] = &[query("target_rows", true, "integer", "The target segment size in rows (required; absent → `400`). Segments coalesce toward ~this many rows per segment.")];
 
+/// `SplitParams`: the split endpoint's query half.
+const SPLIT_QUERY: &[QueryParam] = &[query("segment", true, "integer", "The segment id to split (required)."), query("at", true, "integer", "The boundary timestamp (epoch integer in the aspect's declared unit). Rows before `at` stay in the prefix; rows at or after `at` become the suffix segment.")];
+
 /// `QuarantineParams`: the quarantine listing's query half.
 const QUARANTINE_QUERY: &[QueryParam] = &[query("aspect", false, "string", "Restrict the listing to one aspect when present; list every aspect when absent.")];
 
@@ -243,34 +246,52 @@ fn operation_summary(id: &str) -> String {
 	buf
 }
 
-/// Derive a tag from the operation id, grouping operations by API area.
-fn operation_tag(id: &str) -> &'static str {
-	if id.starts_with("get_health") || id.starts_with("get_ready") {
-		"Probes"
-	} else if id == "get_version" {
-		"Version"
-	} else if id.starts_with("get_metrics") || id.starts_with("get_debug") {
-		"Metrics"
-	} else if id.starts_with("storage_") {
-		if id.contains("ingest") {
-			"Ingest"
-		} else if id.starts_with("storage_aspect_declare") {
-			"Declare"
-		} else if id.contains("reconcile") || id.contains("quarantine") || id.contains("squash") || id.contains("compact") || id.contains("fsck") || id.contains("expire") {
-			"Maintenance"
-		} else if id.contains("backup") || id.contains("restore") {
-			"Backup"
-		} else {
-			"Storage Reads"
+/// Derive a tag from the route's declared scope, grouping operations by API area.
+///
+/// Most scopes map directly to a tag. Two scopes need exceptions: [`Scope::Read`]
+/// covers storage reads plus `get_version` and the Grafana datasource API, and
+/// [`Scope::Metrics`] carries `storage_headroom` and the two bench-run reads, which
+/// publish their own tags. Those are pinned by `operation_id` in [`TAG_PINS`] rather
+/// than derived. The pins are not an escape hatch — they are the guard against the
+/// mirror image of the bug this file's classifier fixes. `#1012` was a tag assigned
+/// by guessing at a route's shape; a classifier that derived every tag from scope
+/// alone would silently retire `Benchmarks` (a tag this document publishes) because
+/// `routes.rs:872-873` register both bench reads as `Scope::Metrics`, and would move
+/// `storage_headroom` out of `Storage Reads` the same way (`routes.rs:864` registers
+/// it as `Metrics` too). A published tag may only move by decision, and the tag-set
+/// test fails when it moves, so the decision is forced.
+const TAG_PINS: &[(&str, &str)] = &[("get_version", "Version"), ("list_bench_runs", "Benchmarks"), ("get_bench_run", "Benchmarks"), ("storage_headroom", "Storage Reads")];
+
+/// `operation_tag`'s other `Scope::Read` case: the Grafana datasource API, three
+/// operations under one prefix, all Read, none of them storage reads.
+const GRAFANA_PREFIX: &str = "grafana";
+
+/// Derive a tag from the route's declared scope, grouping operations by API area.
+fn operation_tag(id: &str, scope: Scope) -> &'static str {
+	// The pins are consulted before the scope match, not inside one arm: three of
+	// the four pinned operations are `Scope::Metrics`, so a pin placed in the
+	// `Scope::Read` arm would never be read — which is what the first cut of this
+	// classifier did, and `published_tag_set_is_closed` caught it.
+	if let Some((_, tag)) = TAG_PINS.iter().find(|(pinned, _)| *pinned == id) {
+		return tag;
+	}
+	match scope {
+		Scope::Probe => "Probes",
+		Scope::Metrics => "Metrics",
+		Scope::Compute => "Compute",
+		Scope::Ingest => "Ingest",
+		Scope::Declare => "Declare",
+		Scope::Maintain => "Maintenance",
+		Scope::Backup => "Backup",
+		Scope::Read => {
+			// The Grafana datasource API shares Read scope with the storage reads
+			// but publishes its own tag; see GRAFANA_PREFIX.
+			if id.strip_prefix(GRAFANA_PREFIX).is_some_and(|rest| !rest.is_empty()) {
+				"Grafana"
+			} else {
+				"Storage Reads"
+			}
 		}
-	} else if id.starts_with("interpolate") || id.starts_with("downsample") {
-		"Compute"
-	} else if id.starts_with("grafana") {
-		"Grafana"
-	} else if id.starts_with("list_bench") || id.starts_with("get_bench") {
-		"Benchmarks"
-	} else {
-		"Other"
 	}
 }
 
@@ -343,6 +364,7 @@ fn annotation_for(operation_id: &str) -> Option<&'static OperationAnnotation> {
 		"storage_value_points" => &OperationAnnotation { description: "The JSON counterpart of the Arrow value-range read: the present rows in the band as a lossless decimal-text point list, paged.", query: VALUE_POINTS_QUERY, selector: true, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("PointsPage"), description: "One page of the stored read: the aspect, the series' tags, the timestamp unit, the total before paging, and the rows in this page with the cursor for the next." }] },
 		"storage_aspect_stats" => &OperationAnnotation { description: "One aspect's materialized segment-set rollup, including the north-star bytes/point. An aspect with no sealed segments reports the empty rollup, not an error.", query: NO_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("AspectStatsResponse"), description: "The aspect's segment/row counts, on-disk bytes, bytes/point, order-health signals and timestamp/value spans." }] },
 		"storage_aspect_schema" => &OperationAnnotation { description: "One aspect's declared schema, the single-aspect read counterpart of the aspect list and the declaration.", query: NO_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("AspectSchemaResponse"), description: "The declared aspect and its physical encoding, tolerance, timestamp unit and upsert keys." }] },
+		"storage_series_resolve" => &OperationAnnotation { description: "Resolve a `tag.*` selector to the one series it addresses, and answer with that series' id and stored tags (TAG-8 resolution, TAG-10 tags). A selector matching nothing answers `200` with `series_id: null` and `tags: null`; a selector matching two or more series is the `400 ambiguous_series` every other selector-bearing read can also return.", query: NO_QUERY, selector: true, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("SeriesResolveResponse"), description: "The aspect, the resolved series id (or `null` when nothing matched), and the series' tags — `{}` untagged, `{key: value}` tagged, `null` when nothing matched." }] },
 		// Point writes, one route per wire format.
 		"storage_ingest_points" => &OperationAnnotation { description: "Seal a batch of points into the aspect's declared schema. The `Idempotency-Key` header (or `batch_id` in the body) makes the seal idempotent: a replayed key answers `200` with the recorded receipt instead of sealing again.", query: NO_QUERY, selector: false, body: Some(RequestBody { media_type: JSON, schema: Some("IngestRequest"), inline_type: None, description: "The points to seal in caller order, the optional page height, the sortedness requirement, the idempotency key, and the tags naming the one series the batch writes." }), success: INGEST_SUCCESS },
 		"storage_ingest_ilp" => &OperationAnnotation { description: "Seal an InfluxDB Line Protocol payload into the aspect's declared schema. The payload is the request body (`text/plain`); the field, measurement, precision and page options are query parameters.", query: ILP_INGEST_QUERY, selector: false, body: Some(RequestBody { media_type: TEXT, schema: None, inline_type: Some("string"), description: "The ILP payload: line-protocol records of the `measurement` carrying `field`, sharing one tag set, which names the series the batch writes." }), success: INGEST_SUCCESS },
@@ -356,6 +378,10 @@ fn annotation_for(operation_id: &str) -> Option<&'static OperationAnnotation> {
 		"storage_squash_aspect" => &OperationAnnotation { description: "Fold an aspect's segments into one.", query: SQUASH_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("SquashResponse"), description: "The aspect, whether the squash triggered, how many segments it removed, and the post-pass segment count." }] },
 		"storage_compact_aspect" => &OperationAnnotation { description: "Coalesce an aspect's segments toward ~`target_rows` rows per segment, leaving already-large segments untouched.", query: COMPACT_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("CompactResponse"), description: "The aspect, how many segments coalescing removed, and the post-pass segment count." }] },
 		"storage_expire_aspect" => &OperationAnnotation { description: "Run the store-wide expiry sweep and purge, removing wholly-expired segments and counting what remains. The named aspect is validated to exist and the sweep runs on every declared aspect; the response reports the outcome for all.", query: NO_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("ExpireResponse"), description: "The outcome for every aspect: which were cleaned, which were busy or failed, and the aggregate counts of expired rows, dropped segments, partial segments, and shadowed-but-kept segments." }] },
+		"storage_metadata_rebuild_all" => &OperationAnnotation { description: "Re-derive every aspect's materialized rollup from the durable segment index. Recovery work, idempotent: rebuilding an already-correct rollup costs the scan but changes nothing, so it is safe to re-run after a crash.", query: NO_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("RebuildAllMetadataResponse"), description: "How many aspects had their rollup rebuilt from the segment index." }] },
+		"storage_metadata_rebuild_aspect" => &OperationAnnotation { description: "Recompute one aspect's rollup from its segment index and answer with the rollup that was written. An undeclared aspect is `404 aspect_not_found`, mirroring the read surface's not-found semantics.", query: NO_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("AspectMetadataResponse"), description: "The rebuilt rollup: segment and row counts, the null count, the realized on-disk bytes, the number of segments whose timestamps are not monotonic non-decreasing, and the timestamp and value spans (null when the aspect holds nothing). Values are decimal strings." }] },
+		"storage_rollups_backfill" => &OperationAnnotation { description: "Materialize the rollup rows that are missing, leaving rollups that already exist alone — the cheap counterpart of the store-wide rebuild, for the common case of a rollup table with holes.", query: NO_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("BackfillRollupsResponse"), description: "How many missing rollup rows were rebuilt." }] },
+		"storage_split_aspect" => &OperationAnnotation { description: "Carve a segment at a timestamp boundary into a prefix and a suffix. Rows strictly before `at` stay in the original segment (the prefix); rows at or after `at` become a new suffix segment with a fresh id. When the boundary falls outside the segment's row range, the split is a no-op (`split: false`, no `suffix_id`).", query: SPLIT_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("SplitResponse"), description: "The aspect, whether a split actually happened, and the new suffix segment's id (when split was not a no-op)." }] },
 		"storage_fsck" => &OperationAnnotation { description: "Run the recovery pass over the store and report what it found and did — counts only, never segment contents.", query: NO_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("RecoveryReport"), description: "What one recovery pass found and did: rows checked, quarantined, suspected, re-bound and adopted, orphans, and whether any suspect record's cause is a frame version this build predates." }] },
 		"storage_quarantine_list" => &OperationAnnotation { description: "List the quarantine records the recovery pass left, optionally restricted to one aspect.", query: QUARANTINE_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("QuarantineRecords"), description: "The quarantine records, each naming the aspect, segment id and generation, the quarantined file, its class and reason, its time span and series, and the row to put back on release." }] },
 		"storage_quarantine_purge_expired" => &OperationAnnotation { description: "Purge the quarantine records past their TTL.", query: NO_QUERY, selector: false, body: None, success: &[SuccessResponse { status: 200, media_type: JSON, schema: Some("PurgeExpiredResponse"), description: "How many expired quarantine records were purged." }] },
@@ -423,7 +449,7 @@ fn error_response_entry(status: u16) -> Value {
 fn build_operation(spec: &RouteSpec) -> Value {
 	let annotation = annotation_for(spec.operation_id).expect("every registered operation carries an FRE-9b annotation; add one to annotation_for");
 	let summary = operation_summary(spec.operation_id);
-	let tag = operation_tag(spec.operation_id);
+	let tag = operation_tag(spec.operation_id, spec.scope);
 
 	let mut responses: Map<String, Value> = Map::new();
 	for success in annotation.success {
@@ -814,6 +840,42 @@ fn add_aspect_read_schemas(schemas: &mut Map<String, Value>) {
 		}),
 	);
 	schemas.insert(
+		"RebuildAllMetadataResponse".to_string(),
+		json!({
+			"type": "object",
+			"description": "Response body for `POST /api/v1/storage/metadata/rebuild`.",
+			"properties": { "aspects_rebuilt": { "type": "integer", "description": "Aspects whose rollup was rebuilt from the segment index." } },
+			"required": ["aspects_rebuilt"],
+		}),
+	);
+	schemas.insert(
+		"AspectMetadataResponse".to_string(),
+		json!({
+			"type": "object",
+			"description": "Response body for `POST /api/v1/storage/{aspect}/metadata/rebuild` — the rollup that was written.",
+			"properties": {
+				"segment_count": { "type": "integer", "description": "Sealed segments recorded for the aspect." },
+				"total_rows": { "type": "integer", "description": "Total rows (present and null) across every segment." },
+				"total_nulls": { "type": "integer", "description": "Total null rows across every segment." },
+				"total_bytes": { "type": "integer", "description": "Total realized on-disk bytes across every `.weftseg` frame." },
+				"unsorted_segments": { "type": "integer", "description": "Sealed segments whose timestamps are not monotonic non-decreasing — the order-health count." },
+				"time_range": { "type": ["array", "null"], "items": { "type": "integer" }, "description": "Inclusive `[min, max]` timestamp span, or `null` when no non-empty segment exists." },
+				"value_range": { "type": ["array", "null"], "items": { "type": "string" }, "description": "Inclusive `[min, max]` value span as decimal text, or `null` when no value-bearing segment exists." },
+			},
+			"required": ["segment_count", "total_rows", "total_nulls", "total_bytes", "unsorted_segments", "time_range", "value_range"],
+		}),
+	);
+	schemas.insert(
+		"BackfillRollupsResponse".to_string(),
+		json!({
+			"type": "object",
+			"description": "Response body for `POST /api/v1/storage/rollups/backfill`.",
+			"properties": { "rollups_backfilled": { "type": "integer", "description": "Rollup rows that were missing and are now rebuilt." } },
+			"required": ["rollups_backfilled"],
+		}),
+	);
+	add_series_resolve_schema(schemas);
+	schemas.insert(
 		"AspectListResponse".to_string(),
 		json!({
 			"type": "object",
@@ -849,6 +911,28 @@ fn add_aspect_read_schemas(schemas: &mut Map<String, Value>) {
 				"value_range": { "type": ["array", "null"], "items": { "type": "string" }, "description": "Inclusive `[min, max]` value span as decimal text, or `null` when the aspect holds no value-bearing segment." }
 			},
 			"required": ["aspect", "segment_count", "total_rows", "total_nulls", "total_bytes", "bytes_per_point", "unsorted_segments", "overlapping_segments", "time_range", "value_range"]
+		}),
+	);
+}
+
+/// The series-resolution response body schema. Split out of `add_aspect_read_schemas`
+/// so that helper stays under clippy's `too_many_lines` threshold.
+fn add_series_resolve_schema(schemas: &mut Map<String, Value>) {
+	schemas.insert(
+		"SeriesResolveResponse".to_string(),
+		json!({
+			"type": "object",
+			"description": "Response body for `GET /api/v1/storage/{aspect}/series` — the series a `tag.*` selector resolves to (TAG-8) and the tags stored with it (TAG-10).",
+			"properties": {
+				"aspect": { "type": "string", "description": "The aspect the selector was resolved against." },
+				"series_id": { "type": ["integer", "null"], "description": "The resolved series id, or `null` when the selector matched no series." },
+				"tags": {
+					"type": ["object", "null"],
+					"additionalProperties": { "type": "string" },
+					"description": "The series' tags: `{}` for the untagged series, `{key: value}` for a tagged one, and `null` when the selector matched no series.",
+				},
+			},
+			"required": ["aspect", "series_id", "tags"],
 		}),
 	);
 }
@@ -1298,6 +1382,7 @@ fn add_maintenance_schemas(schemas: &mut Map<String, Value>) {
 			"required": ["aspect", "removed", "segment_count"]
 		}),
 	);
+	add_split_schema(schemas);
 	schemas.insert(
 		"ExpireResponse".to_string(),
 		json!({
@@ -1313,6 +1398,25 @@ fn add_maintenance_schemas(schemas: &mut Map<String, Value>) {
 				"shadowed_and_kept": { "type": "integer", "description": "Segments wholly expired but kept on disk because they overlapped a surviving segment of the same series." }
 			},
 			"required": ["aspects_cleaned", "busy", "failed", "rows_expired", "segments_dropped", "partial_segments", "shadowed_and_kept"]
+		}),
+	);
+}
+/// B-REST (#879): the `POST /api/v1/storage/{aspect}/split` response schema.
+///
+/// Split out of `add_maintenance_schemas` because that function is capped at 100 lines
+/// by `clippy::too_many_lines`, forbidden workspace-wide by `weft-server/src/lib.rs`.
+fn add_split_schema(schemas: &mut Map<String, Value>) {
+	schemas.insert(
+		"SplitResponse".to_string(),
+		json!({
+			"type": "object",
+			"description": "Response body for `POST /api/v1/storage/{aspect}/split`.",
+			"properties": {
+				"aspect": { "type": "string", "description": "The aspect split." },
+				"split": { "type": "boolean", "description": "Whether the split produced a new segment (`true`) or was a no-op (`false`)." },
+				"suffix_id": { "type": "integer", "description": "The newly-carved suffix segment's id (absent when the split was a no-op).", "nullable": true }
+			},
+			"required": ["aspect", "split", "suffix_id"]
 		}),
 	);
 }
@@ -2133,7 +2237,7 @@ mod tests {
 	/// here, and a POST listed here that gains a body fails here too.
 	#[test]
 	fn every_post_documents_its_body() {
-		let no_body_posts: &[&str] = &["storage_downsample_post", "storage_downsample_csv_post", "storage_downsample_arrow_post", "storage_downsample_parquet_post", "storage_reconcile_store", "storage_reconcile_aspect", "storage_squash_aspect", "storage_compact_aspect", "storage_expire_aspect", "storage_fsck", "storage_quarantine_purge_expired", "storage_quarantine_release", "storage_quarantine_purge", "storage_backup", "storage_restore_drill", "storage_restore_into"];
+		let no_body_posts: &[&str] = &["storage_downsample_post", "storage_downsample_csv_post", "storage_downsample_arrow_post", "storage_downsample_parquet_post", "storage_reconcile_store", "storage_reconcile_aspect", "storage_squash_aspect", "storage_compact_aspect", "storage_expire_aspect", "storage_split_aspect", "storage_metadata_rebuild_all", "storage_metadata_rebuild_aspect", "storage_rollups_backfill", "storage_metadata_rebuild_all", "storage_metadata_rebuild_aspect", "storage_rollups_backfill", "storage_fsck", "storage_quarantine_purge_expired", "storage_quarantine_release", "storage_quarantine_purge", "storage_backup", "storage_restore_drill", "storage_restore_into"];
 		let document = generated();
 		let paths = document["paths"].as_object().expect("the document has a paths section");
 		for (path, item) in paths {
@@ -2166,7 +2270,7 @@ mod tests {
 	/// GETs take `StrictQuery`, not `SelectorQuery`, and are not in this set.)
 	#[test]
 	fn selector_routes_document_tag_selectors() {
-		let selector_ops: &[&str] = &["storage_time_range", "storage_time_range_csv", "storage_time_range_parquet", "storage_points_list", "storage_downsample_get", "storage_downsample_post", "storage_downsample_csv_get", "storage_downsample_csv_post", "storage_downsample_arrow_get", "storage_downsample_arrow_post", "storage_downsample_parquet_get", "storage_downsample_parquet_post", "storage_point_at", "storage_points_at_multi", "storage_value_range", "storage_value_range_csv", "storage_value_range_parquet", "storage_value_points", "storage_ingest_csv", "storage_ingest_parquet"];
+		let selector_ops: &[&str] = &["storage_time_range", "storage_time_range_csv", "storage_time_range_parquet", "storage_points_list", "storage_downsample_get", "storage_downsample_post", "storage_downsample_csv_get", "storage_downsample_csv_post", "storage_downsample_arrow_get", "storage_downsample_arrow_post", "storage_downsample_parquet_get", "storage_downsample_parquet_post", "storage_point_at", "storage_points_at_multi", "storage_value_range", "storage_value_range_csv", "storage_value_range_parquet", "storage_value_points", "storage_series_resolve", "storage_ingest_csv", "storage_ingest_parquet"];
 		let table = build_registry().table();
 		for op_id in selector_ops {
 			assert!(table.by_operation(op_id).is_some(), "pinned selector operation `{op_id}` is not a registered operation; the pin is stale");
@@ -2252,6 +2356,82 @@ mod tests {
 					_ => assert_eq!(success, ["200"], "operation `{op_id}` must answer `200` only, got {success:?}"),
 				}
 			}
+		}
+	}
+
+	/// Every route declared with [`Scope::Maintain`] carries the `"Maintenance"`
+	/// tag. Table-driven from the registry — not a hand-maintained list — so a
+	/// maintain route added or renamed cannot come in mis-tagged again.
+	#[test]
+	fn maintenance_routes_are_tagged_maintenance() {
+		let table = build_registry().table();
+		let document = generated();
+		let paths = document["paths"].as_object().expect("the document has a paths section");
+		for entry in table.entries() {
+			if entry.spec.scope != Scope::Maintain {
+				continue;
+			}
+			let methods = paths[entry.path].as_object().unwrap_or_else(|| panic!("path `{}` is not in the document", entry.path));
+			let method_key = match entry.method {
+				Method::GET => "get",
+				Method::POST => "post",
+				_ => panic!("unexpected method for {}", entry.spec.operation_id),
+			};
+			let tags = methods[method_key]["tags"].as_array().unwrap_or_else(|| panic!("operation `{}` has no `tags`", entry.spec.operation_id));
+			let tag_strs: Vec<&str> = tags.iter().map(|t| t.as_str().unwrap_or("?")).collect();
+			assert!(tags.iter().any(|t| t.as_str().is_some_and(|s| s == "Maintenance")), "`{}` has scope `Scope::Maintain` but its tags are {:?}; expected `\"Maintenance\"`", entry.spec.operation_id, tag_strs);
+		}
+	}
+
+	/// The registry may re-scope a route, and that must move the route's tag.
+	/// What it must not do is move the **tag set**: `Benchmarks` and the rest are
+	/// names a consumer filters on, so retiring one is a breaking change to the
+	/// document, not a side effect of an internal `Scope` edit. This pins the set
+	/// closed — adding a tag to `operation_tag` means editing this list, in a diff
+	/// a reviewer sees, and dropping one fails here until the drop is chosen.
+	#[test]
+	fn published_tag_set_is_closed() {
+		const PUBLISHED: &[&str] = &["Backup", "Benchmarks", "Compute", "Declare", "Grafana", "Ingest", "Maintenance", "Metrics", "Probes", "Storage Reads", "Version"];
+		let document = generated();
+		let paths = document["paths"].as_object().expect("the document has a paths section");
+		let mut used: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+		let mut operations = 0usize;
+		for (path, item) in paths {
+			let methods = item.as_object().unwrap_or_else(|| panic!("`{path}` is not an object"));
+			for (method, operation) in methods {
+				if method == "parameters" {
+					continue;
+				}
+				operations += 1;
+				let tags = operation["tags"].as_array().unwrap_or_else(|| panic!("`{path} {method}` has no `tags`"));
+				assert_eq!(tags.len(), 1, "`{path} {method}` carries {} tags, expected exactly one", tags.len());
+				used.insert(tags[0].as_str().expect("a tag is a string"));
+			}
+		}
+		// Every published tag is actually used, so a tag cannot survive here as a
+		// name no route answers to.
+		let table = build_registry().table();
+		assert_eq!(operations, table.entries().len(), "the document answers {operations} operations, the registry registers {}", table.entries().len());
+		for tag in PUBLISHED {
+			assert!(used.contains(tag), "tag `{tag}` is published but no route carries it");
+		}
+		for tag in &used {
+			assert!(PUBLISHED.contains(tag), "tag `{tag}` is on a route but not in the published set");
+		}
+	}
+
+	/// The route the bug was about, and the reads a scope-only classifier would
+	/// otherwise move. Pinned individually so a tag move cannot pass by also
+	/// moving the pin.
+	#[test]
+	fn re_scoped_reads_keep_their_published_tags() {
+		let document = generated();
+		let paths = document["paths"].as_object().expect("the document has a paths section");
+		for (operation_id, want) in [("storage_split_aspect", "Maintenance"), ("storage_headroom", "Storage Reads"), ("list_bench_runs", "Benchmarks"), ("get_bench_run", "Benchmarks")] {
+			// Every method, not just `post`: three of these four reads are `GET`s,
+			// and a lookup limited to `post` reports them as missing.
+			let found = paths.values().filter_map(|item| item.as_object()).flat_map(|methods| methods.values().filter(|operation| operation.is_object())).find(|operation| operation["operationId"].as_str() == Some(operation_id)).unwrap_or_else(|| panic!("`{operation_id}` is not in the generated document"));
+			assert_eq!(found["tags"][0].as_str(), Some(want), "`{operation_id}` must be tagged `{want}`");
 		}
 	}
 }

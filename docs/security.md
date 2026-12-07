@@ -389,7 +389,7 @@ exhaustion. All are enforced in the request handler, after authentication.
 | Max stored-read window rows | `WEFT_MAX_READ_ROWS` | 5,000,000 | `422 result_too_large`. |
 | Max downsample buckets | `WEFT_MAX_DOWNSAMPLE_BUCKETS` | 1,000,000 | `422 result_too_large`. |
 | Max `at-multi` instants | `WEFT_MAX_AT_MULTI_INSTANTS` | 10,000 | `422 result_too_large`. |
-| Max interpolate output points | `WEFT_MAX_INTERPOLATE_POINTS` | 10,000,000 | `400` naming the limit. |
+| Max interpolate output points | `WEFT_MAX_INTERPOLATE_POINTS` | 10,000,000 | `422 result_too_large` naming the limit. |
 | Stored read timeout | `WEFT_READ_TIMEOUT_SECS` | 30 s | `504 query_timeout`. |
 
 ## What the product does NOT do

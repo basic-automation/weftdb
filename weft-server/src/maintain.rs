@@ -501,6 +501,70 @@ pub async fn compact_aspect(State(state): State<AppState>, Path(aspect): Path<St
 	Ok((StatusCode::OK, Json(CompactResponse { aspect, removed, segment_count })).into_response())
 }
 
+/// Query parameters for `POST /api/v1/storage/{aspect}/split`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SplitParams {
+	/// The segment id to split (required).
+	pub segment: Option<u64>,
+	/// The boundary timestamp (epoch integer in the aspect's declared unit). Rows with
+	/// timestamp < `at` stay in the prefix segment; rows with timestamp >= `at` are carved
+	/// into a new suffix segment.
+	pub at: Option<i64>,
+}
+
+/// Response body for `POST /api/v1/storage/{aspect}/split` — the outcome of a
+/// manual segment split.
+#[derive(Debug, Clone, Serialize)]
+pub struct SplitResponse {
+	/// The aspect split.
+	pub aspect: String,
+	/// Whether the split produced a new segment (`true`) or was a no-op because the
+	/// boundary fell outside the segment's row range (`false`).
+	pub split: bool,
+	/// The newly-carved suffix segment's id (absent when the split was a no-op).
+	pub suffix_id: Option<u64>,
+}
+
+/// Handle `POST /api/v1/storage/{aspect}/split`: carve a segment at a timestamp
+/// boundary into a prefix and a suffix (roadmap B-rest split-not-rewrite carve-off).
+///
+/// The caller names the segment to split (`?segment=<id>`) and the boundary timestamp
+/// (`?at=<epoch>`). Rows strictly before `at` stay in the original segment (the prefix),
+/// and rows at or after `at` are sealed into a new suffix segment with a fresh id.
+/// When the boundary falls outside the segment's row range (before its earliest row or
+/// at or after its latest row), the split is a no-op: no new segment is created, the
+/// response carries `split: false` and no `suffix_id`.
+///
+/// # Errors
+///
+/// [`ApiError::unconfigured`] when no store is attached,
+/// [`ApiError::bad_request`] when `segment` or `at` is absent or the aspect's name is
+/// not safe as a file name (declared before names were checked),
+/// [`ApiError::aspect_not_found`] when the aspect is undeclared,
+/// [`ApiError::busy`] when another maintenance operation held the aspect for the
+/// whole wait, `404 segment_not_found` when the segment id does not exist
+/// in the aspect (#997), `409 segment_not_sorted` when the segment is not
+/// time-sorted (#1017), and [`ApiError::internal`] on a read/seal/control-plane
+/// failure.
+pub async fn split_segment(State(state): State<AppState>, Path(aspect): Path<String>, StrictQuery(params): StrictQuery<SplitParams>) -> Result<Json<SplitResponse>, ApiError> {
+	let store = state.store().cloned().ok_or_else(ApiError::unconfigured)?;
+	let budget = state.memory_budget().clone();
+	drop(state);
+	if let Some(err) = check_budget_for_pass(&budget, "split_segment", 1) {
+		return Err(err);
+	}
+	let id = params.segment.ok_or_else(|| ApiError::bad_request("split requires a segment query parameter".to_string()))?;
+	let boundary = params.at.ok_or_else(|| ApiError::bad_request("split requires an at query parameter".to_string()))?;
+	// Undeclared aspect → 404 (mirrors the reconcile/squash/compact surfaces).
+	if store.schema_for(&aspect).await.map_err(|err| error::classify_read(&err))?.is_none() {
+		return Err(ApiError::aspect_not_found(format!("aspect `{aspect}` has no declared schema in the segment store")));
+	}
+	let suffix_id = store.split_segment(&aspect, id, boundary).await.map_err(|err| maintenance_error(&err))?;
+	drop(store);
+	Ok(Json(SplitResponse { aspect, split: suffix_id.is_some(), suffix_id }))
+}
+
 /// Query parameters for `GET /api/v1/storage/quarantine`: restrict the listing to
 /// one aspect when present, list every aspect when absent.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -675,6 +739,108 @@ pub async fn expire_aspect(State(state): State<AppState>, Path(aspect): Path<Str
 	let sweep = store.purge_expired(now).await.map_err(|err| maintenance_error(&err))?;
 	drop(store);
 	Ok(Json(ExpireResponse::from(sweep)))
+}
+
+// ── B-REST-3 (#880): metadata repair and rollup backfill endpoints ────────
+
+/// Response body for `POST /api/v1/storage/metadata/rebuild` — the store-wide
+/// aspect-metadata rebuild.
+#[derive(Debug, Clone, Serialize)]
+pub struct RebuildAllMetadataResponse {
+	/// Number of aspects whose rollup was rebuilt from the segment index.
+	pub aspects_rebuilt: usize,
+}
+
+/// Handle `POST /api/v1/storage/metadata/rebuild`: re-derive **every** aspect's
+/// rollup from the durable segment index (roadmap #880).
+///
+/// Delegates to [`SegmentStore::rebuild_all_metadata`](weftdb::SegmentStore::rebuild_all_metadata).
+///
+/// # Errors
+///
+/// [`ApiError::unconfigured`] when no store is attached, or
+/// [`ApiError::internal`] when the store reports a read or write failure.
+pub async fn rebuild_all_metadata(State(state): State<AppState>) -> Result<Json<RebuildAllMetadataResponse>, ApiError> {
+	let store = state.store().cloned().ok_or_else(ApiError::unconfigured)?;
+	drop(state);
+	let aspects_rebuilt = store.rebuild_all_metadata().await.map_err(ApiError::internal)?;
+	drop(store);
+	Ok(Json(RebuildAllMetadataResponse { aspects_rebuilt }))
+}
+
+/// Serializable representation of a rebuilt aspect's metadata.
+#[derive(Debug, Clone, Serialize)]
+pub struct AspectMetadataResponse {
+	/// Number of sealed segments recorded for the aspect.
+	pub segment_count: usize,
+	/// Total rows (present and null) across every segment.
+	pub total_rows: u64,
+	/// Total null rows across every segment.
+	pub total_nulls: u64,
+	/// Total realized on-disk bytes across every `.weftseg` frame.
+	pub total_bytes: u64,
+	/// The number of sealed segments whose timestamps are **not** monotonic
+	/// non-decreasing.
+	pub unsorted_segments: usize,
+	/// The inclusive `(min, max)` timestamp span, or `null` when the aspect
+	/// holds no non-empty segment.
+	pub time_range: Option<(i64, i64)>,
+	/// The inclusive `(min, max)` value span as decimal strings, or `null`
+	/// when the aspect holds no value-bearing segment.
+	pub value_range: Option<(String, String)>,
+}
+
+impl From<weftdb::AspectMetadata> for AspectMetadataResponse {
+	fn from(meta: weftdb::AspectMetadata) -> Self {
+		Self { segment_count: meta.segment_count, total_rows: meta.total_rows, total_nulls: meta.total_nulls, total_bytes: meta.total_bytes, unsorted_segments: meta.unsorted_segments, time_range: meta.time_range, value_range: meta.value_range.map(|(lo, hi)| (lo.to_string(), hi.to_string())) }
+	}
+}
+
+/// Handle `POST /api/v1/storage/{aspect}/metadata/rebuild`: recompute one
+/// aspect's rollup from its segment index (roadmap #880).
+///
+/// Delegates to [`SegmentStore::rebuild_aspect_metadata`](weftdb::SegmentStore::rebuild_aspect_metadata).
+///
+/// # Errors
+///
+/// [`ApiError::unconfigured`] when no store is attached,
+/// [`ApiError::aspect_not_found`] when the aspect is undeclared, or
+/// [`ApiError::internal`] when the store reports a read or write failure.
+pub async fn rebuild_aspect_metadata(State(state): State<AppState>, Path(aspect): Path<String>) -> Result<Json<AspectMetadataResponse>, ApiError> {
+	let store = state.store().cloned().ok_or_else(ApiError::unconfigured)?;
+	drop(state);
+	// Undeclared aspect → 404 (mirrors the read surface's not-found semantics).
+	if store.schema_for(&aspect).await.map_err(|err| error::classify_read(&err))?.is_none() {
+		return Err(ApiError::aspect_not_found(format!("aspect `{aspect}` has no declared schema in the segment store")));
+	}
+	let meta = store.rebuild_aspect_metadata(&aspect).await.map_err(ApiError::internal)?;
+	drop(store);
+	Ok(Json(AspectMetadataResponse::from(meta)))
+}
+
+/// Response body for `POST /api/v1/storage/rollups/backfill` — the number of
+/// missing rollup rows materialized.
+#[derive(Debug, Clone, Serialize)]
+pub struct BackfillRollupsResponse {
+	/// Number of rollup rows that were missing and have now been rebuilt.
+	pub rollups_backfilled: usize,
+}
+
+/// Handle `POST /api/v1/storage/rollups/backfill`: backfill the materialized
+/// rollup rows that are missing (roadmap #880).
+///
+/// Delegates to [`SegmentStore::backfill_missing_rollups`](weftdb::SegmentStore::backfill_missing_rollups).
+///
+/// # Errors
+///
+/// [`ApiError::unconfigured`] when no store is attached, or
+/// [`ApiError::internal`] when the store reports a read or write failure.
+pub async fn backfill_missing_rollups(State(state): State<AppState>) -> Result<Json<BackfillRollupsResponse>, ApiError> {
+	let store = state.store().cloned().ok_or_else(ApiError::unconfigured)?;
+	drop(state);
+	let rollups_backfilled = store.backfill_missing_rollups().await.map_err(ApiError::internal)?;
+	drop(store);
+	Ok(Json(BackfillRollupsResponse { rollups_backfilled }))
 }
 
 #[cfg(test)]
@@ -1449,5 +1615,205 @@ mod tests {
 		assert_eq!(json["code"], "aspect_not_found", "body: {json}");
 		drop(store);
 		dir.close().unwrap();
+	}
+
+	/// B-REST-2 (#879): a real split returns the new suffix segment id without data loss.
+	#[tokio::test]
+	async fn split_segment_endpoint_carves_a_prefix_and_suffix() {
+		let dir = TempDir::new().unwrap();
+		let store = store_with_declared_f64(&dir, "price").await;
+		let d = store.seal("price", &AspectSchema::new(PhysicalType::F64, bd("0"), TimeUnit::Seconds), &[10_i64, 20, 30, 40, 50], &[bd("1"), bd("2"), bd("3"), bd("4"), bd("5")]).await.unwrap();
+		let router = app_with_state(AppState::new().with_store(store.clone()));
+		let uri = format!("/api/v1/storage/price/split?segment={}&at=35", d.id);
+		let response = router.clone().oneshot(Request::builder().method("POST").uri(uri).body(Body::empty()).unwrap()).await.unwrap();
+		let status = response.status();
+		assert_eq!(status, StatusCode::OK);
+		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+		assert_eq!(json["aspect"], "price");
+		assert_eq!(json["split"], true);
+		let suffix_id = json["suffix_id"].as_u64().expect("suffix_id is present");
+		assert!(suffix_id > d.id, "the suffix gets a fresh id");
+		// Every row survives, in order.
+		let (ts, vs) = store.read_time_range("price", 0, 1000).await.unwrap();
+		assert_eq!(ts, vec![10_i64, 20, 30, 40, 50]);
+		assert_eq!(vs, vec![Some(bd("1")), Some(bd("2")), Some(bd("3")), Some(bd("4")), Some(bd("5"))]);
+		// Two segments now.
+		assert_eq!(store.segment_count("price").await.unwrap(), 2);
+		// The body is exactly these three fields: nothing else leaks out of the handler.
+		let mut keys: Vec<String> = json.as_object().expect("an object response").keys().cloned().collect();
+		keys.sort();
+		assert_eq!(keys, vec!["aspect".to_string(), "split".to_string(), "suffix_id".to_string()], "the response shape: {json}");
+		drop(store);
+		dir.close().unwrap();
+	}
+
+	/// B-REST-2 (#879): a split at the boundary edge (before the first or after the
+	/// last row) is a no-op: no new segment, `split: false`, no `suffix_id`.
+	#[tokio::test]
+	async fn split_segment_endpoint_is_a_noop_at_the_edges() {
+		let dir = TempDir::new().unwrap();
+		let store = store_with_declared_f64(&dir, "price").await;
+		let d = store.seal("price", &AspectSchema::new(PhysicalType::F64, bd("0"), TimeUnit::Seconds), &[10_i64, 20, 30], &[bd("1"), bd("2"), bd("3")]).await.unwrap();
+		// Before first row.
+		{
+			let router = app_with_state(AppState::new().with_store(store.clone()));
+			let uri_before = format!("/api/v1/storage/price/split?segment={}&at=5", d.id);
+			let response = router.oneshot(Request::builder().method("POST").uri(uri_before).body(Body::empty()).unwrap()).await.unwrap();
+			let status = response.status();
+			assert_eq!(status, StatusCode::OK);
+			let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+			let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+			assert_eq!(json["split"], false);
+			assert_eq!(json["suffix_id"].as_u64(), None);
+		}
+		assert_eq!(store.segment_count("price").await.unwrap(), 1, "no new segment created");
+		// At first row (boundary == first timestamp makes the whole segment a suffix → degenerate).
+		{
+			let router = app_with_state(AppState::new().with_store(store.clone()));
+			let uri_at = format!("/api/v1/storage/price/split?segment={}&at=10", d.id);
+			let response = router.oneshot(Request::builder().method("POST").uri(uri_at).body(Body::empty()).unwrap()).await.unwrap();
+			let status = response.status();
+			assert_eq!(status, StatusCode::OK);
+			let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+			let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+			assert_eq!(json["split"], false);
+		}
+		drop(store);
+		dir.close().unwrap();
+	}
+
+	/// B-REST-2 (#879): missing required query params `segment` or `at` → 400.
+	#[tokio::test]
+	async fn split_segment_endpoint_refuses_missing_params() {
+		let dir = TempDir::new().unwrap();
+		let store = store_with_declared_f64(&dir, "price").await;
+		let d = store.seal("price", &AspectSchema::new(PhysicalType::F64, bd("0"), TimeUnit::Seconds), &[10_i64, 20, 30], &[bd("1"), bd("2"), bd("3")]).await.unwrap();
+		// No params at all.
+		{
+			let router = app_with_state(AppState::new().with_store(store.clone()));
+			let response = router.oneshot(Request::builder().method("POST").uri("/api/v1/storage/price/split").body(Body::empty()).unwrap()).await.unwrap();
+			assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+			let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+			let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+			assert_eq!(json["code"], "bad_request", "body: {json}");
+		}
+		// Only segment, no at.
+		{
+			let router = app_with_state(AppState::new().with_store(store.clone()));
+			let uri_only_seg = format!("/api/v1/storage/price/split?segment={}", d.id);
+			let response = router.oneshot(Request::builder().method("POST").uri(uri_only_seg).body(Body::empty()).unwrap()).await.unwrap();
+			assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+		}
+		// Only at, no segment.
+		{
+			let router = app_with_state(AppState::new().with_store(store.clone()));
+			let response = router.oneshot(Request::builder().method("POST").uri("/api/v1/storage/price/split?at=35").body(Body::empty()).unwrap()).await.unwrap();
+			assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+		}
+		drop(store);
+		dir.close().unwrap();
+	}
+
+	/// B-REST-2 (#879): an undeclared aspect → 404 `aspect_not_found`.
+	#[tokio::test]
+	async fn split_segment_endpoint_undeclared_aspect_is_not_found() {
+		let dir = TempDir::new().unwrap();
+		let store = store_with_declared_f64(&dir, "price").await;
+		let router = app_with_state(AppState::new().with_store(store.clone()));
+		let response = router.oneshot(Request::builder().method("POST").uri("/api/v1/storage/nope/split?segment=1&at=35").body(Body::empty()).unwrap()).await.unwrap();
+		let status = response.status();
+		assert_eq!(status, StatusCode::NOT_FOUND);
+		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+		assert_eq!(json["code"], "aspect_not_found", "body: {json}");
+		drop(store);
+		dir.close().unwrap();
+	}
+
+	/// B-REST-2 (#879, #997): a segment id the aspect does not have is refused with
+	/// `404 segment_not_found` and leaves the store untouched. The library's refusal is
+	/// now a typed [`StoreError::UnknownSegment`], so `classify_typed` maps it to the §4
+	/// code. The separate out-of-order refusal stays a bare `anyhow!` (#997 left it for
+	/// a follow-up slice).
+	#[tokio::test]
+	async fn split_segment_endpoint_unknown_segment_is_refused() {
+		let dir = TempDir::new().unwrap();
+		let store = store_with_declared_f64(&dir, "price").await;
+		let d = store.seal("price", &AspectSchema::new(PhysicalType::F64, bd("0"), TimeUnit::Seconds), &[10_i64, 20, 30], &[bd("1"), bd("2"), bd("3")]).await.unwrap();
+		let router = app_with_state(AppState::new().with_store(store.clone()));
+		let uri = format!("/api/v1/storage/price/split?segment={}&at=25", d.id + 1000);
+		let response = router.clone().oneshot(Request::builder().method("POST").uri(uri).body(Body::empty()).unwrap()).await.unwrap();
+		let status = response.status();
+		assert_eq!(status, StatusCode::NOT_FOUND);
+		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+		assert_eq!(json["code"], "segment_not_found", "body: {json}");
+		assert!(json["error"].as_str().unwrap().contains("has no segment"), "body: {json}");
+		assert_eq!(store.segment_count("price").await.unwrap(), 1, "a refused split leaves the store untouched");
+		// An undeclared aspect still yields `404 aspect_not_found`, proving the two
+		// 404s are distinguishable.
+		let response2 = router.oneshot(Request::builder().method("POST").uri("/api/v1/storage/nope/split?segment=1&at=35").body(Body::empty()).unwrap()).await.unwrap();
+		assert_eq!(response2.status(), StatusCode::NOT_FOUND);
+		let bytes2 = axum::body::to_bytes(response2.into_body(), usize::MAX).await.unwrap();
+		let json2: serde_json::Value = serde_json::from_slice(&bytes2).unwrap();
+		assert_eq!(json2["code"], "aspect_not_found", "body: {json2}");
+		drop(store);
+		dir.close().unwrap();
+	}
+
+	/// B-REST-2 (#879): the split endpoint is refused when the memory budget is exhausted.
+	#[tokio::test]
+	async fn split_segment_endpoint_refused_when_budget_exhausted() {
+		let dir = TempDir::new().unwrap();
+		let store = store_with_declared_f64(&dir, "price").await;
+		let d = store.seal("price", &AspectSchema::new(PhysicalType::F64, bd("0"), TimeUnit::Seconds), &[10_i64, 20, 30], &[bd("1"), bd("2"), bd("3")]).await.unwrap();
+		let budget = crate::memory_budget::MemoryBudget::new(Some(0u64));
+		let router = app_with_state(AppState::new().with_store(store.clone()).with_memory_budget(budget));
+		let uri = format!("/api/v1/storage/price/split?segment={}&at=25", d.id);
+		let response = router.oneshot(Request::builder().method("POST").uri(uri).body(Body::empty()).unwrap()).await.unwrap();
+		let status = response.status();
+		assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+		assert_eq!(json["code"], "over_budget", "body: {json}");
+		drop(store);
+		dir.close().unwrap();
+	}
+
+	/// B-REST-2 (#879): the split endpoint refuses an out-of-order segment with
+	/// the typed `409 segment_not_sorted` (#1017).
+	#[tokio::test]
+	async fn split_segment_endpoint_refuses_an_out_of_order_segment() {
+		let dir = TempDir::new().unwrap();
+		let store = store_with_declared_f64(&dir, "price").await;
+		// An out-of-order batch seals unsorted.
+		let d = store.seal("price", &AspectSchema::new(PhysicalType::F64, bd("0"), TimeUnit::Seconds), &[30_i64, 10, 20], &[bd("3"), bd("1"), bd("2")]).await.unwrap();
+		let router = app_with_state(AppState::new().with_store(store.clone()));
+		let uri = format!("/api/v1/storage/price/split?segment={}&at=15", d.id);
+		let response = router.oneshot(Request::builder().method("POST").uri(uri).body(Body::empty()).unwrap()).await.unwrap();
+		let status = response.status();
+		// The library now returns a typed `StoreError::UnsortedSegment`, so
+		// `maintenance_error` → `classify_typed` maps it to `409 segment_not_sorted`.
+		assert_eq!(status, StatusCode::CONFLICT);
+		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+		assert_eq!(json["code"], "segment_not_sorted", "body: {json}");
+		assert!(json["error"].as_str().unwrap().contains("out of order"), "body: {json}");
+		assert_eq!(store.segment_count("price").await.unwrap(), 1, "a rejected split leaves the store untouched");
+		drop(store);
+		dir.close().unwrap();
+	}
+
+	/// B-REST-2 (#879): the split endpoint with no store returns unconfigured.
+	#[tokio::test]
+	async fn split_segment_endpoint_refused_without_store() {
+		let router = app_with_state(AppState::new());
+		let response = router.oneshot(Request::builder().method("POST").uri("/api/v1/storage/price/split?segment=1&at=35").body(Body::empty()).unwrap()).await.unwrap();
+		let status = response.status();
+		assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+		let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+		let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+		assert_eq!(json["code"], "unconfigured", "body: {json}");
 	}
 }

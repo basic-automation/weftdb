@@ -196,6 +196,24 @@ pub enum StoreError {
 		/// The aspect that was named.
 		aspect: String,
 	},
+	/// An operation named segment `segment` in `aspect`, which the aspect's
+	/// active segment index does not hold (#997). Nothing was written.
+	#[error("aspect {aspect:?} has no segment {segment}")]
+	UnknownSegment {
+		/// The aspect that was queried.
+		aspect: String,
+		/// The segment id that was not found.
+		segment: u64,
+	},
+	/// An operation asked to split segment `segment` of `aspect`, which is not
+	/// time-sorted (#1017). Reconcile the segment first; nothing was written.
+	#[error("segment {segment} of aspect {aspect:?} is out of order; reconcile it before splitting")]
+	UnsortedSegment {
+		/// The aspect that was queried.
+		aspect: String,
+		/// The unsorted segment id.
+		segment: u64,
+	},
 	/// A declaration named an aspect that is already declared under a
 	/// different schema (FRE-7b: declarations are immutable once made). The
 	/// only re-declaration a declared aspect accepts is the identical schema

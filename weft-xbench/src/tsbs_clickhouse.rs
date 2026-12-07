@@ -20,7 +20,7 @@
 //!
 //! As for `TimescaleDB`, `double-groupby` also asks `sum(m)` and `count()` beside TSBS's `avg(m)`,
 //! and the decoder requires each `avg` to be exactly `sum / count` as one `f64` division and each
-//! sum to be an exact integer below 2^53 ([`crate::tsbs_timescale::checked_host_hour`]).
+//! sum to be an exact integer below 2^53 (`tsbs_timescale::checked_host_hour`).
 //!
 //! TSBS's `double-groupby` and `lastpoint` join `tags` with `ANY INNER JOIN`. Since that join's
 //! default changed, `ClickHouse` returns one row per key from **both** tables, so `double-groupby`
@@ -195,7 +195,7 @@ impl TsbsClickHouse {
 	}
 
 	/// Load `cpu` into a fresh database on `server`, in TSBS's layout (see the module notes): the
-	/// tags, then every reading in `INSERT`s of [`INSERT_ROWS`] rows. Only the queries are timed.
+	/// tags, then every reading in `INSERT`s of `INSERT_ROWS` rows. Only the queries are timed.
 	///
 	/// # Errors
 	///

@@ -106,6 +106,8 @@ pub enum Code {
 	AspectNotFound,
 	/// No benchmark run manifest has the addressed run id (`GET /bench/runs/{id}`).
 	RunNotFound,
+	/// The segment id the maintenance route named does not exist in the aspect.
+	SegmentNotFound,
 	// ── 405 ────────────────────────────────────────────────────────────────────────
 	/// The path is a route but the method is not one it serves (`Allow` header).
 	MethodNotAllowed,
@@ -121,6 +123,8 @@ pub enum Code {
 	Busy,
 	/// An `Idempotency-Key` was reused with a different request body.
 	IdempotencyConflict,
+	/// The segment the maintenance route named is not time-sorted (#1017).
+	SegmentNotSorted,
 	// ── 410 ────────────────────────────────────────────────────────────────────────
 	/// A cursor refers to a snapshot the server no longer holds.
 	CursorStale,
@@ -200,12 +204,14 @@ impl Code {
 			Self::RouteNotFound => "route_not_found",
 			Self::AspectNotFound => "aspect_not_found",
 			Self::RunNotFound => "run_not_found",
+			Self::SegmentNotFound => "segment_not_found",
 			Self::MethodNotAllowed => "method_not_allowed",
 			Self::BodyTimeout => "body_timeout",
 			Self::SchemaConflict => "schema_conflict",
 			Self::AlreadyExists => "already_exists",
 			Self::Busy => "busy",
 			Self::IdempotencyConflict => "idempotency_conflict",
+			Self::SegmentNotSorted => "segment_not_sorted",
 			Self::CursorStale => "cursor_stale",
 			Self::PayloadTooLarge => "payload_too_large",
 			Self::TooManyRows => "too_many_rows",
@@ -238,10 +244,10 @@ impl Code {
 			Self::BadRequest | Self::InvalidJson | Self::InvalidAspectName | Self::DecimalOutOfRange | Self::NotFinite | Self::CredentialsInQuery | Self::InvalidTag | Self::AmbiguousSeries | Self::TagsUnsupported | Self::SeriesLimit => StatusCode::BAD_REQUEST,
 			Self::Unauthenticated => StatusCode::UNAUTHORIZED,
 			Self::Forbidden | Self::HostNotAllowed | Self::CrossOriginWrite | Self::ProxiedRequestRequiresAuth => StatusCode::FORBIDDEN,
-			Self::RouteNotFound | Self::AspectNotFound | Self::RunNotFound => StatusCode::NOT_FOUND,
+			Self::RouteNotFound | Self::AspectNotFound | Self::RunNotFound | Self::SegmentNotFound => StatusCode::NOT_FOUND,
 			Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
 			Self::BodyTimeout => StatusCode::REQUEST_TIMEOUT,
-			Self::SchemaConflict | Self::AlreadyExists | Self::Busy | Self::IdempotencyConflict => StatusCode::CONFLICT,
+			Self::SchemaConflict | Self::AlreadyExists | Self::Busy | Self::IdempotencyConflict | Self::SegmentNotSorted => StatusCode::CONFLICT,
 			Self::CursorStale => StatusCode::GONE,
 			Self::PayloadTooLarge | Self::TooManyRows => StatusCode::PAYLOAD_TOO_LARGE,
 			Self::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -985,6 +991,8 @@ pub(crate) fn classify_typed(err: &anyhow::Error) -> Option<ApiError> {
 	if let Some(e) = err.downcast_ref::<weftdb::StoreError>() {
 		return Some(match e {
 			weftdb::StoreError::UnknownAspect { .. } => ApiError::aspect_not_found(e.to_string()),
+			weftdb::StoreError::UnknownSegment { .. } => ApiError::new(Code::SegmentNotFound, e.to_string()),
+			weftdb::StoreError::UnsortedSegment { .. } => ApiError::new(Code::SegmentNotSorted, e.to_string()),
 			weftdb::StoreError::DeclarationConflict { .. } | weftdb::StoreError::UpsertKeysConflict { .. } => ApiError::new(Code::SchemaConflict, e.to_string()),
 			weftdb::StoreError::IdempotencyConflict { .. } => ApiError::new(Code::IdempotencyConflict, e.to_string()),
 			weftdb::StoreError::GroupsUnsupported { .. } => ApiError::new(Code::TagsUnsupported, e.to_string()),
@@ -1140,7 +1148,7 @@ mod tests {
 	/// Every code in the table, with the status and the wire name the plan's §4 table gives
 	/// it. A new code is added to the plan's table and here together — that pairing is the
 	/// contract, and `the_table_is_the_plan_table` is what enforces it.
-	const TABLE: &[(Code, StatusCode, &str)] = &[(Code::BadRequest, StatusCode::BAD_REQUEST, "bad_request"), (Code::InvalidJson, StatusCode::BAD_REQUEST, "invalid_json"), (Code::InvalidAspectName, StatusCode::BAD_REQUEST, "invalid_aspect_name"), (Code::DecimalOutOfRange, StatusCode::BAD_REQUEST, "decimal_out_of_range"), (Code::NotFinite, StatusCode::BAD_REQUEST, "not_finite"), (Code::CredentialsInQuery, StatusCode::BAD_REQUEST, "credentials_in_query"), (Code::InvalidTag, StatusCode::BAD_REQUEST, "invalid_tag"), (Code::AmbiguousSeries, StatusCode::BAD_REQUEST, "ambiguous_series"), (Code::TagsUnsupported, StatusCode::BAD_REQUEST, "tags_unsupported"), (Code::SeriesLimit, StatusCode::BAD_REQUEST, "series_limit"), (Code::Unauthenticated, StatusCode::UNAUTHORIZED, "unauthenticated"), (Code::Forbidden, StatusCode::FORBIDDEN, "forbidden"), (Code::HostNotAllowed, StatusCode::FORBIDDEN, "host_not_allowed"), (Code::CrossOriginWrite, StatusCode::FORBIDDEN, "cross_origin_write"), (Code::ProxiedRequestRequiresAuth, StatusCode::FORBIDDEN, "proxied_request_requires_auth"), (Code::RouteNotFound, StatusCode::NOT_FOUND, "route_not_found"), (Code::AspectNotFound, StatusCode::NOT_FOUND, "aspect_not_found"), (Code::RunNotFound, StatusCode::NOT_FOUND, "run_not_found"), (Code::MethodNotAllowed, StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed"), (Code::BodyTimeout, StatusCode::REQUEST_TIMEOUT, "body_timeout"), (Code::SchemaConflict, StatusCode::CONFLICT, "schema_conflict"), (Code::AlreadyExists, StatusCode::CONFLICT, "already_exists"), (Code::Busy, StatusCode::CONFLICT, "busy"), (Code::IdempotencyConflict, StatusCode::CONFLICT, "idempotency_conflict"), (Code::CursorStale, StatusCode::GONE, "cursor_stale"), (Code::PayloadTooLarge, StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"), (Code::TooManyRows, StatusCode::PAYLOAD_TOO_LARGE, "too_many_rows"), (Code::UnsupportedMediaType, StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type"), (Code::ResultTooLarge, StatusCode::UNPROCESSABLE_ENTITY, "result_too_large"), (Code::ValueNotRepresentable, StatusCode::UNPROCESSABLE_ENTITY, "value_not_representable"), (Code::Internal, StatusCode::INTERNAL_SERVER_ERROR, "internal"), (Code::CommitFailed, StatusCode::INTERNAL_SERVER_ERROR, "commit_failed"), (Code::FrameUndecodable, StatusCode::INTERNAL_SERVER_ERROR, "frame_undecodable"), (Code::SeriesBindingMismatch, StatusCode::INTERNAL_SERVER_ERROR, "series_binding_mismatch"), (Code::Unconfigured, StatusCode::SERVICE_UNAVAILABLE, "unconfigured"), (Code::NotReady, StatusCode::SERVICE_UNAVAILABLE, "not_ready"), (Code::IncompatibleStore, StatusCode::SERVICE_UNAVAILABLE, "incompatible_store"), (Code::AuditUnavailable, StatusCode::SERVICE_UNAVAILABLE, "audit_unavailable"), (Code::Overloaded, StatusCode::SERVICE_UNAVAILABLE, "overloaded"), (Code::OutcomeUnknown, StatusCode::SERVICE_UNAVAILABLE, "outcome_unknown"), (Code::Poisoned, StatusCode::SERVICE_UNAVAILABLE, "poisoned"), (Code::OverBudget, StatusCode::SERVICE_UNAVAILABLE, "over_budget"), (Code::QueryTimeout, StatusCode::GATEWAY_TIMEOUT, "query_timeout"), (Code::InsufficientStorage, StatusCode::INSUFFICIENT_STORAGE, "insufficient_storage")];
+	const TABLE: &[(Code, StatusCode, &str)] = &[(Code::BadRequest, StatusCode::BAD_REQUEST, "bad_request"), (Code::InvalidJson, StatusCode::BAD_REQUEST, "invalid_json"), (Code::InvalidAspectName, StatusCode::BAD_REQUEST, "invalid_aspect_name"), (Code::DecimalOutOfRange, StatusCode::BAD_REQUEST, "decimal_out_of_range"), (Code::NotFinite, StatusCode::BAD_REQUEST, "not_finite"), (Code::CredentialsInQuery, StatusCode::BAD_REQUEST, "credentials_in_query"), (Code::InvalidTag, StatusCode::BAD_REQUEST, "invalid_tag"), (Code::AmbiguousSeries, StatusCode::BAD_REQUEST, "ambiguous_series"), (Code::TagsUnsupported, StatusCode::BAD_REQUEST, "tags_unsupported"), (Code::SeriesLimit, StatusCode::BAD_REQUEST, "series_limit"), (Code::Unauthenticated, StatusCode::UNAUTHORIZED, "unauthenticated"), (Code::Forbidden, StatusCode::FORBIDDEN, "forbidden"), (Code::HostNotAllowed, StatusCode::FORBIDDEN, "host_not_allowed"), (Code::CrossOriginWrite, StatusCode::FORBIDDEN, "cross_origin_write"), (Code::ProxiedRequestRequiresAuth, StatusCode::FORBIDDEN, "proxied_request_requires_auth"), (Code::RouteNotFound, StatusCode::NOT_FOUND, "route_not_found"), (Code::AspectNotFound, StatusCode::NOT_FOUND, "aspect_not_found"), (Code::RunNotFound, StatusCode::NOT_FOUND, "run_not_found"), (Code::SegmentNotFound, StatusCode::NOT_FOUND, "segment_not_found"), (Code::MethodNotAllowed, StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed"), (Code::BodyTimeout, StatusCode::REQUEST_TIMEOUT, "body_timeout"), (Code::SchemaConflict, StatusCode::CONFLICT, "schema_conflict"), (Code::AlreadyExists, StatusCode::CONFLICT, "already_exists"), (Code::Busy, StatusCode::CONFLICT, "busy"), (Code::IdempotencyConflict, StatusCode::CONFLICT, "idempotency_conflict"), (Code::SegmentNotSorted, StatusCode::CONFLICT, "segment_not_sorted"), (Code::CursorStale, StatusCode::GONE, "cursor_stale"), (Code::PayloadTooLarge, StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"), (Code::TooManyRows, StatusCode::PAYLOAD_TOO_LARGE, "too_many_rows"), (Code::UnsupportedMediaType, StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type"), (Code::ResultTooLarge, StatusCode::UNPROCESSABLE_ENTITY, "result_too_large"), (Code::ValueNotRepresentable, StatusCode::UNPROCESSABLE_ENTITY, "value_not_representable"), (Code::Internal, StatusCode::INTERNAL_SERVER_ERROR, "internal"), (Code::CommitFailed, StatusCode::INTERNAL_SERVER_ERROR, "commit_failed"), (Code::FrameUndecodable, StatusCode::INTERNAL_SERVER_ERROR, "frame_undecodable"), (Code::SeriesBindingMismatch, StatusCode::INTERNAL_SERVER_ERROR, "series_binding_mismatch"), (Code::Unconfigured, StatusCode::SERVICE_UNAVAILABLE, "unconfigured"), (Code::NotReady, StatusCode::SERVICE_UNAVAILABLE, "not_ready"), (Code::IncompatibleStore, StatusCode::SERVICE_UNAVAILABLE, "incompatible_store"), (Code::AuditUnavailable, StatusCode::SERVICE_UNAVAILABLE, "audit_unavailable"), (Code::Overloaded, StatusCode::SERVICE_UNAVAILABLE, "overloaded"), (Code::OutcomeUnknown, StatusCode::SERVICE_UNAVAILABLE, "outcome_unknown"), (Code::Poisoned, StatusCode::SERVICE_UNAVAILABLE, "poisoned"), (Code::OverBudget, StatusCode::SERVICE_UNAVAILABLE, "over_budget"), (Code::QueryTimeout, StatusCode::GATEWAY_TIMEOUT, "query_timeout"), (Code::InsufficientStorage, StatusCode::INSUFFICIENT_STORAGE, "insufficient_storage")];
 
 	async fn json_of(response: Response) -> Value {
 		let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024).await.expect("the envelope fits");
@@ -1151,7 +1159,7 @@ mod tests {
 	/// (`run_not_found` joined the 42 with the Phase 3 bench-run routes).
 	#[test]
 	fn the_table_is_the_plan_table() {
-		assert_eq!(TABLE.len(), 44, "§4 lists 44 codes; a new code goes into the plan's table and here together");
+		assert_eq!(TABLE.len(), 46, "§4 lists 46 codes; a new code goes into the plan's table and here together");
 		for &(code, status, name) in TABLE {
 			assert_eq!(code.status(), status, "`{name}` must be sent with {status}");
 			assert_eq!(code.as_str(), name, "the wire name is the plan's spelling");
@@ -1182,6 +1190,26 @@ mod tests {
 		let batch = anyhow::Error::new(weftdb::StoreError::PointBatchTooLarge { aspect: "price".to_string(), instants: 10_001, limit: 10_000 });
 		let refusal = classify_typed(&batch).expect("a typed store error");
 		assert_eq!((refusal.code(), refusal.code().status()), (Code::ResultTooLarge, StatusCode::UNPROCESSABLE_ENTITY));
+	}
+
+	/// The unknown-segment refusal (#997) is the plan's `404 segment_not_found`,
+	/// read from the type through any context the maintenance route added.
+	#[test]
+	fn unknown_segment_is_segment_not_found() {
+		let err = anyhow::Error::new(weftdb::StoreError::UnknownSegment { aspect: "price".to_string(), segment: 999 }).context("split of aspect \"price\" failed");
+		let refusal = classify_typed(&err).expect("a typed store error");
+		assert_eq!((refusal.code(), refusal.code().status()), (Code::SegmentNotFound, StatusCode::NOT_FOUND));
+		assert!(refusal.message.contains("has no segment"), "the message keeps the store's wording: {}", refusal.message);
+	}
+
+	/// The unsorted-segment refusal (#1017) is the plan's `409 segment_not_sorted`,
+	/// read from the type through any context the maintenance route added.
+	#[test]
+	fn unsorted_segment_is_segment_not_sorted() {
+		let err = anyhow::Error::new(weftdb::StoreError::UnsortedSegment { aspect: "price".into(), segment: 7 }).context("split of aspect \"price\" failed");
+		let refusal = classify_typed(&err).expect("a typed store error");
+		assert_eq!((refusal.code(), refusal.code().status()), (Code::SegmentNotSorted, StatusCode::CONFLICT));
+		assert!(refusal.message.contains("out of order"), "the message keeps the store's wording: {}", refusal.message);
 	}
 
 	/// The disk guard's refusal (ROB-17) is the plan's `507 insufficient_storage`,

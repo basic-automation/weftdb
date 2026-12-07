@@ -160,7 +160,7 @@ pub async fn run_failure(failure: Failure, profile: &IngestProfile, timestamps: 
 				let store = open(&root).await?;
 				let recovery = span_ns(t0);
 				let held = rows_held(&store, &profile.aspect).await?;
-				let next = (acked + batch).min(params.rows);
+				let next = batch_end(acked, batch, params.rows, timestamps.len() as u64);
 				let mut ok = (held == acked || held == next) && exact(&store, &profile.aspect, &tiled, held).await?;
 				// Resume from what the store holds: the ingest must finish whole.
 				let mut at = held;
@@ -643,5 +643,8 @@ mod tests {
 		assert_eq!(batch_end(0, 3, 400, 5), 3, "the batch cuts first");
 		assert_eq!(batch_end(3, 3, 400, 5), 5, "then the tile");
 		assert_eq!(batch_end(395, 16, 398, 5), 398, "the row count cuts last");
+		// The tile-boundary regression (CI run 47677531089): acked=25 with batch=16 on a 5-row
+		// corpus wraps to the next tile, so the in-flight batch ends at 30, not 41.
+		assert_eq!(batch_end(25, 16, 400, 5), 30, "tile boundary at row 25");
 	}
 }

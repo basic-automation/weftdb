@@ -214,6 +214,61 @@
         ],
         "type": "object"
       },
+      "AspectMetadataResponse": {
+        "description": "Response body for `POST /api/v1/storage/{aspect}/metadata/rebuild` — the rollup that was written.",
+        "properties": {
+          "segment_count": {
+            "description": "Sealed segments recorded for the aspect.",
+            "type": "integer"
+          },
+          "time_range": {
+            "description": "Inclusive `[min, max]` timestamp span, or `null` when no non-empty segment exists.",
+            "items": {
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "total_bytes": {
+            "description": "Total realized on-disk bytes across every `.weftseg` frame.",
+            "type": "integer"
+          },
+          "total_nulls": {
+            "description": "Total null rows across every segment.",
+            "type": "integer"
+          },
+          "total_rows": {
+            "description": "Total rows (present and null) across every segment.",
+            "type": "integer"
+          },
+          "unsorted_segments": {
+            "description": "Sealed segments whose timestamps are not monotonic non-decreasing — the order-health count.",
+            "type": "integer"
+          },
+          "value_range": {
+            "description": "Inclusive `[min, max]` value span as decimal text, or `null` when no value-bearing segment exists.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "segment_count",
+          "total_rows",
+          "total_nulls",
+          "total_bytes",
+          "unsorted_segments",
+          "time_range",
+          "value_range"
+        ],
+        "type": "object"
+      },
       "AspectSchemaResponse": {
         "description": "Response body for `GET /api/v1/storage/{aspect}/schema`.",
         "properties": {
@@ -294,6 +349,19 @@
           "overlapping_segments",
           "time_range",
           "value_range"
+        ],
+        "type": "object"
+      },
+      "BackfillRollupsResponse": {
+        "description": "Response body for `POST /api/v1/storage/rollups/backfill`.",
+        "properties": {
+          "rollups_backfilled": {
+            "description": "Rollup rows that were missing and are now rebuilt.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rollups_backfilled"
         ],
         "type": "object"
       },
@@ -1845,6 +1913,19 @@
         ],
         "type": "object"
       },
+      "RebuildAllMetadataResponse": {
+        "description": "Response body for `POST /api/v1/storage/metadata/rebuild`.",
+        "properties": {
+          "aspects_rebuilt": {
+            "description": "Aspects whose rollup was rebuilt from the segment index.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "aspects_rebuilt"
+        ],
+        "type": "object"
+      },
       "ReconcileResponse": {
         "description": "Response body for `POST /api/v1/storage/{aspect}/reconcile`.",
         "properties": {
@@ -2271,6 +2352,38 @@
         ],
         "type": "object"
       },
+      "SeriesResolveResponse": {
+        "description": "Response body for `GET /api/v1/storage/{aspect}/series` — the series a `tag.*` selector resolves to (TAG-8) and the tags stored with it (TAG-10).",
+        "properties": {
+          "aspect": {
+            "description": "The aspect the selector was resolved against.",
+            "type": "string"
+          },
+          "series_id": {
+            "description": "The resolved series id, or `null` when the selector matched no series.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tags": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The series' tags: `{}` for the untagged series, `{key: value}` for a tagged one, and `null` when the selector matched no series.",
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "aspect",
+          "series_id",
+          "tags"
+        ],
+        "type": "object"
+      },
       "SplineSpec": {
         "description": "Spline method selector, with stable lowercase JSON tokens (`polynomial` carries its parameters).",
         "oneOf": [
@@ -2308,6 +2421,30 @@
             "type": "object"
           }
         ]
+      },
+      "SplitResponse": {
+        "description": "Response body for `POST /api/v1/storage/{aspect}/split`.",
+        "properties": {
+          "aspect": {
+            "description": "The aspect split.",
+            "type": "string"
+          },
+          "split": {
+            "description": "Whether the split produced a new segment (`true`) or was a no-op (`false`).",
+            "type": "boolean"
+          },
+          "suffix_id": {
+            "description": "The newly-carved suffix segment's id (absent when the split was a no-op).",
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "aspect",
+          "split",
+          "suffix_id"
+        ],
+        "type": "object"
       },
       "SquashResponse": {
         "description": "Response body for `POST /api/v1/storage/{aspect}/squash`.",
@@ -2735,7 +2872,7 @@
   "info": {
     "description": "The weft-server HTTP API, generated from the route registry. This is the contract candidate for the 1.0 beta (FRE-9b): every operation documents its parameters, request body and success response. With authentication on (`WEFT_AUTH=keys`), every route except the probes requires `Authorization: Bearer <key>`; the probes answer anonymously. With authentication off, every route answers anonymously.",
     "title": "weft-server",
-    "version": "1.0.0-beta.1"
+    "version": "1.0.0-beta.3"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -8093,6 +8230,188 @@
         "x-weft-tier": "experimental"
       }
     },
+    "/api/v1/storage/metadata/rebuild": {
+      "post": {
+        "description": "Re-derive every aspect's materialized rollup from the durable segment index. Recovery work, idempotent: rebuilding an already-correct rollup costs the scan but changes nothing, so it is safe to re-run after a crash.",
+        "operationId": "storage_metadata_rebuild_all",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RebuildAllMetadataResponse"
+                }
+              }
+            },
+            "description": "How many aspects had their rollup rebuilt from the segment index."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Request — the request body or query is malformed"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthenticated — the request carries no `Authorization` header, or the token is invalid"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden — the caller's key does not hold the scope this route requires"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found — no route matches the path, or the named resource does not exist"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Method Not Allowed — the path exists but not under this HTTP method"
+          },
+          "408": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request Timeout — the client did not send the body within the server's configured deadline"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict — the request would create a duplicate, a schema mismatch, or the resource is busy"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gone — the cursor the request refers to is stale and cannot be advanced"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Payload Too Large — the request body exceeds the server's configured limit"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unsupported Media Type — the `Content-Type` is not one the route accepts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity — the result exceeds the server's configured output limit"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error — the server could not complete the request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable — a subsystem is not configured, not ready, overloaded, or poisoned"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gateway Timeout — the operation did not finish within its configured deadline"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Insufficient Storage — the filesystem cannot safely accept the write"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Storage metadata rebuild all",
+        "tags": [
+          "Maintenance"
+        ],
+        "x-weft-admission-class": "maintenance",
+        "x-weft-audit": "attempt_outcome",
+        "x-weft-operator-detail": true,
+        "x-weft-scope": "maintain",
+        "x-weft-tier": "stable"
+      }
+    },
     "/api/v1/storage/quarantine": {
       "get": {
         "description": "List the quarantine records the recovery pass left, optionally restricted to one aspect.",
@@ -9496,6 +9815,188 @@
         "x-weft-audit": "attempt_outcome",
         "x-weft-operator-detail": true,
         "x-weft-scope": "backup",
+        "x-weft-tier": "stable"
+      }
+    },
+    "/api/v1/storage/rollups/backfill": {
+      "post": {
+        "description": "Materialize the rollup rows that are missing, leaving rollups that already exist alone — the cheap counterpart of the store-wide rebuild, for the common case of a rollup table with holes.",
+        "operationId": "storage_rollups_backfill",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackfillRollupsResponse"
+                }
+              }
+            },
+            "description": "How many missing rollup rows were rebuilt."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Request — the request body or query is malformed"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthenticated — the request carries no `Authorization` header, or the token is invalid"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden — the caller's key does not hold the scope this route requires"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found — no route matches the path, or the named resource does not exist"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Method Not Allowed — the path exists but not under this HTTP method"
+          },
+          "408": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request Timeout — the client did not send the body within the server's configured deadline"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict — the request would create a duplicate, a schema mismatch, or the resource is busy"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gone — the cursor the request refers to is stale and cannot be advanced"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Payload Too Large — the request body exceeds the server's configured limit"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unsupported Media Type — the `Content-Type` is not one the route accepts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity — the result exceeds the server's configured output limit"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error — the server could not complete the request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable — a subsystem is not configured, not ready, overloaded, or poisoned"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gateway Timeout — the operation did not finish within its configured deadline"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Insufficient Storage — the filesystem cannot safely accept the write"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Storage rollups backfill",
+        "tags": [
+          "Maintenance"
+        ],
+        "x-weft-admission-class": "maintenance",
+        "x-weft-audit": "attempt_outcome",
+        "x-weft-operator-detail": true,
+        "x-weft-scope": "maintain",
         "x-weft-tier": "stable"
       }
     },
@@ -13999,6 +14500,198 @@
         }
       ]
     },
+    "/api/v1/storage/{aspect}/metadata/rebuild": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "aspect",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "description": "Recompute one aspect's rollup from its segment index and answer with the rollup that was written. An undeclared aspect is `404 aspect_not_found`, mirroring the read surface's not-found semantics.",
+        "operationId": "storage_metadata_rebuild_aspect",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AspectMetadataResponse"
+                }
+              }
+            },
+            "description": "The rebuilt rollup: segment and row counts, the null count, the realized on-disk bytes, the number of segments whose timestamps are not monotonic non-decreasing, and the timestamp and value spans (null when the aspect holds nothing). Values are decimal strings."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Request — the request body or query is malformed"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthenticated — the request carries no `Authorization` header, or the token is invalid"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden — the caller's key does not hold the scope this route requires"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found — no route matches the path, or the named resource does not exist"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Method Not Allowed — the path exists but not under this HTTP method"
+          },
+          "408": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request Timeout — the client did not send the body within the server's configured deadline"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict — the request would create a duplicate, a schema mismatch, or the resource is busy"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gone — the cursor the request refers to is stale and cannot be advanced"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Payload Too Large — the request body exceeds the server's configured limit"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unsupported Media Type — the `Content-Type` is not one the route accepts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity — the result exceeds the server's configured output limit"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error — the server could not complete the request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable — a subsystem is not configured, not ready, overloaded, or poisoned"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gateway Timeout — the operation did not finish within its configured deadline"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Insufficient Storage — the filesystem cannot safely accept the write"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Storage metadata rebuild aspect",
+        "tags": [
+          "Maintenance"
+        ],
+        "x-weft-admission-class": "maintenance",
+        "x-weft-audit": "attempt_outcome",
+        "x-weft-operator-detail": true,
+        "x-weft-scope": "maintain",
+        "x-weft-tier": "stable"
+      }
+    },
     "/api/v1/storage/{aspect}/parquet": {
       "parameters": [
         {
@@ -15840,6 +16533,430 @@
           }
         }
       ]
+    },
+    "/api/v1/storage/{aspect}/series": {
+      "get": {
+        "description": "Resolve a `tag.*` selector to the one series it addresses, and answer with that series' id and stored tags (TAG-8 resolution, TAG-10 tags). A selector matching nothing answers `200` with `series_id: null` and `tags: null`; a selector matching two or more series is the `400 ambiguous_series` every other selector-bearing read can also return.",
+        "operationId": "storage_series_resolve",
+        "parameters": [
+          {
+            "description": "A `tag.<key>=<value>` matcher selecting the series to read (at most 16 matchers; a repeated key is `400 invalid_tag`). No `tag.*` reads the untagged series 0.",
+            "in": "query",
+            "name": "tag.*",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "`exact` (default) or `subset`: whether the series' tags must equal the matchers or merely contain them.",
+            "in": "query",
+            "name": "tag_match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesResolveResponse"
+                }
+              }
+            },
+            "description": "The aspect, the resolved series id (or `null` when nothing matched), and the series' tags — `{}` untagged, `{key: value}` tagged, `null` when nothing matched."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Request — the request body or query is malformed"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthenticated — the request carries no `Authorization` header, or the token is invalid"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden — the caller's key does not hold the scope this route requires"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found — no route matches the path, or the named resource does not exist"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Method Not Allowed — the path exists but not under this HTTP method"
+          },
+          "408": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request Timeout — the client did not send the body within the server's configured deadline"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict — the request would create a duplicate, a schema mismatch, or the resource is busy"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gone — the cursor the request refers to is stale and cannot be advanced"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Payload Too Large — the request body exceeds the server's configured limit"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unsupported Media Type — the `Content-Type` is not one the route accepts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity — the result exceeds the server's configured output limit"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error — the server could not complete the request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable — a subsystem is not configured, not ready, overloaded, or poisoned"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gateway Timeout — the operation did not finish within its configured deadline"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Insufficient Storage — the filesystem cannot safely accept the write"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Storage series resolve",
+        "tags": [
+          "Storage Reads"
+        ],
+        "x-weft-admission-class": "query",
+        "x-weft-audit": "none",
+        "x-weft-operator-detail": false,
+        "x-weft-scope": "read",
+        "x-weft-tier": "stable"
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "aspect",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "/api/v1/storage/{aspect}/split": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "aspect",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "description": "Carve a segment at a timestamp boundary into a prefix and a suffix. Rows strictly before `at` stay in the original segment (the prefix); rows at or after `at` become a new suffix segment with a fresh id. When the boundary falls outside the segment's row range, the split is a no-op (`split: false`, no `suffix_id`).",
+        "operationId": "storage_split_aspect",
+        "parameters": [
+          {
+            "description": "The segment id to split (required).",
+            "in": "query",
+            "name": "segment",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The boundary timestamp (epoch integer in the aspect's declared unit). Rows before `at` stay in the prefix; rows at or after `at` become the suffix segment.",
+            "in": "query",
+            "name": "at",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SplitResponse"
+                }
+              }
+            },
+            "description": "The aspect, whether a split actually happened, and the new suffix segment's id (when split was not a no-op)."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Request — the request body or query is malformed"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthenticated — the request carries no `Authorization` header, or the token is invalid"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden — the caller's key does not hold the scope this route requires"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found — no route matches the path, or the named resource does not exist"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Method Not Allowed — the path exists but not under this HTTP method"
+          },
+          "408": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Request Timeout — the client did not send the body within the server's configured deadline"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict — the request would create a duplicate, a schema mismatch, or the resource is busy"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gone — the cursor the request refers to is stale and cannot be advanced"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Payload Too Large — the request body exceeds the server's configured limit"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unsupported Media Type — the `Content-Type` is not one the route accepts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity — the result exceeds the server's configured output limit"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error — the server could not complete the request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable — a subsystem is not configured, not ready, overloaded, or poisoned"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Gateway Timeout — the operation did not finish within its configured deadline"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Insufficient Storage — the filesystem cannot safely accept the write"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Storage split aspect",
+        "tags": [
+          "Maintenance"
+        ],
+        "x-weft-admission-class": "maintenance",
+        "x-weft-audit": "attempt_outcome",
+        "x-weft-operator-detail": true,
+        "x-weft-scope": "maintain",
+        "x-weft-tier": "stable"
+      }
     },
     "/api/v1/storage/{aspect}/squash": {
       "parameters": [

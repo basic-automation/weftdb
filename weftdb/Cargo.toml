@@ -1,6 +1,6 @@
 [package]
 name = "weftdb"
-version = "0.4.2"
+version = "0.4.3"
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
@@ -27,6 +27,10 @@ bitsliced-codec = ["weft-physical-type/bitsliced-codec"]
 # heap; without it the option is accepted and ignored. The one `unsafe` it adds, and why it is
 # opt-in, is documented in `segment_store/mapped.rs`.
 mmap-reads = ["dep:memmap2"]
+# Off by default. Enables the four `fake`-powered data-generator constructors
+# (Measurement::fake, Measurement::random, InputMeasurement::random, Dataset::random)
+# for downstream test utilities or integration-code benches.
+test-util = ["dep:fake"]
 
 [dependencies]
 anyhow = { workspace = true }
@@ -34,7 +38,7 @@ async-trait = { workspace = true }
 bigdecimal = { workspace = true, features = ["serde"] }
 postcard = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }
-fake = { workspace = true, features = ["derive", "chrono", "bigdecimal", "uuid"] }
+fake = { workspace = true, features = ["derive", "chrono", "bigdecimal", "uuid"], optional = true }
 rand = { workspace = true }
 rayon = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
@@ -66,6 +70,13 @@ tracing = { workspace = true }
 memmap2 = { workspace = true, optional = true }
 
 [dev-dependencies]
+# `fake` is optional in `[dependencies]` and reached by the `test-util` feature; it is
+# listed here too because a dev-dependency is visible to this crate's own unit tests,
+# which build with `cfg(test)` and without the feature. A dev-dependency on the crate
+# itself is not an option: `scripts/crates/check.py` rejects a path dependency of a
+# published crate that carries no version requirement, and rejects the resulting
+# weftdb -> weftdb cycle outright, because crates.io could not take either half first.
+fake = { workspace = true, features = ["derive","chrono","bigdecimal","uuid"] }
 csv = { workspace = true }
 criterion = { workspace = true , features = ["html_reports"] }
 tempfile = { workspace = true }
@@ -119,6 +130,10 @@ harness = false
 
 [[bench]]
 name = "backup_cost"
+harness = false
+
+[[bench]]
+name = "close_cost"
 harness = false
 
 [[bench]]

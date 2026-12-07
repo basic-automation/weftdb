@@ -708,6 +708,7 @@ impl Pipeline {
 	///
 	/// Returns an error if any pipeline step fails.
 	pub async fn run(&mut self) -> Result<()> {
+		let _span = tracing::info_span!("pipeline.run", aspect_id = %self.aspect_id);
 		let start_time = std::time::Instant::now();
 		tracing::info!(aspect_id = %self.aspect_id, "Starting pipeline run");
 
@@ -741,6 +742,7 @@ impl Pipeline {
 	///
 	/// Returns an error if database operations fail.
 	pub async fn prepare_data(&mut self) -> Result<()> {
+		let _span = tracing::info_span!("pipeline.prepare_data", aspect_id = %self.aspect_id, batch_size = self.config.batch_size, resolution = ?self.resolution);
 		tracing::info!("Preparing data...");
 		crate::batch_utils::build_incremental_unprocessed_queue(&self.database, &self.aspect_id, &self.resolution, &self.config.spline_method, self.config.batch_size).await?;
 
@@ -782,6 +784,7 @@ impl Pipeline {
 	/// println!("Compressed {} -> {} measurements", summary.total_original_count, summary.total_compressed_count);
 	/// ```
 	pub async fn compress_data(&mut self) -> Result<weftdb::compression::CompressionSummary> {
+		let _span = tracing::info_span!("pipeline.compress_data", aspect_id = %self.aspect_id);
 		compress_aspect(&self.database, &self.aspect_id).await
 	}
 
@@ -794,6 +797,7 @@ impl Pipeline {
 	///
 	/// Returns an error if any pipeline step fails.
 	pub async fn run_with_compression(&mut self) -> Result<()> {
+		let _span = tracing::info_span!("pipeline.run_with_compression", aspect_id = %self.aspect_id);
 		let start_time = std::time::Instant::now();
 		tracing::info!(aspect_id = %self.aspect_id, "Starting pipeline run with compression");
 
@@ -834,6 +838,7 @@ impl Pipeline {
 	///
 	/// Returns an error if database operations fail.
 	pub async fn prepare_data_full_rebuild(&mut self) -> Result<()> {
+		let _span = tracing::info_span!("pipeline.prepare_data_full_rebuild", aspect_id = %self.aspect_id, batch_size = self.config.batch_size, resolution = ?self.resolution);
 		tracing::info!("Preparing data (full rebuild)...");
 
 		// Clear the unbatched queue since we're rebuilding everything
@@ -857,6 +862,7 @@ impl Pipeline {
 	///
 	/// Returns an error if pattern extraction fails.
 	pub async fn extract_patterns(&mut self) -> Result<()> {
+		let _span = tracing::info_span!("pipeline.extract_patterns", aspect_id = %self.aspect_id, dictionary_count = self.dictionaries.len());
 		if self.dictionaries.is_empty() {
 			tracing::debug!("No dictionaries registered, skipping pattern extraction");
 			return Ok(());
@@ -892,6 +898,7 @@ impl Pipeline {
 	///
 	/// Returns an error if event detection or database operations fail.
 	pub async fn detect_events(&self) -> Result<()> {
+		let _span = tracing::info_span!("pipeline.detect_events", aspect_id = %self.aspect_id, detector_count = self.event_detectors.len());
 		if self.event_detectors.is_empty() {
 			tracing::debug!("No event detectors registered, skipping event detection");
 			return Ok(());
@@ -956,6 +963,7 @@ impl Pipeline {
 	///
 	/// Returns an error if correlation creation fails.
 	pub async fn correlate_events(&self) -> Result<()> {
+		let _span = tracing::info_span!("pipeline.correlate_events", aspect_id = %self.aspect_id, dictionary_count = self.dictionaries.len());
 		if self.dictionaries.is_empty() {
 			tracing::debug!("No dictionaries registered, skipping correlation");
 			return Ok(());
@@ -978,6 +986,7 @@ impl Pipeline {
 	///
 	/// Returns an error if signal creation fails.
 	pub async fn generate_signals(&mut self) -> Result<()> {
+		let _span = tracing::info_span!("pipeline.generate_signals", aspect_id = %self.aspect_id);
 		tracing::info!("Generating signals...");
 		crate::create_signals(&self.database, &self.aspect_id).await?;
 
