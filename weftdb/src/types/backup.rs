@@ -408,9 +408,9 @@ pub const CONTROL_PLANE_FILES: [&str; 4] = ["segment_index.db", "metadata.db", "
 
 /// The tables every correctly wireframed pipeline database (`pipeline.db`) must hold.
 ///
-/// The four core tables match [`Aspect::wireframe_pipeline_tables_direct`](crate::Aspect::wireframe_pipeline_tables_direct)
-/// in `aspect.rs`. The fifth table (`pipeline_delete_audit`) is created by
-/// [`Aspect::wireframe_pipeline_delete_audit`](crate::Aspect::wireframe_pipeline_delete_audit) and is always
+/// The four core tables match `Aspect::wireframe_pipeline_tables_direct` in `aspect.rs`
+/// (a private helper, so it is not linked). The fifth table (`pipeline_delete_audit`) is
+/// created by `Aspect::wireframe_pipeline_delete_audit` and is always
 /// present after a normal wireframe, so we include it as required.
 pub const PIPELINE_DB_TABLES: &[&str] = &["pipeline_config", "pipeline_state", "pipeline_dictionaries", "pipeline_detectors", "pipeline_delete_audit"];
 
@@ -1808,7 +1808,7 @@ mod tests {
 		// Use a helper to check presence: iterate over the static slice.
 		let expected: Vec<&str> = vec!["pipeline_config", "pipeline_state", "pipeline_dictionaries", "pipeline_detectors", "pipeline_delete_audit"];
 		for want in expected {
-			assert!(tables.iter().any(|t| *t == want), "{want} in pipeline expected tables");
+			assert!(tables.contains(&want), "{want} in pipeline expected tables");
 		}
 	}
 
