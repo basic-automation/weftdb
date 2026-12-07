@@ -9241,7 +9241,7 @@ Used by:
     https://github.com/serde-rs/serde
   * serde_derive 1.0.229
     https://github.com/serde-rs/serde
-  * serde_json 1.0.151
+  * serde_json 1.0.157
     https://github.com/serde-rs/json
   * serde_path_to_error 0.1.20
     https://github.com/dtolnay/path-to-error
