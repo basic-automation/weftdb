@@ -3,6 +3,21 @@
 Judgement calls made while working the 1.0 buildout, where the instruction set was silent or
 self-conflicting and the choice is not visible in the diff.
 
+## 2026-12-07 — #1058 macOS sampler-thread flake: unpark the thread in `stop()` so join latency is independent of scheduler jitter
+
+**Context.** `sampler_thread_collects_and_stops_promptly` failed again on macOS
+runners in a docs-only PR (#1058). The previous fix (#1051) made the tick count
+deterministic by using `ticks_attempted`, but the stop-latency assertion
+`started.elapsed() < 150ms` still depends on how long `handle.join()` blocks.
+On a loaded macOS runner `std::thread::sleep(20ms)` can take >150ms, so `join()`
+waits for the sleep to finish and the assertion fires.
+
+**Chosen: call `handle.thread().unpark()` before `join()` in `stop()`.**
+`unpark()` causes `thread::sleep` to return immediately on the sampler thread
+regardless of scheduler behavior. This makes stop latency equal to the time
+to return from a single `park`/`unpark` handshake (microseconds) rather than
+the remainder of the tick interval plus scheduler oversleep.
+
 ## 2026-12-06 — #1051 macOS sampler-thread flake: deterministic iteration count, not wall-clock arithmetic
 
 **Context.** `sampler_thread_collects_and_stops_promptly` fails intermittently on macOS

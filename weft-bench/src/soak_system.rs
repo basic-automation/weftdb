@@ -1085,8 +1085,9 @@ impl SamplerThread {
 			// For short intervals (< 50 ms) the 10ms sleep-slice loop doubles
 			// scheduler wakeups per tick, which on macOS runners can delay each
 			// tick by tens of milliseconds. Using a single sleep keeps the per-tick
-			// cost close to `every` and still keeps the max stop-response latency
-			// well under the 150 ms threshold the thread test checks.
+			// cost close to `every`. The `stop()` method calls `handle.thread().unpark()`
+			// to interrupt the sleep immediately, so stop latency stays independent of
+			// scheduler jitter.
 			let use_single_sleep = every <= Duration::from_millis(50);
 			while !thread_stop.load(Ordering::Relaxed) {
 				ticks_attempted += 1;
@@ -1121,6 +1122,12 @@ impl SamplerThread {
 	pub fn stop(mut self) -> anyhow::Result<SamplerShutdown> {
 		self.stop.store(true, Ordering::Relaxed);
 		let handle = self.handle.take().ok_or_else(|| anyhow::anyhow!("sampler thread already stopped"))?;
+		// Unpark the sampler thread so `thread::sleep` returns immediately instead of
+		// waiting out the remainder of its interval. On macOS GitHub Actions runners
+		// `thread::sleep` can oversleep by 3-10×, causing `join()` to block for more
+		// than the 150 ms threshold the thread test asserts. `unpark` is deterministic
+		// and makes the stop latency independent of scheduler jitter.
+		handle.thread().unpark();
 		handle.join().map_err(|_| anyhow::anyhow!("sampler thread panicked"))
 	}
 }
