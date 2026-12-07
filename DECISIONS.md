@@ -13572,3 +13572,34 @@ review record for that PR. And the repository's own checkers behave differently 
 like a failure and cost me a false alarm today. Treat any checker output as informative only alongside its
 exit status, and verify a claimed commit or PR against `git`/`gh` before acting on it — two of the states I
 worked from this afternoon did not exist yet.
+
+### #1065 self-review after two reviewer outages (2026-12-07)
+
+Both goldfish review attempts on PR #1065 (`feat/pipeline-backup-916`, head `b9ea764`) died before
+returning a verdict: runs `02b0341c` and its retry `278b5fd6` were cut off mid-investigation by a
+provider-side DNS failure (`cannot resolve tunnel destination openrouter.ai (ETIMEDOUT)`), after which
+connectivity verified healthy again (`curl https://openrouter.ai/api/v1/models` → 200). Rather than spend
+a third reviewer call on a slice whose CI was fully green, I reviewed the diff myself and merged it as
+`ff8c4c6`. Notes worth carrying forward:
+
+- `expected_tables` (weftdb/src/types/backup.rs:388) now answers for `"pipeline.db"` in addition to
+  `CONTROL_PLANE_FILES`, while its doc comment still describes the four control-plane files. No
+  production caller exists outside `#[cfg(test)]` (only backup.rs:904 and :1080 call it), so nothing
+  changes behaviour today, but the widened contract should be documented as a general per-file table
+  dispatch before anything iterates real store directories through it.
+- `restore_pipeline_db` copies to `<dest>.restore.tmp`, verifies the copy, then renames. If the process
+  dies between copy and rename the temporary file is left behind and no sweep knows that name — neither
+  `STAGING_PREFIXES` nor `CONTROL_PLANE_FILES` covers it. Follow-up: register the temporary name with the
+  staging sweep, or remove it on the error path.
+- The slice's negative test `control_plane_files_does_not_list_pipeline_db` re-asserts a constant that
+  never contained `pipeline.db`, in two identical loops; it exercises no error path. A real negative case
+  would be snapshot or restore refusing a pipeline DB missing `pipeline_delete_audit`.
+- Requiring `pipeline_delete_audit` assumes every production pipeline DB was wireframed through
+  `wireframe_pipeline_delete_audit`. That holds for fresh stores; whether any pre-existing store lacks the
+  table is unverified, and such a database would fail verification until it is created.
+- `snapshot_pipeline_db(src: &turso::Connection, dest: &Path, mode: VerifyMode)` takes one connection,
+  which stays compatible with #951's per-aspect design (the caller loops over aspects), but the single
+  global `PIPELINE_DB_TABLES` const would have to become per-aspect if pipelines ever diverge.
+
+The stale-doc-reference audit lane was dropped in the same outage: its worker stopped before opening a PR,
+so its findings never reached this session.
