@@ -13280,3 +13280,58 @@ mechanical consequences of an already-reviewed bump, and the repo's own gate scr
 them; anything else in the diff would have been caught by the same scripts. The brief-level gap
 is real though: a dependency-bump brief must name artefacts 2 and 3 up front, or every such PR
 arrives red on two unrelated jobs.
+
+## 2026-12-07 (supervisor) — main's red test: process isolation, not a `#[serial]` hypothesis
+
+**The blocker.** `main` is red on two OSes for one test. Run 47788502970 job 14653060389x
+(ubuntu-latest) and the windows leg both fail with
+`missing span 'pipeline.detect_events'` from `tests::pipeline_stage_spans_are_emitted`
+(`weft-orchestration/src/lib.rs:4077`), `test result: FAILED. 50 passed; 1 failed`. Because the
+failure is on `main`, it gates every open PR, which is why #1058/#1065/#1066 could not be judged on
+their own merits until this was settled.
+
+**What the evidence rules out.** `Pipeline::run` (`weft-orchestration/src/pipeline.rs:710`) awaits
+all five stages unconditionally and in order — `prepare_data()` :715, `extract_patterns()` :716,
+`detect_events()` :717, `correlate_events()` :718, `generate_signals()` :719 — and there is no
+`tokio::spawn`, `JoinSet` or `spawn_blocking` anywhere in that file. The span at
+`pipeline.rs:901` is therefore created on every run, so a missing span means the subscriber never
+recorded it; control flow cannot explain it, and neither can a thread hop (the test uses
+`#[tokio::test(flavor = "current_thread")]`).
+
+**What was tried and rejected.** A previous worker left an *uncommitted* 18-line change adding
+`#[serial]` to the test, on the theory that process-global subscribers installed by five sibling
+tests (`lib.rs:1855`, `:2121`, `:2332`, `:2515`, `:2974`, all `try_init()` with an EnvFilter) cache
+callsite interest and silently drop the span. That run timed out with no commit, no PR and no
+`## Handoff`; its diff is preserved at `/mnt/deepmem/wt/orchspan-worker.diff` for reference only.
+It was not merged, for two reasons. First, it is unverified: a probe applied it and ran the test
+6× alone and 6× inside the full lib suite — **12/12 pass**, so the flake does not reproduce
+locally and the probe cannot credit the attribute (it applied the diff in *both* arms, so there was
+no baseline to compare against). Second, its comment block contradicted the code it described.
+
+**The decision.** Move the test to its own integration-test binary,
+`weft-orchestration/tests/pipeline_stage_spans.rs`, and delete it from `src/lib.rs`. A separate
+binary is a fresh process, which removes the entire class of cross-test global state — tracing
+interest caching included — without asserting anything about which mechanism caused it. The
+assertions are copied verbatim (the same six stage spans and the same field-key lists), so nothing
+is weakened; `remove_database` is replaced by this crate's existing `isolate_data_dir()` convention
+(from `tests/pattern_relative_conformance.rs:23`), which also keeps the run out of the real data
+directory. The `SpanLog` scaffolding in `src/lib.rs` becomes dead once the test leaves and is
+removed with it, along with the now-unused `io` import; `cargo test -p weft-orchestration --lib`
+passes 50/50 after that deletion.
+
+`#[serial]` is deliberately *not* added to the moved test: it would be the only test in its binary,
+so there is nothing to serialise against, and keeping it would imply the attribute is what fixes the
+flake — which the evidence above does not support. `scripts/ci/check-serial-order.py` only checks
+that a `#[serial]` shares an attribute block with a test attribute; it does not require one.
+
+**What would falsify this.** If the new binary still fails intermittently in CI, the mechanism is
+intra-test rather than cross-test, and the next step is to instrument tracing's interest evaluation
+directly instead of moving files again. That possibility is recorded here so a later session does
+not read this entry as proof.
+
+**No unblocked worker slice exists right now.** Every remaining implementable issue needs an owner
+call: #863 (`Analysis::trend` has no producer — deleting the dead half is a breaking public-API
+change under the #238 freeze, restoring it needs a measurement of the stale `O(n²)` claim at
+`weftdb/src/types/batches/batch.rs:303-304`), #951/#916/#915 (surface questions awaiting sign-off),
+#873 (waits on the `Arc<Database>` decision), #867 (InfluxDB API/edition). Both worker slots were
+therefore left empty rather than filled with speculative work.
