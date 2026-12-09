@@ -1692,7 +1692,7 @@ impl DatabaseStructure for Database {
 
 				// Try to begin a concurrent transaction
 				match crate::types::index_txn::begin_concurrent(&conn).await {
-					Ok(_) => {
+					Ok(()) => {
 						// Successfully got lock, clean up and return false (not locked)
 						let _ = conn.execute("ROLLBACK", turso::params![]).await;
 						drop(conn);
@@ -1740,7 +1740,7 @@ impl DatabaseStructure for Database {
 
 						// Try to begin a concurrent transaction
 						match crate::types::index_txn::begin_concurrent(&conn).await {
-							Ok(_) => {
+							Ok(()) => {
 								// Successfully got lock, clean up and return false (not locked)
 								let _ = conn.execute("ROLLBACK", turso::params![]).await;
 								drop(conn);

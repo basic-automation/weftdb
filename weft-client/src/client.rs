@@ -387,7 +387,11 @@ impl Client {
 	/// The server's refusal (`404 run_not_found`), a transport failure, or a hash mismatch.
 	pub async fn bench_run(&self, run_id: &str) -> Result<Vec<u8>> {
 		let answer = self.send(Call::get(&["bench", "runs", run_id])).await?;
-		let actual = Sha256::digest(&answer.body).iter().map(|b| format!("{b:02x}")).collect::<String>();
+		let actual = Sha256::digest(&answer.body).iter().fold(String::new(), |mut hex, b| {
+			use std::fmt::Write as _;
+			let _ = write!(hex, "{b:02x}");
+			hex
+		});
 		if actual != run_id {
 			return Err(Error::new(ErrorKind::Integrity, format!("the server answered run {run_id} with bytes that hash to {actual}")));
 		}

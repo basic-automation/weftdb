@@ -73,7 +73,7 @@ impl Connection for Database {
 
 		loop {
 			match crate::types::index_txn::begin_concurrent(&conn).await {
-				Ok(_) => break,
+				Ok(()) => break,
 				Err(e) => {
 					attempts += 1;
 					if attempts >= max_attempts {
