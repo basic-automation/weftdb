@@ -1,0 +1,68 @@
+cpu segments 6
+cpu {} id=0
+cpu {} range [0, 10, 20, 30, 40, 50] [0.25,1.25,2.25,3.25,4.25,5.25]
+cpu {} points [0, 40, 50, 55, 90, 100, 110, 150, 210, 999] [0.25,4.25,5.25,null,null,null,null,null,null,null]
+cpu {} batch [0.25,4.25,5.25,null,null,null,null,null,null,null]
+cpu {} latest 50 5.25
+cpu {} bucket 0 n=6 last=5.25 max=5.25 min=0.25 sum=16.50
+cpu {} bucket 0 n=6 p50=2.25
+cpu {} values [0, 10, 20, 30, 40, 50] [0.25,1.25,2.25,3.25,4.25,5.25]
+cpu {dc=x,host=a} id=1
+cpu {dc=x,host=a} range [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200, 210] [10.5,11.5,12.5,13.5,14.5,15.5,16.5,17.5,18.5,19.5,50,47,44,41,38,35,32,29,26,23,20,17]
+cpu {dc=x,host=a} points [0, 40, 50, 55, 90, 100, 110, 150, 210, 999] [10.5,14.5,15.5,null,19.5,50,47,35,17,null]
+cpu {dc=x,host=a} batch [10.5,14.5,15.5,null,19.5,50,47,35,17,null]
+cpu {dc=x,host=a} latest 210 17
+cpu {dc=x,host=a} bucket 0 n=6 last=15.5 max=15.5 min=10.5 sum=78.0
+cpu {dc=x,host=a} bucket 60 n=6 last=47 max=50 min=16.5 sum=169.0
+cpu {dc=x,host=a} bucket 120 n=6 last=29 max=44 min=29 sum=219
+cpu {dc=x,host=a} bucket 180 n=4 last=17 max=26 min=17 sum=86
+cpu {dc=x,host=a} bucket 0 n=6 p50=12.5
+cpu {dc=x,host=a} bucket 60 n=6 p50=18.5
+cpu {dc=x,host=a} bucket 120 n=6 p50=35
+cpu {dc=x,host=a} bucket 180 n=4 p50=20
+cpu {dc=x,host=a} values [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200, 210] [10.5,11.5,12.5,13.5,14.5,15.5,16.5,17.5,18.5,19.5,50,47,44,41,38,35,32,29,26,23,20,17]
+cpu {dc=x,host=b} id=2
+cpu {dc=x,host=b} range [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100] [100,101,102,103,-1.5,-2.5,106,107,108,109,110]
+cpu {dc=x,host=b} points [0, 40, 50, 55, 90, 100, 110, 150, 210, 999] [100,-1.5,-2.5,null,109,110,null,null,null,null]
+cpu {dc=x,host=b} batch [100,-1.5,-2.5,null,109,110,null,null,null,null]
+cpu {dc=x,host=b} latest 100 110
+cpu {dc=x,host=b} bucket 0 n=6 last=-2.5 max=103 min=-2.5 sum=402.0
+cpu {dc=x,host=b} bucket 60 n=5 last=110 max=110 min=106 sum=540
+cpu {dc=x,host=b} bucket 0 n=6 p50=100
+cpu {dc=x,host=b} bucket 60 n=5 p50=108
+cpu {dc=x,host=b} values [40, 50] [-1.5,-2.5]
+cpu {dc=y,host=c} id=3
+cpu {dc=y,host=c} range [0, 30, 60, 90, 120, 150] [7.75,null,-3,null,12,0.125]
+cpu {dc=y,host=c} points [0, 40, 50, 55, 90, 100, 110, 150, 210, 999] [7.75,null,null,null,null,null,null,0.125,null,null]
+cpu {dc=y,host=c} batch [7.75,null,null,null,null,null,null,0.125,null,null]
+cpu {dc=y,host=c} latest 150 0.125
+cpu {dc=y,host=c} bucket 0 n=1 last=7.75 max=7.75 min=7.75 sum=7.75
+cpu {dc=y,host=c} bucket 60 n=1 last=-3 max=-3 min=-3 sum=-3
+cpu {dc=y,host=c} bucket 120 n=2 last=0.125 max=12 min=0.125 sum=12.125
+cpu {dc=y,host=c} bucket 0 n=1 p50=7.75
+cpu {dc=y,host=c} bucket 60 n=1 p50=-3
+cpu {dc=y,host=c} bucket 120 n=2 p50=0.125
+cpu {dc=y,host=c} values [0, 60, 120, 150] [7.75,-3,12,0.125]
+mem segments 2
+mem {host=a} id=1
+mem {host=a} range [0, 10, 20, 30, 40, 50, 60] [1024,1040,1056,1072,1088,1104,1120]
+mem {host=a} points [0, 40, 50, 55, 90, 100, 110, 150, 210, 999] [1024,1088,1104,null,null,null,null,null,null,null]
+mem {host=a} batch [1024,1088,1104,null,null,null,null,null,null,null]
+mem {host=a} latest 60 1120
+mem {host=a} bucket 0 n=6 last=1104 max=1104 min=1024 sum=6384
+mem {host=a} bucket 60 n=1 last=1120 max=1120 min=1120 sum=1120
+mem {host=a} bucket 0 n=6 p50=1056
+mem {host=a} bucket 60 n=1 p50=1120
+mem {host=a} values [] []
+mem {host=b} id=2
+mem {host=b} range [0, 10, 20, 30, 40, 50, 60] [2048,2016,1984,1952,1920,1888,1856]
+mem {host=b} points [0, 40, 50, 55, 90, 100, 110, 150, 210, 999] [2048,1920,1888,null,null,null,null,null,null,null]
+mem {host=b} batch [2048,1920,1888,null,null,null,null,null,null,null]
+mem {host=b} latest 60 1856
+mem {host=b} bucket 0 n=6 last=1888 max=2048 min=1888 sum=11808
+mem {host=b} bucket 60 n=1 last=1856 max=1856 min=1856 sum=1856
+mem {host=b} bucket 0 n=6 p50=1952
+mem {host=b} bucket 60 n=1 p50=1856
+mem {host=b} values [] []
+cpu {dc=x} resolves to Some(AmbiguousSeries { aspect: "cpu", matched: 2 })
+mem {host=z} resolves to None
