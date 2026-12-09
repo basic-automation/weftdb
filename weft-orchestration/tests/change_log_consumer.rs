@@ -3,6 +3,8 @@
 //! log, never the per-timestamp queue, and
 //! `build_incremental_unprocessed_queue` batches the windows the log's
 //! spans touch and acknowledges the rows it batched.
+// turso 0.9's futures nest deeper than the default limit of 128 when proving them `Send`.
+#![recursion_limit = "256"]
 
 use std::str::FromStr;
 

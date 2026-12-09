@@ -164,7 +164,7 @@ async fn an_unreachable_server_is_a_transport_error() {
 
 fn sha256_hex(bytes: &[u8]) -> String {
 	use sha2::Digest as _;
-	format!("{:x}", sha2::Sha256::digest(bytes))
+	sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>()
 }
 
 #[tokio::test]

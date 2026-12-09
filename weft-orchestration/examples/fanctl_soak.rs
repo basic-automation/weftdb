@@ -29,6 +29,8 @@
 //!
 //! Caveat: weftdb's own wall-clock timers (idle close, queue pruning) still run in real
 //! time, so a compressed run sees fewer of them per virtual hour than fanctl does.
+// turso 0.9's futures nest deeper than the default limit of 128 when proving them `Send`.
+#![recursion_limit = "256"]
 
 /// The production allocator, as weft-server installs it, so the soak measures the RSS
 /// and CPU fanctl would see.

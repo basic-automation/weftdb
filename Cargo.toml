@@ -64,7 +64,7 @@ serde = { version = "1", features = ["derive"] }
 # where bigdecimal's `serde-json` turns on `arbitrary_precision`, read them right (found 2026-11-05).
 serde_json = { version = "1", features = ["float_roundtrip"] }
 # The run manifest's content hash (`weft-bench verify`). EVI-3.
-sha2 = "0.10.9"
+sha2 = "0.11.3"
 # The allocator our own executables run on, named by each of them rather than inherited: see
 # `weft-server/src/main.rs` and `weft-tui/src/main.rs`. PAC-3.
 mimalloc = "0.1"
@@ -76,11 +76,11 @@ mimalloc = "0.1"
 # user who wants it does the same. turso's other default, `fts`, was already off in this workspace
 # and stays off — it is the full-text-search feature, and turning it on here would pull tantivy,
 # tantivy-columnar, zstd-sys and the rest of that tree into every build. PAC-3.
-turso = { version = "0.8", default-features = false }
+turso = { version = "0.9.0-pre.9", default-features = false }
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
-uuid = { version = "1.27", features = ["v4", "serde"] }
+uuid = { version = "1.29", features = ["v4", "serde"] }
 wide = "1"
 bytemuck = { version = "1", features = ["derive"] }
 fastrand = "2"
@@ -91,14 +91,14 @@ memmap2 = "0.9"
 num_cpus = "1"
 ratatui = "0.30"
 crossterm = "0.29"
-sysinfo = "0.39"
+sysinfo = "0.40"
 # The workspace's own crates. Each row carries the version requirement its dependents get,
 # and the member named by `path` must be at least that version: crates.io resolves a path
 # dependency by its version, so bumping one side and not the other fails `cargo publish` at
 # the tag with a message about the workspace layout. `python3 scripts/crates/check.py check`
 # names the crate that is out of step, on the PR. FRE-1.
-weftdb = { path = "./weftdb", version = "0.4.3" }
-weft-orchestration = { path = "./weft-orchestration", version = "0.4.1" }
+weftdb = { path = "./weftdb", version = "0.4.4" }
+weft-orchestration = { path = "./weft-orchestration", version = "0.4.2" }
 # Developed in its own repository (github.com/basic-automation/splimes), on its own roadmap.
 # `default-features = false` because splimes' defaults turn on its `gpu` backend, which pulls
 # `wgpu` — Vulkan, Metal, DX12 and a shader compiler — into every crate that links a library
@@ -107,7 +107,7 @@ weft-orchestration = { path = "./weft-orchestration", version = "0.4.1" }
 # exposes it as its own opt-in `gpu-codecs` feature. `serde` stays on, because
 # `weftdb::BatchedMeasurement`'s derived serde needs splimes' own implementations. PAC-3.
 splimes = { version = "1.3", default-features = false, features = ["serde"] }
-weft-line-protocol = { path = "./weft-line-protocol", version = "0.3.2" }
+weft-line-protocol = { path = "./weft-line-protocol", version = "0.3.3" }
 weft-physical-type = { path = "./weft-physical-type", version = "0.3.3" }
 weft-reduce = { path = "./weft-reduce", version = "0.3.1" }
 weft-arrow = { path = "./weft-arrow", version = "0.3.2" }

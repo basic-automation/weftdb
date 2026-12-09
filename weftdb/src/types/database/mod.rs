@@ -1691,7 +1691,7 @@ impl DatabaseStructure for Database {
 				let _ = conn.execute("PRAGMA busy_timeout=100", turso::params![]).await;
 
 				// Try to begin a concurrent transaction
-				match conn.execute("BEGIN CONCURRENT", turso::params![]).await {
+				match crate::types::index_txn::begin_concurrent(&conn).await {
 					Ok(_) => {
 						// Successfully got lock, clean up and return false (not locked)
 						let _ = conn.execute("ROLLBACK", turso::params![]).await;
@@ -1739,7 +1739,7 @@ impl DatabaseStructure for Database {
 						let _ = conn.execute("PRAGMA busy_timeout=100", turso::params![]).await;
 
 						// Try to begin a concurrent transaction
-						match conn.execute("BEGIN CONCURRENT", turso::params![]).await {
+						match crate::types::index_txn::begin_concurrent(&conn).await {
 							Ok(_) => {
 								// Successfully got lock, clean up and return false (not locked)
 								let _ = conn.execute("ROLLBACK", turso::params![]).await;

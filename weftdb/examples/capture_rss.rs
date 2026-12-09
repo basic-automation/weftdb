@@ -4,6 +4,8 @@
 //! `raw` commits one row per `BEGIN CONCURRENT` on a fresh connection to a WeftDB-configured
 //! MVCC file (as `begin_concurrent` does); `weft` captures into one seconds aspect.
 #![allow(unused_imports)]
+// turso 0.9's futures nest deeper than the default limit of 128 when proving them `Send`.
+#![recursion_limit = "256"]
 use std::str::FromStr;
 
 use bigdecimal::BigDecimal;

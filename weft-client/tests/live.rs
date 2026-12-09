@@ -184,10 +184,10 @@ async fn columnar_answers_decode() {
 async fn bench_runs() {
 	use sha2::Digest as _;
 	let Some(server) = server().await else { return };
-	let id = format!("{:x}", sha2::Sha256::digest(MANIFEST));
+	let id = sha2::Sha256::digest(MANIFEST).iter().map(|b| format!("{b:02x}")).collect::<String>();
 	let runs = server.client.bench_runs().await.unwrap();
 	assert_eq!(runs.iter().map(|r| (r.id.as_str(), r.path.as_str(), r.claim.as_deref())).collect::<Vec<_>>(), [(id.as_str(), "nightly/interp__weftdb.manifest.json", Some("sdk-live-rust"))]);
 	assert_eq!(server.client.bench_run(&id).await.unwrap(), MANIFEST);
-	let missing = server.client.bench_run(&format!("{:x}", sha2::Sha256::digest(b"edited"))).await.unwrap_err();
+	let missing = server.client.bench_run(&sha2::Sha256::digest(b"edited").iter().map(|b| format!("{b:02x}")).collect::<String>()).await.unwrap_err();
 	assert_eq!(missing.code(), Some("run_not_found"));
 }

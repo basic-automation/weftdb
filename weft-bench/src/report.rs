@@ -94,13 +94,16 @@ impl RunMetadata {
 		// Probe only CPU and memory — never enumerate processes (`new_all` is
 		// heavy and, on some hosts, fragile). A single targeted refresh populates
 		// the CPU list (brand/count) and total memory.
-		let mut sys = sysinfo::System::new();
-		sys.refresh_memory();
-		sys.refresh_cpu_all();
-		let cpu_model = sys.cpus().first().map(|c| c.brand().trim().to_string()).filter(|b| !b.is_empty());
-		let cpu_cores_logical = Some(sys.cpus().len()).filter(|&n| n > 0);
-		let cpu_cores_physical = sysinfo::System::physical_core_count();
-		let total_memory_bytes = Some(sys.total_memory()).filter(|&b| b > 0);
+		// A host whose CPU and memory cannot be read reports neither.
+		let sys = sysinfo::System::new().ok().map(|mut sys| {
+			sys.refresh_memory();
+			sys.refresh_cpu_all();
+			sys
+		});
+		let cpu_model = sys.as_ref().and_then(|sys| sys.cpus().first().map(|c| c.brand().trim().to_string())).filter(|b| !b.is_empty());
+		let cpu_cores_logical = sys.as_ref().map(|sys| sys.cpus().len()).filter(|&n| n > 0);
+		let cpu_cores_physical = sysinfo::System::physical_core_count().ok();
+		let total_memory_bytes = sys.as_ref().map(sysinfo::System::total_memory).filter(|&b| b > 0);
 		let (work_disk_kind, work_disk_file_system, work_disk_mount_point) = std::env::current_dir().map_or((None, None, None), |dir| work_disk(&dir));
 		Self { weft_bench_version: env!("CARGO_PKG_VERSION").to_string(), os: std::env::consts::OS.to_string(), arch: std::env::consts::ARCH.to_string(), cpu_model, cpu_cores_physical, cpu_cores_logical, total_memory_bytes, work_disk_kind, work_disk_file_system, work_disk_mount_point, engine: None, generated_at }
 	}
@@ -138,9 +141,9 @@ pub struct DiskInfo {
 #[must_use]
 pub(crate) fn disk_for(dir: &std::path::Path) -> Option<DiskInfo> {
 	let dir = strip_verbatim_prefix(&dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf()));
-	let disks = sysinfo::Disks::new_with_refreshed_list();
-	let index = longest_mount_prefix(&dir, disks.list().iter().map(sysinfo::Disk::mount_point))?;
-	let disk = &disks.list()[index];
+	let disks = sysinfo::Disks::new_with_refreshed_list().ok()?;
+	let index = longest_mount_prefix(&dir, disks.iter().map(sysinfo::Disk::mount_point))?;
+	let disk = &disks[index];
 	let kind = match disk.kind() {
 		sysinfo::DiskKind::SSD => Some("ssd".to_string()),
 		sysinfo::DiskKind::HDD => Some("hdd".to_string()),

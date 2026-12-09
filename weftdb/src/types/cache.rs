@@ -419,7 +419,8 @@ impl DatabaseCache {
 		// and a database is opened once per `analyze_range` chunk, so that walk ran for
 		// every chunk an analytics pipeline read (#145).
 		let sys = System::new_with_specifics(RefreshKind::nothing().with_memory(MemoryRefreshKind::everything()));
-		let available_bytes = sys.available_memory();
+		// A system that cannot report its memory gets the 1 GiB floor below.
+		let available_bytes = sys.map_or(0, |sys| sys.available_memory());
 		let available_gb = available_bytes / (1024 * 1024 * 1024);
 		let available_gb = available_gb.max(1) as usize;
 		let adjusted_max_entries = available_gb * 100;

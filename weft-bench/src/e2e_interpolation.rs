@@ -642,8 +642,8 @@ impl TransferProbe {
 		bytes.div_ceil(4) * 4
 	}
 
-	fn wait(&self, submission: wgpu::SubmissionIndex) -> Result<(), String> {
-		self.device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: Some(PROBE_TIMEOUT) }).map(|_| ()).map_err(|e| format!("transfer probe: waiting for the GPU: {e}"))
+	fn wait(&self, submission: Option<wgpu::SubmissionIndex>) -> Result<(), String> {
+		self.device.poll(wgpu::PollType::Wait { submission_index: submission, timeout: Some(PROBE_TIMEOUT) }).map(|_| ()).map_err(|e| format!("transfer probe: waiting for the GPU: {e}"))
 	}
 
 	/// Time `write_buffer` of `bytes` bytes plus a submit-and-wait.

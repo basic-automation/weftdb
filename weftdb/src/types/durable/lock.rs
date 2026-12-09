@@ -30,7 +30,7 @@ const INHERITED_LOCK_WAIT: Duration = Duration::from_secs(2);
 static HELD_HERE: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
 
 /// This machine's host name, read once per process, if it has one.
-static HOST: LazyLock<Option<String>> = LazyLock::new(|| sysinfo::System::host_name().map(|host| host.trim().to_owned()).filter(|host| !host.is_empty()));
+static HOST: LazyLock<Option<String>> = LazyLock::new(|| sysinfo::System::host_name().ok().map(|host| host.trim().to_owned()).filter(|host| !host.is_empty()));
 
 /// This boot of the machine, read once per process: the kernel's boot id on Linux, the
 /// boot time elsewhere.
@@ -48,7 +48,7 @@ fn read_boot_id() -> Option<String> {
 			}
 		}
 	}
-	match sysinfo::System::boot_time() {
+	match sysinfo::System::boot_time().unwrap_or(0) {
 		0 => None,
 		secs => Some(format!("boot-time-{secs}")),
 	}

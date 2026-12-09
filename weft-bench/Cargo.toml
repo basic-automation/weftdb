@@ -54,7 +54,7 @@ splimes = { workspace = true, features = ["tokio", "gpu"] }
 # The end-to-end benchmark's transfer probe (P5-e2e) opens its own wgpu device on the adapter
 # splimes opened, to time upload and readback, which splimes' public API does not split out.
 # Same versions and features as splimes' own, so the lock gains no package.
-wgpu = "30"
+wgpu = "31"
 pollster = "1"
 sysinfo = { workspace = true }
 tempfile = { workspace = true }

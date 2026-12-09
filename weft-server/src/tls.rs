@@ -121,6 +121,7 @@ impl TlsConfig {
 			return Err(format!("{TLS_CERT_FILE_ENV}: the certificate file holds no PEM certificate"));
 		}
 		let key = PrivateKeyDer::from_pem_slice(key_pem).map_err(|e| format!("{TLS_KEY_FILE_ENV}: the key file holds no PEM private key: {e}"))?;
+		#[allow(deprecated, reason = "ring is the provider the roadmap names (SEC-5); rustls 0.23.48 deprecates it only for lacking post-quantum key exchange")]
 		let provider = Arc::new(ring::default_provider());
 		let mut config = ServerConfig::builder_with_provider(provider).with_safe_default_protocol_versions().map_err(|e| format!("rustls rejected its own protocol versions: {e}"))?.with_no_client_auth().with_single_cert(chain, key).map_err(|e| format!("the certificate chain and private key do not form a usable pair: {e}"))?;
 		config.alpn_protocols = vec![b"http/1.1".to_vec()];
