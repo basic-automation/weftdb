@@ -13718,3 +13718,28 @@ is unchanged.
 its rows, the per-cell figures above put the two runs at about 60 and 36 minutes (build, untagged
 cells and the fault-injection tail unchanged, tagged cells at a third). The first `crash matrix` run after this lands
 is the measurement, and #979 stays open until it shows the job well inside the cap.
+
+## 2026-12-09 — What "tagged fixtures" means for TAG-12, and why the fixture is written by today's build (TAG-12, #341)
+
+**Ambiguous.** TAG-12's last sub-item, "Tagged fixtures and freeze docs", has no definition on the
+roadmap line, in issue #341 (a stub body) or in an earlier entry; the 2026-11-17 and 2026-12-03
+handoffs both asked for one. The tagged frame golden already exists
+(`weft-physical-type/tests/golden/frame_v7_envelope_series_key.bin`), so "fixtures" cannot mean
+that alone.
+
+**Chosen.** Read "tagged fixtures" as a whole-store fixture beside `pre_v2_store`: a store root that
+holds tagged series, checked in byte for byte, with the reads its writer saw. It pins what a
+single-frame golden cannot: the `series` catalog, `segment_index.series_id`, id allocation, selector
+resolution and newer-wins across a tagged series' overlapping frames, all read back from disk by a
+later build. It is written by this build (0.4.3, `49e8bba`) through the public `ingest` only, at
+layout 2 / `0008_upsert_keys`, because no earlier release could write tagged rows, so there is no
+older tagged store to capture. The test does not assert the open report's migration list, so a
+future migration `0009_*` that keeps the store readable passes; one that changes what it reads fails.
+Frame paths in `segment_index.db` were written under the neutral root
+`/var/tmp/weft-tagged-v2-fixture/root` (a symlink to the run's scratch directory; the ignored regenerate test writes to that fixed path, not to one named by an environment variable, so the workspace env-name registry is untouched), as the pre-v2
+fixture's were under `/var/tmp/weft-pre-v2-fixture/root`, so the fixture carries no host path.
+
+**Left open.** "Freeze docs" stays a `[ ]` sub-item with a proposed reading (the tagged surface's
+frozen parts in `docs/stability.md`) for the owner to confirm, since writing a freeze promise is
+not a call the routine should make alone. This fixture is not FRE-18's layout-2 baseline fixture
+set, which is cut at rc.1 from the release itself.

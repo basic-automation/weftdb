@@ -148,6 +148,8 @@ The phase also cleared the remaining loose ends. The stale README status was fix
       - [x] `double-groupby-1`, `-5` and `-all`, gated against the reference in the timed phase (2026-11-27, `routine/weftdb-2026-11-27`: `TsbsCpu::double_groupby` and `TsbsWeft::double_groupby`; the mean is compared as the exact rational sum / count, and the store's own `avg` must equal that sum ÷ count as `bigdecimal` divides (`DECISIONS.md` 2026-11-27); an inclusive-end mutant and an `avg` mutant each fail the store test)
       - [x] `cpu-max-all-32-24`, gated against the reference in the timed phase when the file holds at least 32 hosts (2026-11-29, `routine/weftdb-2026-11-29`: `TsbsQuery::IF_ANSWERABLE` and `TsbsCpu::queries`, which add it after the other fifteen and leave it out with TSBS's reason on the 10-host reference file; a debug run over a `tsbs_generate_data --scale=32` file of two days (552,992 readings) passes all sixteen query types on 5 instances each, on a busy host, timings unpublished)
   - [ ] Tagged fixtures and freeze docs
+    - [x] A checked-in tagged store that later builds must keep reading (2026-12-09, `routine/weftdb-2026-12-09`: `weftdb/tests/fixtures/tagged_v2_store/`, written through `SegmentStore::ingest` at layout 2 / `0008_upsert_keys` — two aspects, six tagged series beside series 0, a paged, a nullable and an overlapping tagged frame; `weftdb/tests/tagged_store_fixture.rs` opens a copy three times and requires the reads the writing build recorded, with no frame rewritten, and a fresh store written the same way must read the same; a flipped frame byte and a wrong-series read mutant each fail it. Scope chosen by the routine, `DECISIONS.md` 2026-12-09)
+    - [ ] Freeze docs: what the tagged surface freezes (frame series-key envelope, `series` catalog, tag caps and separators, selector semantics), in `docs/stability.md` — needs the owner to confirm this reading of "freeze docs" first
 - [x] **ROB-24** Limits and overload evidence; frozen configuration documentation
 - [x] **SOA-15** part 2: TTL lane
 
@@ -183,6 +185,7 @@ The changes up to this point ship first as **v0.4.0** (breaking weftdb API chang
 ## Phase 17 — Freeze (was W13)
 
 - [ ] **7.2 WAL & crash consistency** (crash matrix, kill test and power-loss run green)
+  - [ ] Lift the Linux-only restriction on the SIGKILL crash cells once a **stable** `turso` release carries the fix for tursodatabase/turso#7480 (PR #9770, merged 2026-11-19; on 2026-12-09 it is in v0.9.0-pre.9 but not in stable v0.8.4, and the workspace pins 0.8.1 — `docs/roadmap-notes.md` 2026-12-09)
 - [ ] **FRE-18** rc.1 freeze cut and layout-2 baseline fixtures; the OpenAPI breaking-change check blocks *(2026-11-22: the checker and its rc.1 baseline shipped — PR #839 merged 2026-11-20 as `ecb0744`, with hardening follow-ups #843/#845 — so what is left of this line is the freeze cut itself and the layout-2 baseline fixtures)*
 
 ## Phase 18 — Release candidate (was W13)
