@@ -8,6 +8,29 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 
 ## [Unreleased]
 
+## [1.0.0-beta.4] - 2026-12-09
+
+Built on weftdb 0.4.4. Every dependency moves to its newest release, turso to 0.9.0-pre.9 (a
+pre-release), sha2 to 0.11, sysinfo to 0.40 and wgpu to 31. The TLS listener stays on rustls's
+`ring` provider, which rustls 0.23.48 deprecates for lacking post-quantum key exchange.
+
+### Library crates - 2026-12-09
+
+Patch releases of the crates whose code or dependencies changed since their last crates.io
+version. weft-physical-type, weft-reduce, weft-arrow and weft-arrow-store are unchanged.
+
+- **weftdb 0.4.4.** Depends on turso 0.9.0-pre.9, sha2 0.11, uuid 1.29 and sysinfo 0.40. A host
+  that cannot report its memory sizes the value cache at the 1 GiB floor instead of failing.
+  turso 0.9 starts a `BEGIN CONCURRENT` transaction lazily, at its first statement, so a
+  `Busy` from a running checkpoint surfaced in the first write instead of at `BEGIN`: segment-index
+  transactions of unguarded ops stopped retrying it, the legacy writer's begin loop stopped
+  waiting it out, and the lock probes always answered "not locked". Every one of them now starts
+  the transaction with a read right after `BEGIN`, which brings the `Busy` back to `BEGIN`.
+- **weft-orchestration 0.4.2.** Pipeline stages record tracing spans. Depends on turso
+  0.9.0-pre.9 and weftdb 0.4.4.
+- **weft-line-protocol 0.3.3.** Documentation only: runnable doctests for the ingest-side reference (#903).
+- **weftdb-client 0.1.3.** Depends on sha2 0.11; the body digest check is unchanged.
+
 ### Library crates - 2026-12-06
 
 Patch releases of the library crates that changed since their last crates.io version. Every
@@ -3789,7 +3812,8 @@ before this release. A bare "0.1" in them means splimes 0.1.
   advisories, replaced the unmaintained `bincode` (RUSTSEC-2025-0141), and removed the
   unsound `lru` 0.16 (RUSTSEC-2026-0253) by disabling turso's unused full-text search.
 
-[Unreleased]: https://github.com/basic-automation/weftdb/compare/v1.0.0-beta.3...HEAD
+[Unreleased]: https://github.com/basic-automation/weftdb/compare/v1.0.0-beta.4...HEAD
+[1.0.0-beta.4]: https://github.com/basic-automation/weftdb/compare/v1.0.0-beta.3...v1.0.0-beta.4
 [1.0.0-beta.3]: https://github.com/basic-automation/weftdb/compare/v1.0.0-beta.2...v1.0.0-beta.3
 [1.0.0-beta.2]: https://github.com/basic-automation/weftdb/compare/v1.0.0-beta.1...v1.0.0-beta.2
 [1.0.0-beta.1]: https://github.com/basic-automation/weftdb/compare/v0.4.0...v1.0.0-beta.1

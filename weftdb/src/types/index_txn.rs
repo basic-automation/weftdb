@@ -504,7 +504,7 @@ impl IndexTxn {
 	/// failed.
 	async fn attempt(&self, db: &turso::Database) -> Result<Vec<u64>, AttemptFailure> {
 		let conn = connect(db).await.map_err(|e| AttemptFailure::before_ops(IndexTxnError::new(TxnErrorKind::Definite, None, format!("connecting: {e}"))))?;
-		conn.execute("BEGIN CONCURRENT", ()).await.inspect_err(|_| conn.discard()).map_err(|e| AttemptFailure::before_ops(IndexTxnError::new(statement_error_kind(&e), None, format!("BEGIN CONCURRENT: {e}"))))?;
+		begin_concurrent(&conn).await.inspect_err(|_| conn.discard()).map_err(|e| AttemptFailure::before_ops(IndexTxnError::new(statement_error_kind(&e), None, format!("BEGIN CONCURRENT: {e}"))))?;
 		let changes = match self.apply_ops(&conn).await {
 			Ok(changes) => changes,
 			Err(e) => {
@@ -547,6 +547,33 @@ impl IndexTxn {
 		}
 		Ok(changes)
 	}
+}
+
+/// `BEGIN CONCURRENT`, then start the transaction for real; on failure, roll it back.
+///
+/// Since turso 0.9 `BEGIN CONCURRENT` is lazy: the transaction takes the checkpoint gate
+/// and its snapshot when its first statement is stepped, so a `Busy` from a running
+/// TRUNCATE checkpoint surfaced in the caller's first write instead of at `BEGIN`.
+/// Stepping one read of `sqlite_schema` here brings it back to `BEGIN`, where callers
+/// that retry a busy `BEGIN` (or probe a lock with one) expect it. Preparing the read is
+/// not enough: turso starts the transaction only when a statement is stepped.
+///
+/// # Errors
+///
+/// Whatever `BEGIN CONCURRENT` or the read returns, `Busy` included.
+pub(crate) async fn begin_concurrent(conn: &turso::Connection) -> Result<(), turso::Error> {
+	conn.execute("BEGIN CONCURRENT", ()).await?;
+	let started = async {
+		let mut rows = conn.query("SELECT 1 FROM sqlite_schema LIMIT 1", ()).await?;
+		rows.next().await.map(drop)
+	}
+	.await;
+	if started.is_err() {
+		// Leave the connection out of the transaction, so a caller that retries the
+		// `BEGIN` on it is not refused for already being inside one.
+		let _ = conn.execute("ROLLBACK", ()).await;
+	}
+	started
 }
 
 /// Apply one op and check its precondition, returning the rows it changed.

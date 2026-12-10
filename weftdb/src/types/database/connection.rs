@@ -72,8 +72,8 @@ impl Connection for Database {
 		let max_attempts = 100; // ~30 seconds total with backoff
 
 		loop {
-			match conn.execute("BEGIN CONCURRENT", turso::params![]).await {
-				Ok(_) => break,
+			match crate::types::index_txn::begin_concurrent(&conn).await {
+				Ok(()) => break,
 				Err(e) => {
 					attempts += 1;
 					if attempts >= max_attempts {

@@ -4,6 +4,8 @@
 //! to return proper errors. Each test uses `tokio::spawn` to ensure that a panic
 //! in the spawned task is caught as a `JoinError`, causing a test failure rather than
 //! losing the test process.
+// turso 0.9's futures nest deeper than the default limit of 128 when proving them `Send`.
+#![recursion_limit = "256"]
 
 use anyhow::Result;
 use bigdecimal::BigDecimal;

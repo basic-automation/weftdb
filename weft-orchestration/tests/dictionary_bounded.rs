@@ -9,6 +9,8 @@
 //! daemon. The dictionary in this test has no variability constraints, like that one, so
 //! it runs on learned thresholds: similar batches merge, every occurrence is kept, and the
 //! store holds each pattern exactly once.
+// turso 0.9's futures nest deeper than the default limit of 128 when proving them `Send`.
+#![recursion_limit = "256"]
 
 use anyhow::{Context, Result};
 use bigdecimal::{BigDecimal, FromPrimitive};

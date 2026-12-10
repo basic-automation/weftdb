@@ -37,6 +37,7 @@ fn tls_pair() -> (TlsConfig, ClientConfig) {
 	let server = TlsConfig::from_pem(certified.cert.pem().as_bytes(), certified.signing_key.serialize_pem().as_bytes()).expect("server config");
 	let mut roots = RootCertStore::empty();
 	roots.add(certified.cert.der().clone()).expect("trust the self-signed certificate");
+	#[allow(deprecated, reason = "ring is the provider the roadmap names (SEC-5); rustls 0.23.48 deprecates it only for lacking post-quantum key exchange")]
 	let mut client = ClientConfig::builder_with_provider(Arc::new(ring::default_provider())).with_safe_default_protocol_versions().expect("protocol versions").with_root_certificates(roots).with_no_client_auth();
 	client.alpn_protocols = vec![b"http/1.1".to_vec()];
 	(server, client)

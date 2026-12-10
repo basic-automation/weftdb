@@ -446,6 +446,7 @@ pub struct GeneratedKey {
 /// The provider refusing to fill the buffer, which is reported rather
 /// than papered over with weaker randomness.
 pub fn generate_api_key() -> Result<GeneratedKey, String> {
+	#[allow(deprecated, reason = "ring is the provider the roadmap names (SEC-5); rustls 0.23.48 deprecates it only for lacking post-quantum key exchange")]
 	let provider = rustls::crypto::ring::default_provider();
 	let mut bytes = [0u8; 32];
 	provider.secure_random.fill(&mut bytes).map_err(|_| "the ring provider could not produce randomness for a new key".to_string())?;

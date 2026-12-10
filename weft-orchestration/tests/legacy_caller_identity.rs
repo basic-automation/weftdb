@@ -8,6 +8,8 @@
 //! byte-identical payloads, first reusing the same `DatasetId` and then
 //! using a fresh one per call, asserting that only the fresh-id calls
 //! preserve every expected row.
+// turso 0.9's futures nest deeper than the default limit of 128 when proving them `Send`.
+#![recursion_limit = "256"]
 
 use anyhow::Result;
 use bigdecimal::BigDecimal;
