@@ -38,6 +38,11 @@ on:
         description: "Run id to compare against instead of the last successful run (empty = auto)"
         required: false
         default: ""
+      rebaseline:
+        description: "Skip the comparison and upload this run as the new baseline (after a report schema or build-profile change)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -76,8 +81,18 @@ jobs:
       # The release profile, because that is what a user runs. A dev-profile gate would
       # protect a build nobody benchmarks with: the profile difference is larger than most
       # regressions this gate is meant to catch.
+      #
+      # Without fat LTO, though (#955): with the workspace's `lto = true` the cold build is
+      # sent SIGTERM (exit 143) about nine minutes in, while still compiling
+      # weft-orchestration; no night has gone green since 2026-10-29 (DECISIONS.md 2026-12-01).
+      # soak.yml builds the same binary with this override and has finished its build on
+      # every night since 2026-12-02. opt-level, debug info and codegen-units stay as the
+      # profile sets them; the gate compares night to night, so what it needs is one fixed
+      # profile. The run manifest cannot show this: cargo gives a build script no LTO
+      # variable, so `provenance.build.lto` stays empty and this comment is the record.
       - name: Build the runner
-        run: cargo build --locked --release -p weft-bench
+        timeout-minutes: 20
+        run: cargo build --locked --release -p weft-bench --config 'profile.release.lto=false'
 
       - name: Run the fixed workload
         shell: bash
@@ -105,9 +120,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REQUESTED: ${{ inputs.baseline_run }}
+          REBASELINE: ${{ inputs.rebaseline }}
         shell: bash
         run: |
           set -euo pipefail
+          # `weft-bench compare` refuses two reports of different schema versions, a refused
+          # night is red, and only a green night becomes a baseline: without this, one schema
+          # bump would leave every later night comparing against the same old report. Only a
+          # dispatch can ask for it, so a scheduled night never quietly resets its own anchor.
+          if [ "${REBASELINE:-false}" = "true" ]; then
+            echo "id=" >> "$GITHUB_OUTPUT"
+            echo "::warning::re-baseline requested at dispatch: no comparison this run; it becomes the baseline"
+            echo "- **Re-baseline requested at dispatch.** No comparison was made; this run becomes the baseline." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           if [ -n "${REQUESTED:-}" ]; then
             echo "id=$REQUESTED" >> "$GITHUB_OUTPUT"
             echo "using the run id supplied at dispatch: $REQUESTED"
