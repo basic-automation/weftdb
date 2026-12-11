@@ -168,11 +168,16 @@ jobs:
             echo "baseline is run $id"
           fi
 
+      # `run-id` is read only when `github-token` is given: without a token the
+      # action looks in this run, where no `soak-report` exists yet, and fails
+      # with "Artifact not found" (every scheduled run from 2026-12-03 to
+      # 2026-12-10). `actions: read` above is what the token needs.
       - name: Download the baseline soak report
         if: steps.baseline.outputs.id != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: soak-report
+          github-token: ${{ github.token }}
           run-id: ${{ steps.baseline.outputs.id }}
           path: soak-baseline
 
