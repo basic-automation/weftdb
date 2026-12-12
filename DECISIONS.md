@@ -13640,11 +13640,16 @@ boxes only: it does not change the load bar for any other box, and it creates no
 
 **Marked in the report, not in the JSON.** The rendered TSBS table marks those `questdb` rows † and explains them (`tsbs_questdb::asks_another_question`). The JSON rows carry no flag, because adding one would change schema v9 for a fact that the arm and query names already determine. No timing from this arm is published yet.
 
-## 2026-12-04 — DRAFT (Needs human): Darwin evidence for SOA-17 and the power-loss line
+## 2026-12-04 — Darwin evidence for SOA-17 and the power-loss line (ruled in 2026-12-11)
 
-**Status: draft for Justin's review, not a decision.** Nothing below takes effect, and
-no ROADMAP line flips on Mac evidence, until this entry is accepted and the DRAFT marker
-removed.
+**Status: accepted. Justin ruled this entry in on 2026-12-11**, on the evidence of the
+paced Mac calibration run from `d5286da4`: verdict PASS, `publishable: true`, no overrides,
+quiesce passed (AC Power, Low Power Mode off, caffeinate held), growth PASS at
+1M/10M/100M/1B, crash matrix every cell green, soak elapsed 36000.46 s of 36000 planned
+(SOA-17B pacing merged as #1011, so the second unsettled item below is moot). The run
+artifact `soa-17-calibration.tar.gz` (sha256 `33e658dc…a920`) is attached to the
+v1.0.0-beta.1 release and was verified against EVI-4 before the ruling; it is the SOA-17
+(L160) baseline. The tart-vs-QEMU question below remains unsettled for the power-loss line.
 
 **Context.** PR #1008 lets `scripts/crash-soak.sh` and the power-loss harnesses run on macOS,
 judged against `bench/profiles/soa-17-acceptance-darwin.json`. The Linux profile's

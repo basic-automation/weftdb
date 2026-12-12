@@ -164,7 +164,7 @@ The changes up to this point ship first as **v0.4.0** (breaking weftdb API chang
 
 ## Phase 15 — Calibration (was W11)
 
-- [ ] **SOA-17** Calibration on a pre-grown store, frozen acceptance profiles, `scripts/crash-soak.sh` — on the beta tag
+- [x] **SOA-17** Calibration on a pre-grown store, frozen acceptance profiles, `scripts/crash-soak.sh` — on the beta tag (2026-12-11: ticked — paced Mac calibration run from `d5286da4` PASS, publishable, no overrides, soak elapsed 36000.46 s; artifact `soa-17-calibration.tar.gz` on the v1.0.0-beta.1 release, verified against EVI-4; Darwin evidence ruled in by Justin 2026-12-11, DECISIONS.md 2026-12-04 entry. This run is the drift baseline.)
 
 ## Phase 16 — Durability acceptance and legal review (was W12; W13 counsel)
 
