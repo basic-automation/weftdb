@@ -8,6 +8,25 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The soak nightly can fetch its baseline again.** Its baseline download named another run's
+  `run-id` without a `github-token`, and `actions/download-artifact` reads `run-id` only with a
+  token, so every scheduled night from 2026-12-03 to 2026-12-10 looked in its own run and failed
+  with "Artifact not found". `bench-regression.yml` carried the same latent bug and has the same fix.
+- **The benchmark regression gate's build fits the hosted runner.** It now builds `weft-bench` with
+  `--config 'profile.release.lto=false'` and a 20-minute step limit, as the soak nightly has since
+  #955; with fat LTO the build was sent SIGTERM about nine minutes in, and no night had gone green
+  since 2026-10-29.
+
+### Added
+
+- **`rebaseline` dispatch input on the soak and benchmark regression nightlies.** A comparison
+  across report schema versions is refused and the night is red, and only a green night becomes a
+  baseline, so a schema bump left both gates comparing against the same old report for good.
+  Dispatching with `rebaseline: true` skips the comparison once and uploads that run as the new
+  baseline; scheduled runs never do this on their own (`docs/soak.md`).
+
 ## [1.0.0-beta.4] - 2026-12-09
 
 Built on weftdb 0.4.4. Every dependency moves to its newest release, turso to 0.9.0-pre.9 (a

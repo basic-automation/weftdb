@@ -50,6 +50,15 @@ name: soak nightly
 # store lane (not HTTP, because the harness uses NullServer). The verdict is
 # recorded on the run alongside oracle, derived-read, backup, and upgrade verdicts.
 #
+# **Re-baselining after a schema change**
+# A refused comparison (the two reports' schema versions differ) turns the
+# night red, and only a green night becomes a baseline, so after a schema bump
+# every later night would compare against the same old report and stay red.
+# Dispatching with `rebaseline: true` skips the comparison for that one run,
+# says so in the summary, and uploads the run as the new baseline. Scheduled
+# runs never re-baseline themselves: a refusal stays red until someone decides
+# the schema change is the reason.
+#
 # **No automatic merge to main** - this workflow runs on schedule and on
 # workflow_dispatch only, never on push or pull_request.
 
@@ -59,6 +68,12 @@ on:
     # do not compete for the same runners.
     - cron: "0 7 * * *"
   workflow_dispatch:
+    inputs:
+      rebaseline:
+        description: "Skip the comparison and upload this run as the new baseline (after a report schema change)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -152,9 +167,16 @@ jobs:
         id: baseline
         env:
           GH_TOKEN: ${{ github.token }}
+          REBASELINE: ${{ inputs.rebaseline }}
         shell: bash
         run: |
           set -euo pipefail
+          if [ "${REBASELINE:-false}" = "true" ]; then
+            echo "id=" >> "$GITHUB_OUTPUT"
+            echo "::warning::re-baseline requested at dispatch: no comparison this run; it becomes the baseline"
+            echo "- **Re-baseline requested at dispatch.** No comparison was made; this run becomes the baseline." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           id=$(gh run list \
             --workflow "soak nightly" \
             --status success \
@@ -168,11 +190,16 @@ jobs:
             echo "baseline is run $id"
           fi
 
+      # `run-id` is read only when `github-token` is given: without a token the
+      # action looks in this run, where no `soak-report` exists yet, and fails
+      # with "Artifact not found" (every scheduled run from 2026-12-03 to
+      # 2026-12-10). `actions: read` above is what the token needs.
       - name: Download the baseline soak report
         if: steps.baseline.outputs.id != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: soak-report
+          github-token: ${{ github.token }}
           run-id: ${{ steps.baseline.outputs.id }}
           path: soak-baseline
 
