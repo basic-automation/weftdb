@@ -169,7 +169,7 @@ The changes up to this point ship first as **v0.4.0** (breaking weftdb API chang
 ## Phase 16 — Durability acceptance and legal review (was W12; W13 counsel)
 
 - [ ] **Phase 7 acceptance run** (24 h, published as a benchmark artifact)
-  - [ ] **SOA-18** 24 h acceptance run on the reference SSD, published as an artifact
+  - [x] **SOA-18** 24 h acceptance run on the reference SSD, published as an artifact (2026-12-13: ticked — Mac run from `f3b4bd34` PASS, soak elapsed 86400.44 s, drift within frozen tolerances vs the SOA-17 baseline, quiesce passed; only overrides duration/ticks 36000→86400, ruled the run's definition not a disqualifier, DECISIONS.md 2026-12-13. Artifact `soa-18-acceptance.tar.gz` on the v1.0.0-beta.1 release.)
   - [ ] Run the privileged power-loss validation on the acceptance commit *(owner)*
 - [ ] Legal review of competitor benchmark-publication terms + codec licenses
   - [x] Review each competitor's benchmark-publication terms (kdb+ especially)

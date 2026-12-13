@@ -13748,3 +13748,28 @@ fixture's were under `/var/tmp/weft-pre-v2-fixture/root`, so the fixture carries
 frozen parts in `docs/stability.md`) for the owner to confirm, since writing a freeze promise is
 not a call the routine should make alone. This fixture is not FRE-18's layout-2 baseline fixture
 set, which is cut at rc.1 from the release itself.
+
+## 2026-12-13 — SOA-18 acceptance evidence: recorded duration override is the run's definition, not a disqualifier
+
+**Context.** SOA-18 ("24 h acceptance run on the reference SSD, published as an
+artifact") has no frozen profile of its own. It ran 2026-12-11→13 on the Mac under
+the frozen Darwin SOA-17 profile (`bench/profiles/soa-17-acceptance-darwin.json`,
+sha256 `05f3e7b70f9e`) with `scripts/crash-soak.sh --duration-secs 86400 --ticks
+86400` and drift judged against the SOA-17 Mac baseline. The verdict's blanket
+override rule labels any run with recorded overrides "machinery check only — not
+publishable calibration" (`publishable: false`), the same label a
+`--skip-quiesce-check` run gets.
+
+**Ruling (Justin, 2026-12-13).** The label governs SOA-17 calibration
+publishability; it does not disqualify SOA-18 acceptance evidence. The only
+recorded overrides are `duration_secs` and `ticks` (36000 → 86400), which are the
+run's definition. Quiesce was not skipped (AC Power, Low Power Mode off,
+caffeinate held). Any other override, or a skipped quiesce gate, would still
+disqualify.
+
+**Evidence.** Run from `f3b4bd34`: growth PASS at 1M/10M/100M/1B, crash matrix
+every cell green, soak elapsed 86400.44 s of 86400 planned, drift within frozen
+tolerances against the SOA-17 baseline (soak-compare exit 0). Artifact
+`soa-18-acceptance.tar.gz` (sha256 `56976b09…e374`) attached to the
+v1.0.0-beta.1 release, verified before the ruling. SOA-18 ticked; the Phase 7
+acceptance parent stays open on the privileged power-loss sibling line.
