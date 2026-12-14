@@ -37,6 +37,15 @@ The comparison reports three classes of finding:
    Pass→Fail regression keeps its own, sharper message and outranks this
    one. A run stamped `soak_schema_version = 0` counts as unstamped and is
    compared, not refused.
+5. **A requested re-baseline** — only a green night becomes the next
+   baseline, so after a schema bump every later night would be refused
+   against the same old report. Dispatching the workflow with
+   `rebaseline: true` skips the comparison for that one run, says so in a
+   `::warning::` and in the summary, and uploads the run as the new
+   baseline. A scheduled run never re-baselines itself, so a refusal stays
+   red until someone has decided the schema change is its cause.
+   `.github/workflows/bench-regression.yml` has the same input, for the same
+   reason, beside its `baseline_run` override.
 
 ## Tick pacing and elapsed wall-clock (SOA-17B)
 

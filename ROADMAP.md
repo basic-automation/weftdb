@@ -185,7 +185,7 @@ The changes up to this point ship first as **v0.4.0** (breaking weftdb API chang
 ## Phase 17 — Freeze (was W13)
 
 - [ ] **7.2 WAL & crash consistency** (crash matrix, kill test and power-loss run green)
-  - [ ] Lift the Linux-only restriction on the SIGKILL crash cells once a **stable** `turso` release carries the fix for tursodatabase/turso#7480 (PR #9770, merged 2026-11-19; on 2026-12-09 it is in v0.9.0-pre.9 but not in stable v0.8.4, and the workspace pins 0.8.1 — `docs/roadmap-notes.md` 2026-12-09)
+  - [ ] Lift the Linux-only restriction on the SIGKILL crash cells once a **stable** `turso` release carries the fix for tursodatabase/turso#7480 (PR #9770, merged 2026-11-19; on 2026-12-09 it is in v0.9.0-pre.9 but not in stable v0.8.4 — `docs/roadmap-notes.md` 2026-12-09. 2026-12-11: still no stable release after v0.8.4, but #1075 moved the workspace pin from 0.8.1 to 0.9.0-pre.9, which contains #9770; whether a pre-release pin is enough to lift the restriction is the owner's call — `docs/roadmap-notes.md` 2026-12-11)
 - [ ] **FRE-18** rc.1 freeze cut and layout-2 baseline fixtures; the OpenAPI breaking-change check blocks *(2026-11-22: the checker and its rc.1 baseline shipped — PR #839 merged 2026-11-20 as `ecb0744`, with hardening follow-ups #843/#845 — so what is left of this line is the freeze cut itself and the layout-2 baseline fixtures)*
 
 ## Phase 18 — Release candidate (was W13)

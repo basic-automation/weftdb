@@ -3,6 +3,42 @@
 Judgement calls made while working the 1.0 buildout, where the instruction set was silent or
 self-conflicting and the choice is not visible in the diff.
 
+## 2026-12-11 — The nightly gates: re-baseline by dispatch only, and the bench gate built without fat LTO (CI-GATES, #955)
+
+**Context.** Both scheduled gates, `soak nightly` and `benchmark regression`, had been red every
+night. The routine found three faults stacked behind one another. (1) Both baseline downloads named
+another run's `run-id` with no `github-token`, which `actions/download-artifact` ignores (fixed in
+the previous commit). (2) Behind that, each gate's only green baseline is written in an older report
+schema: soak schema v8 against tonight's v9, and bench report schema v23 (run 40927939428,
+2026-10-29) against v31. Both compare commands refuse a cross-schema comparison and exit 1, which
+`docs/soak.md` item 4 asks for on purpose. Only a green night becomes a baseline, so neither gate
+could ever go green again. Both refusals were reproduced locally against the real artifacts. (3)
+The bench gate's cold fat-LTO build is still killed about nine minutes in, as the soak build was
+before #955.
+
+**Decision 1: a dispatch-only `rebaseline` input, not an automatic re-baseline on a schema
+mismatch.** The automatic version would have the gate reset its own anchor the night a schema
+changes, with nobody deciding that the schema change explains the refusal. That reverses the
+documented rule a refused comparison is red. The input keeps scheduled behaviour exactly as
+documented and gives the owner one click: dispatch once with `rebaseline: true`, and that run
+becomes the baseline. It prints a `::warning::` and a summary line instead of "first baseline", so
+the record shows the anchor was reset by request.
+
+**Decision 2: the bench gate builds with `profile.release.lto=false`.** The 2026-12-01 SOAK-955
+entry already said this pattern applies when bench-regression is taken. What it costs: the gate
+now measures a build without fat LTO, so its absolute numbers are not the shipped binary's.
+`opt-level`, debug info and `codegen-units` are unchanged. The gate compares night to night, so it
+needs one fixed profile, not the shipped one. The evidence that the override fits the runner is
+the soak workflow, which builds the same `-p weft-bench` binary with it: its build finished on all
+eight scheduled nights from 2026-12-03 to 2026-12-10, and each failed only at the later download.
+The run manifest cannot record the choice (cargo gives a build script no `LTO` variable, so
+`provenance.build.lto` stays empty), so the workflow comment records it. Because the profile
+changed, the first night after this lands is also the night to re-baseline.
+
+**Not proved here.** No CI run was dispatched from the routine branch. The build fitting and the
+token download working are inferred from the soak runs and from the action's own `action.yml` at
+the pinned SHA. The owner's first dispatch of each workflow is the end-to-end proof.
+
 ## 2026-12-07 — #916 pipeline DB backup: add building blocks without changing the control-plane manifest contract
 
 **Context.** The pipeline database (`pipeline.db`) is per-aspect, at
