@@ -57,6 +57,10 @@ env:
   # seed, point count, repetitions and decimal rounding are all pinned: an unpinned seed
   # changes the dataset, `compare` treats a changed dataset as a different workload, and a
   # comparison of no workloads at all fails the gate (loudly, on purpose).
+  # --reps is 10, not fewer: the manifest protocol (MIN_REFERENCE_SAMPLES) requires ten
+  # timed samples for a short test, and `weft-bench verify` without --accept-advisories
+  # fails on the FewSamples advisory — at 7 reps every night died at manifest verify
+  # before any comparison ran (run #53, 2026-12-14).
   WORKLOAD_NAME: nightly-interpolation
   BENCH_DIR: bench-out
 
@@ -103,7 +107,7 @@ jobs:
             --name "$WORKLOAD_NAME" \
             --points 100000 \
             --seed 0x5EED \
-            --reps 7 \
+            --reps 10 \
             --decimals 6 \
             --no-gpu-calibrate \
             --out-dir "$BENCH_DIR"
