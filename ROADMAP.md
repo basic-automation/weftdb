@@ -227,6 +227,9 @@ The changes up to this point ship first as **v0.4.0** (breaking weftdb API chang
 - [ ] Grafana → Prometheus remote write/read (if monitoring) → R/Arrow workflows
   - [ ] **Prometheus remote write/read**: a remote-write series is a metric plus a label set
 - [ ] Lean on production MVCC concurrent writes for concurrent ingest + catalog updates under load
+  - [x] Property test: 8 concurrent writers, a concurrent declaration and a store-wide sweep, every acknowledged row read back exactly once (2026-12-01, PR #982: `weft-server/tests/concurrent_ingest_catalog.rs`)
+  - [x] The same assertions under load (2026-12-15, `routine/weftdb-2026-12-15`: two `#[ignore]`d shapes in `weft-server/tests/concurrent_ingest_catalog.rs`, 128 writers × 25 one-point POSTs with four concurrent declarations and back-to-back sweeps, once at the default write budget and once behind a 2 KiB one; three local runs of the first and one of the second pass, the second with 1,261 `503` refusals retried, and a mutant that counts a `503` as acknowledged fails it; in process through the router, not the binary — `docs/roadmap-notes.md` 2026-12-15)
+  - [ ] Check whether any control-plane transaction relies on a read-only `BEGIN CONCURRENT` snapshot holding a multi-row invariant, which tursodatabase/turso#12714 (open) shows can break under concurrent writers (`docs/roadmap-notes.md` 2026-12-15)
 - [ ] **S17** Relaxed durability mode with synced_epoch watermark *(optional for 1.0)*
 
 ## Phase 23 — Online ingest

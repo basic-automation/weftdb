@@ -13809,3 +13809,11 @@ tolerances against the SOA-17 baseline (soak-compare exit 0). Artifact
 `soa-18-acceptance.tar.gz` (sha256 `56976b09…e374`) attached to the
 v1.0.0-beta.1 release, verified before the ruling. SOA-18 ticked; the Phase 7
 acceptance parent stays open on the privileged power-loss sibling line.
+
+## 2026-12-15 — The MVCC "under load" evidence is an ignored in-process test, not a CI leg or a benchmark (Phase 22, MVCC)
+
+**Ambiguous.** The Phase 22 line "Lean on production MVCC concurrent writes for concurrent ingest + catalog updates under load" does not say how much load, where it runs, or whether "under load" means correctness under concurrency or a throughput figure. #982's property test (8 writers) lists load as out of scope. This routine picked the item because everything in Phases 12–21 is gated (`docs/roadmap-notes.md` 2026-12-15 lists why), which is also a judgement about how the PICK rule cascades past phases that are blocked rather than done.
+
+**Chosen.** Read "under load" as the property test's exactly-once and catalog assertions holding at sixteen times the writers (128 × 25 one-point POSTs), with four concurrent declarations and back-to-back store-wide sweeps, once at the default write budget and once behind a 2 KiB budget, so admission refusals and retries are part of the run. Both shapes are `#[ignore]`d. At ~32 s each they would add a minute to every `weft-server` test run, and their value is the assertion, not repetition on every PR. The summary line they print is evidence, not a performance claim, so nothing goes into `bench/claims.json`. The test now sends `Content-Length`, because without it the write gate charges each request one byte and a narrowed budget never refuses (`weft-server/src/routes.rs:263`).
+
+**Left open.** The parent line stays unticked. The runs are in process, not against the binary over TCP, and tursodatabase/turso#12714 (a read-only `BEGIN CONCURRENT` snapshot can see a broken multi-row invariant) has not been checked against the control plane's transactions. That check is a new `[ ]` under the line.
