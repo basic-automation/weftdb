@@ -10,6 +10,12 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 
 ### Fixed
 
+- **Reading one dictionary pattern by id no longer fails with "database is locked" while the
+  dictionary is being saved.** `get_dictionary_pattern` committed its read-only transaction after
+  the first statement and stepped the rest outside it, so a concurrent save could make a step fail.
+  Those statements could also read different snapshots, mixing a pattern's legacy occurrence rows
+  from before a save with its list from after it. All of them now run before the commit, in one
+  snapshot (`docs/research/mvcc-readonly-snapshot-audit.md`).
 - **The soak nightly can fetch its baseline again.** Its baseline download named another run's
   `run-id` without a `github-token`, and `actions/download-artifact` reads `run-id` only with a
   token, so every scheduled night from 2026-12-03 to 2026-12-10 looked in its own run and failed

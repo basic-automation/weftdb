@@ -1214,6 +1214,20 @@ impl Database {
 	async fn load_dictionary_pattern(&self, aspect_id: &AspectId, dictionary_name: &str, pattern_id: &PatternID) -> Result<Pattern> {
 		let db = self.get_dictionary_db(aspect_id, dictionary_name).await?;
 		let conn: cache::Connection = Self::begin_concurrent(&db, dictionary_name, Some(self.cache.clone())).await?;
+		drop(db);
+		// Every statement runs before the commit, so the pattern row, its legacy rows, its
+		// list and its relatives come from one snapshot. Committing after the first
+		// statement (as this did) left the rest to run outside the transaction: a save
+		// that moved legacy rows into a list between two of them could be read twice or
+		// not at all, and a statement stepped while a save was writing failed with
+		// "database is locked".
+		let pattern = Self::read_dictionary_pattern(&conn, pattern_id).await;
+		Self::commit_concurrent(&conn).await?;
+		pattern
+	}
+
+	/// The body of [`Self::load_dictionary_pattern`], read in `conn`'s transaction.
+	async fn read_dictionary_pattern(conn: &cache::Connection, pattern_id: &PatternID) -> Result<Pattern> {
 		let query_sql = r"
                         SELECT id, sum_value, abs_sum_value, max_value, min_value, abs_max_value, avg_value, abs_avg_value
                         FROM patterns 
@@ -1221,9 +1235,8 @@ impl Database {
                 ";
 
 		let mut rows: turso::Rows = conn.as_ref().query(query_sql, turso::params![pattern_id.as_uuid().to_string()]).await.map_err(|e| Error::DatabaseError(format!("Failed to query pattern: {e}")))?;
-		Self::commit_concurrent(&conn).await?;
-
 		let next_row = rows.next().await.map_err(|e| Error::DatabaseError(format!("Failed to get pattern row: {e}")))?;
+		drop(rows);
 		if let Some(row) = next_row {
 			let id_str = row.get_value(0)?.as_text().ok_or_else(|| Error::DatabaseError("Pattern ID is not text".to_string()))?.clone();
 			let sum_value_str = row.get_value(1)?.as_text().ok_or_else(|| Error::DatabaseError("Sum value is not text".to_string()))?.clone();
@@ -2704,6 +2717,77 @@ mod tests {
 			println!("saves={} uncached_reads={} cached_reads={} torn_reads={}", seen.saves, seen.uncached_reads, seen.cached_reads, seen.torn_reads);
 			assert!(seen.saves > 0 && seen.uncached_reads > 0 && seen.cached_reads > 0, "the run did not overlap saves with both kinds of read");
 			assert!(seen.torn.is_empty(), "{} of {} reads saw part of a save:\n{}", seen.torn_reads, seen.uncached_reads + seen.cached_reads, seen.torn.join("\n"));
+		}
+
+		/// One pattern read by id ([`Database::load_dictionary_pattern`]) reads its pattern
+		/// row, legacy occurrence rows, occurrence list and relatives in one snapshot. A
+		/// writer here moves one pattern's four occurrences back and forth between the two
+		/// stored forms: one transaction replaces the list with legacy rows, and a save moves
+		/// them back into a list (`a_save_migrates_legacy_rows_and_mends_duplicates`). Each
+		/// commit holds the four occurrences exactly once. A read whose statements ran under
+		/// different snapshots could take the legacy rows from before a save and the list
+		/// from after it (eight occurrences), or the reverse (none).
+		#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+		#[serial_test::serial]
+		async fn a_pattern_read_by_id_sees_one_stored_form() -> anyhow::Result<()> {
+			use std::sync::{
+				atomic::{AtomicBool, Ordering}, Arc
+			};
+
+			use crate::database::traits::connection::Connection as _;
+
+			let (db, _name, aspect_id) = dictionary("dictionary_one_form").await?;
+			let saved = shaped(aspect_id, new_id(), 0, 4, 3);
+			db.replace_dictionary_patterns(&aspect_id, "d", std::slice::from_ref(&saved)).await?;
+			let file = db.get_dictionary_db(&aspect_id, "d").await?;
+			let db = Arc::new(db);
+			let stop = Arc::new(AtomicBool::new(false));
+
+			let writer = {
+				let (db, stop, saved, file) = (Arc::clone(&db), Arc::clone(&stop), saved.clone(), file.clone());
+				tokio::spawn(async move {
+					let id = saved.id().to_string();
+					let list_key = Database::dictionary_patterns_cache_key(&aspect_id, "d");
+					let mut moves = 0_u64;
+					while !stop.load(Ordering::Relaxed) {
+						let conn = Database::begin_concurrent(&file, "d", None).await?;
+						conn.as_ref().execute("DELETE FROM pattern_occurrence_blobs WHERE pattern_id = ?", turso::params![id.clone()]).await?;
+						for o in saved.occurrences() {
+							conn.as_ref().execute("INSERT INTO pattern_occurrences (pattern_id, occurrence_index, aspect_id, resolution, size, database_info, beginning_timestamp, end_timestamp) VALUES (?, 0, ?, ?, ?, ?, ?, ?)", turso::params![id.clone(), aspect_id.to_string(), o.resolution().to_string(), i64::try_from(o.size())?, serde_json::to_string(o.database_info())?, o.beginning().timestamp_millis(), o.end().timestamp_millis()]).await?;
+						}
+						Database::commit_concurrent(&conn).await?;
+						drop(conn);
+						// The cached list still vouches for the pattern as a list; without
+						// it the save reads the legacy rows and moves them.
+						db.cache.lock().await.invalidate_generation(&list_key).await;
+						db.replace_dictionary_patterns(&aspect_id, "d", std::slice::from_ref(&saved)).await?;
+						moves += 1;
+					}
+					Ok::<_, anyhow::Error>(moves)
+				})
+			};
+
+			let mut reads = 0_u64;
+			let mut wrong: Vec<usize> = Vec::new();
+			let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+			while std::time::Instant::now() < until {
+				let read = db.load_dictionary_pattern(&aspect_id, "d", &saved.id()).await?;
+				reads += 1;
+				if read.occurrences().len() == saved.occurrences().len() {
+					assert_eq!(read, saved, "a read of the pattern differs from what was saved");
+				} else {
+					wrong.push(read.occurrences().len());
+				}
+			}
+			stop.store(true, Ordering::Relaxed);
+			let moves = writer.await??;
+			println!("moves={moves} reads={reads} wrong={}", wrong.len());
+			assert!(moves > 0 && reads > 0, "the reads did not overlap the writer");
+			assert!(wrong.is_empty(), "{} of {reads} reads saw other than 4 occurrences: {:?}", wrong.len(), &wrong[..wrong.len().min(20)]);
+			drop(file);
+			db.close().await?;
+			drop(db);
+			Ok(())
 		}
 
 		/// A read sees each dictionary save whole, while other saves commit around it (see
