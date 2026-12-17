@@ -2955,8 +2955,17 @@ mod tests {
 			db.remove_unprocessed_event(&aspect_id, first.id()).await?;
 			assert_eq!(ids(db.clone()).await, vec![second.id().clone()], "the cached list kept the removed event");
 
+			// Cached by id, then cleared: the by-id read must not answer from the cache.
+			assert_eq!(db.get_unprocessed_event(&aspect_id, second.id()).await?.id(), second.id());
 			db.clear_unprocessed_events(&aspect_id).await?;
 			assert!(ids(db.clone()).await.is_empty(), "the cached list survived the clear");
+			assert!(db.get_unprocessed_event(&aspect_id, second.id()).await.is_err(), "the cached event survived the clear");
+
+			let third = Event::new(None, "third".to_string(), None, None);
+			db.insert_unprocessed_event(&aspect_id, &third).await?;
+			assert_eq!(db.get_unprocessed_event(&aspect_id, third.id()).await?.id(), third.id());
+			db.cleanup_unprocessed_events(&aspect_id, chrono::Utc::now() + chrono::Duration::minutes(1)).await?;
+			assert!(db.get_unprocessed_event(&aspect_id, third.id()).await.is_err(), "the cached event survived the cleanup");
 			db.close().await?;
 			drop(db);
 			Ok(())
@@ -3223,6 +3232,14 @@ mod tests {
 
 			db.clear_processed_events(&aspect_id).await?;
 			assert!(listed(db.clone()).await.is_empty(), "the cached list survived the clear");
+			assert!(db.get_processed_event(&aspect_id, second.id()).await.is_err(), "the cached event survived the clear");
+
+			// The same for a cleanup by age.
+			let third = event(3);
+			db.insert_processed_event(&aspect_id, &third).await?;
+			assert_eq!(db.get_processed_event(&aspect_id, third.id()).await?, third);
+			db.cleanup_processed_events(&aspect_id, chrono::Utc::now() + chrono::Duration::minutes(1)).await?;
+			assert!(db.get_processed_event(&aspect_id, third.id()).await.is_err(), "the cached event survived the cleanup");
 			db.close().await?;
 			drop(db);
 			Ok(())

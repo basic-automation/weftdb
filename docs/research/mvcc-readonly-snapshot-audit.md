@@ -30,7 +30,7 @@ The 2026-12-15 routine took every `begin_concurrent(` call in `weftdb/src` and r
 3. **Correlation and its error rates; event and its manifestations (tested in this run).** `update_correlation` rewrites a correlation's row and deletes and re-inserts its error rates in one transaction. An unprocessed event's row and manifestations are stored together, and removed together, each in one transaction. The readers (`fetch_correlation_by_id`, `load_all_correlations`, `get_unprocessed_event`) each read both in one read-only transaction. Two default-suite tests in `tests::correlation_reads` pin them, 4 writers × 4 readers for 3 s each:
    - **`concurrent_correlation_updates_are_read_whole`:** each writer rewrites its own correlation as version 1, 2, 3, …, with average distance `k` and three error rates of `k`. Every read, through a fresh cache, must see three rates equal to the distance. Four runs: 1,408–1,581 updates and 0 torn. The three runs after the counting fix made 12,460–13,432 correlation reads each (`test-corr-*.log`). A mutant that empties the rates in one call and refills them in a second has 7,696 torn (`mutant-corr-split.log`).
    - **`concurrent_event_writes_are_read_whole`:** each writer stores its own event with three manifestations and removes it, over and over. A read, with the cached copy dropped, must find the event absent or holding all three. Four runs: 555–610 cycles, 402–439 reads finding the event, 0 torn (`test-event-*.log`). A mutant that stores the bare event first fails with 341 of 668 found events torn (`mutant-event-split.log`).
-4. **A correlation's copied occurrences against `retire_correlation_occurrences`.** No current writer inserts these rows (only older releases did). The only multi-row write is the retire step's one-transaction `DELETE … WHERE correlation_id IN (…)`. A read that saw part of that delete would cache a partial legacy list in the orphan cache. Not tested this run.
+4. **A correlation's copied occurrences against `retire_correlation_occurrences` (re-estimated: hard, not done).** No current writer inserts these rows (only older releases did). The only multi-row write is the retire step's one-transaction `DELETE … WHERE correlation_id IN (…)`. A read that saw part of that delete would cache a partial legacy list in the orphan cache. Not tested this run.
 
 ## The test
 
@@ -70,5 +70,17 @@ Evidence: `/mnt/deepmem/Development/weftdb-routine/runs/20261217-025710/`.
   - Both now read through `read_event`, which `get_unprocessed_event` also uses now, and a processed event carries its manifestations.
   - The list read is generation-guarded like the unprocessed one. The four processed-event writers invalidate it after their commit, and insert and remove also drop the per-event entry.
   - The test is `processed_events_read_back_what_was_written`. A mutant that drops the insert's list invalidation fails it (`mutant-processed-noinval.log`).
-  - **Left as found, on both sides:** a clear or a cleanup drops the list but not the per-event entries, so a by-id read after a clear can still return a cached event. Fixing that needs the ids, or a prefix invalidation the cache does not have.
+  - **Also fixed, on both sides:** a clear or a cleanup dropped the list but not the per-event entries, so a by-id read after a clear could still return a cached event. Each of the four now reads the ids it deletes in its own transaction (`event_ids_to_delete`) and drops those entries after its commit.
+    - Before the fix: both event tests fail with "the cached event survived the clear" (`test-clear-red.log`).
+    - A mutant without the cleanup's per-id invalidation fails "the cached event survived the cleanup" (`mutant-cleanup-noinval.log`).
 - `get_correlation` and `fetch_correlation_by_id` cache what they read with a plain `store`, as `get_dictionary_pattern` does. `update_correlation` also stores its own copy after the commit, so the per-correlation cache has the same overlap race (`DECISIONS.md` 2026-12-17).
+
+### Why site 4 was not pinned in this run
+
+`retire_correlation_occurrences` runs once per process per aspect (`weft-orchestration/src/lib.rs:1488`), so its one-transaction `DELETE` rarely overlaps a read. It also deletes only rows that are a prefix of the pattern's log, so a read on either side of it resolves the same occurrences. A torn read would show up only as a shorter prefix. Testing it in #12714's shape needs three things:
+
+- the orchestration fixture (`retiring_copied_occurrences`);
+- re-seeding the copied rows before every retire;
+- a way past the process-wide orphan cache (`with_orphans`), which answers every read after the first one until the next retire.
+
+So each retire cycle gives roughly one table read per reader, which is too few for a useful rate. That is several runs of work for a once-per-process window, so it stays a `[ ]`.

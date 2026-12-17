@@ -10,6 +10,12 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 
 ### Fixed
 
+- **A by-id event read no longer returns an event that a clear or cleanup removed.**
+  `clear_unprocessed_events`, `cleanup_unprocessed_events`, `clear_processed_events` and
+  `cleanup_processed_events` dropped the cached event list but not each event's cached copy, so
+  `get_unprocessed_event`/`get_processed_event` could keep answering for a deleted event until the
+  cache entry expired. Each now reads the ids it is about to delete in the same transaction, and drops
+  those entries after its commit.
 - **`get_processed_event` and `get_processed_events` work.** Both selected from a `processed_events`
   table that no schema creates: the processed-events database holds `events` and
   `event_manifestations`, which `insert_processed_event` writes. So both failed on every store with
