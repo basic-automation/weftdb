@@ -66,5 +66,9 @@ Evidence: `/mnt/deepmem/Development/weftdb-routine/runs/20261217-025710/`.
 
 ## Found on the way, not #12714's
 
-- `get_processed_event` and `get_processed_events` (`outputs.rs:1003`, `:1045`; the queries at `:1020`, `:1061`) select `FROM processed_events`. The processed-events database's schema (`aspect.rs:1453`, `wireframe_events_tables_direct`) creates `events` and `event_manifestations`, and `insert_processed_event` writes `events`. No schema in `weftdb/src` creates a `processed_events` table, so both reads fail on any store. Nothing in the workspace calls them, outside `get_processed_events` calling `get_processed_event`. Filed as a `[ ]` under the ROADMAP item.
+- **Fixed in this run:** `get_processed_event` and `get_processed_events` selected `FROM processed_events`. The processed-events database's schema (`aspect.rs:1453`, `wireframe_events_tables_direct`) creates `events` and `event_manifestations`, and `insert_processed_event` writes `events`, so both reads failed with "no such table: processed_events" (`test-processed-red.log`).
+  - Both now read through `read_event`, which `get_unprocessed_event` also uses now, and a processed event carries its manifestations.
+  - The list read is generation-guarded like the unprocessed one. The four processed-event writers invalidate it after their commit, and insert and remove also drop the per-event entry.
+  - The test is `processed_events_read_back_what_was_written`. A mutant that drops the insert's list invalidation fails it (`mutant-processed-noinval.log`).
+  - **Left as found, on both sides:** a clear or a cleanup drops the list but not the per-event entries, so a by-id read after a clear can still return a cached event. Fixing that needs the ids, or a prefix invalidation the cache does not have.
 - `get_correlation` and `fetch_correlation_by_id` cache what they read with a plain `store`, as `get_dictionary_pattern` does. `update_correlation` also stores its own copy after the commit, so the per-correlation cache has the same overlap race (`DECISIONS.md` 2026-12-17).

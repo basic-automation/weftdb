@@ -2137,6 +2137,8 @@ impl Inputs for Database {
 				}
 			}
 			Self::commit_concurrent(&conn).await?;
+			self.cache.lock().await.invalidate_generation(&Self::processed_events_cache_key(aspect_id)).await;
+			self.cache.lock().await.invalidate(&format!("processed_event_{}_{}", aspect_id.as_uuid(), event.id().to_uuid())).await;
 			let log = format!("Inserted processed event {event_id} for aspect {aspect_id}");
 			let _ = self.record_transaction(&log).await?;
 			Ok(tx_id)
@@ -2172,6 +2174,8 @@ impl Inputs for Database {
 			}
 
 			Self::commit_concurrent(&conn).await?;
+			self.cache.lock().await.invalidate_generation(&Self::processed_events_cache_key(aspect_id)).await;
+			self.cache.lock().await.invalidate(&format!("processed_event_{}_{}", aspect_id.as_uuid(), event_id.to_uuid())).await;
 			let log = format!("Removed processed event {event_id} for aspect {aspect_id}");
 			let _ = self.record_transaction(&log).await?;
 			Ok(TxId::new())
@@ -2206,6 +2210,7 @@ impl Inputs for Database {
 			}
 
 			Self::commit_concurrent(&conn).await?;
+			self.cache.lock().await.invalidate_generation(&Self::processed_events_cache_key(aspect_id)).await;
 			let log = format!("Cleared all processed events for aspect {aspect_id}");
 			let _ = self.record_transaction(&log).await?;
 			Ok(TxId::new())
@@ -2229,6 +2234,7 @@ impl Inputs for Database {
 				}
 			}
 			Self::commit_concurrent(&conn).await?;
+			self.cache.lock().await.invalidate_generation(&Self::processed_events_cache_key(aspect_id)).await;
 			let log = format!("Cleaned up processed events older than {older_than} for aspect {aspect_id}");
 			let _ = self.record_transaction(&log).await?;
 			Ok(TxId::new())

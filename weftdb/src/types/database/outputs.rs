@@ -900,58 +900,11 @@ impl crate::types::database::traits::outputs::Outputs for Database {
 		let db_path = self.get_unprocessed_events_db_path(aspect_id).await?;
 		let conn: cache::Connection = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
 		drop(db);
-
-		let query_sql = r"
-                        SELECT id, name, description
-                        FROM events 
-                        WHERE id = ?
-                ";
-
-		let mut rows: turso::Rows = conn.as_ref().query(query_sql, turso::params![event_id.to_uuid().to_string()]).await.map_err(|e| Error::DatabaseError(format!("Failed to query unprocessed event: {e}")))?;
-		if let Some(row) = rows.next().await.map_err(|e| Error::DatabaseError(format!("Failed to get unprocessed event row: {e}")))? {
-			let id_str = row.get_value(0)?.as_text().ok_or_else(|| Error::DatabaseError("Event ID is not text".to_string()))?.clone();
-			let name_str = row.get_value(1)?.as_text().ok_or_else(|| Error::DatabaseError("Event name is not text".to_string()))?.clone();
-			let description_str = row.get_value(2)?.as_text().ok_or_else(|| Error::DatabaseError("Event description is not text".to_string()))?.clone();
-			let id = EventID::from_uuid(Uuid::parse_str(&id_str).map_err(|e| Error::InvalidIdError(format!("Invalid UUID format for event ID: {e}")))?);
-
-			// get manifestations
-			let manifestations_query_sql = r"
-                                SELECT id, event_id, dataset_id, start_timestamp, end_timestamp
-                                FROM event_manifestations
-                                WHERE event_id = ?
-                        ";
-			let mut manif_rows: turso::Rows = conn.as_ref().query(manifestations_query_sql, turso::params![event_id.to_uuid().to_string()]).await.map_err(|e| Error::DatabaseError(format!("Failed to query event manifestations: {e}")))?;
-			let mut manifestations: HashMap<ManifestationId, Manifestation> = HashMap::new();
-
-			while let Some(manif_row) = manif_rows.next().await.map_err(|e| Error::DatabaseError(format!("Failed to get event manifestation row: {e}")))? {
-				let manif_id_str = manif_row.get_value(0)?.as_text().ok_or_else(|| Error::DatabaseError("Manifestation ID is not text".to_string()))?.clone();
-				let manif_event_id_str = manif_row.get_value(1)?.as_text().ok_or_else(|| Error::DatabaseError("Manifestation Event ID is not text".to_string()))?.clone();
-				let manif_dataset_id_str = manif_row.get_value(2)?.as_text().ok_or_else(|| Error::DatabaseError("Manifestation Dataset ID is not text".to_string()))?.clone();
-				let manif_start_timestamp_millis: i64 = *manif_row.get_value(3)?.as_integer().ok_or_else(|| Error::DatabaseError("Manifestation Start Timestamp is not integer".to_string()))?;
-				let manif_end_timestamp_millis: i64 = *manif_row.get_value(4)?.as_integer().ok_or_else(|| Error::DatabaseError("Manifestation End Timestamp is not integer".to_string()))?;
-
-				let manif_id = ManifestationId::from_uuid(Uuid::parse_str(&manif_id_str).map_err(|e| Error::InvalidIdError(format!("Invalid UUID format for manifestation ID: {e}")))?);
-				let _manif_event_id = EventID::from_uuid(Uuid::parse_str(&manif_event_id_str).map_err(|e| Error::InvalidIdError(format!("Invalid UUID format for manifestation Event ID: {e}")))?);
-				let manif_dataset_id = DatasetId::from_uuid(Uuid::parse_str(&manif_dataset_id_str).map_err(|e| Error::InvalidIdError(format!("Invalid UUID format for manifestation Dataset ID: {e}")))?);
-				let manif_start_timestamp = DateTime::from_timestamp_millis(manif_start_timestamp_millis).ok_or_else(|| Error::DatabaseError("Invalid manifestation start timestamp".to_string()))?;
-				let manif_end_timestamp = DateTime::from_timestamp_millis(manif_end_timestamp_millis).ok_or_else(|| Error::DatabaseError("Invalid manifestation end timestamp".to_string()))?;
-
-				let manifestation = Manifestation::with_id(manif_id.clone(), manif_dataset_id.as_uuid(), manif_start_timestamp, manif_end_timestamp);
-				manifestations.insert(manif_id, manifestation);
-			}
-
-			let event = Event::new(Some(id), name_str, Some(description_str), Some(manifestations));
-
-			// Cache the event
-			self.cache.lock().await.store(&cache_key, event.clone()).await;
-
-			Self::commit_concurrent(&conn).await?;
-
-			Ok(event)
-		} else {
-			Self::commit_concurrent(&conn).await?;
-			Err(anyhow::anyhow!("Unprocessed Event with ID {event_id} not found"))
-		}
+		let read = Self::read_event(&conn, event_id).await;
+		Self::commit_concurrent(&conn).await?;
+		let event = read?.ok_or_else(|| anyhow::anyhow!("Unprocessed Event with ID {event_id} not found"))?;
+		self.cache.lock().await.store(&cache_key, event.clone()).await;
+		Ok(event)
 	}
 
 	async fn get_unprocessed_events(&self, aspect_id: &AspectId) -> Result<Pin<Box<dyn Stream<Item = Result<Event>> + Send + 'static>>> {
@@ -1009,42 +962,26 @@ impl crate::types::database::traits::outputs::Outputs for Database {
 			return Ok(cached_event);
 		}
 
-		// Get from database
+		// Get from database. The processed-events database has the same `events` and
+		// `event_manifestations` tables as the unprocessed one (`wireframe_events_tables_direct`
+		// creates both); this read selected from a `processed_events` table that nothing
+		// creates, and failed on every store.
 		let db = self.get_processed_events_db(aspect_id).await?;
 		let db_path = self.get_processed_events_db_path(aspect_id).await?;
 		let conn: cache::Connection = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
 		drop(db);
-
-		let query_sql = r"
-                                SELECT id, name, description
-                                FROM processed_events 
-                                WHERE id = ?
-                        ";
-
-		let mut rows: turso::Rows = conn.as_ref().query(query_sql, turso::params![event_id.to_uuid().to_string()]).await.map_err(|e| Error::DatabaseError(format!("Failed to query processed event: {e}")))?;
-		if let Some(row) = rows.next().await.map_err(|e| Error::DatabaseError(format!("Failed to get processed event row: {e}")))? {
-			let id_str = row.get_value(0)?.as_text().ok_or_else(|| Error::DatabaseError("Event ID is not text".to_string()))?.clone();
-			let name_str = row.get_value(1)?.as_text().ok_or_else(|| Error::DatabaseError("Event name is not text".to_string()))?.clone();
-			let description_str = row.get_value(2)?.as_text().ok_or_else(|| Error::DatabaseError("Event description is not text".to_string()))?.clone();
-			let id = EventID::from_uuid(Uuid::parse_str(&id_str).map_err(|e| Error::InvalidIdError(format!("Invalid UUID format for event ID: {e}")))?);
-
-			let event = Event::new(Some(id), name_str, Some(description_str), None);
-
-			// Cache the event
-			self.cache.lock().await.store(&cache_key, event.clone()).await;
-
-			Self::commit_concurrent(&conn).await?;
-
-			Ok(event)
-		} else {
-			Self::commit_concurrent(&conn).await?;
-			Err(anyhow::anyhow!("Processed Event with ID {event_id} not found"))
-		}
+		let read = Self::read_event(&conn, event_id).await;
+		Self::commit_concurrent(&conn).await?;
+		let event = read?.ok_or_else(|| anyhow::anyhow!("Processed Event with ID {event_id} not found"))?;
+		self.cache.lock().await.store(&cache_key, event.clone()).await;
+		Ok(event)
 	}
 
 	async fn get_processed_events(&self, aspect_id: &AspectId) -> Result<Pin<Box<dyn Stream<Item = Result<Event>> + Send + 'static>>> {
 		// Check cache first
-		let cache_key = format!("processed_events_{}", aspect_id.as_uuid());
+		let cache_key = Self::processed_events_cache_key(aspect_id);
+		// Taken before the read, so a write committed during it keeps this read uncached.
+		let generation = self.cache.lock().await.generation(&cache_key).await;
 		if let Some(cached_events) = self.cache.lock().await.get::<Vec<Event>>(&cache_key).await {
 			// Convert cached events to stream
 			let event_stream = futures::stream::iter(cached_events.into_iter().map(Ok));
@@ -1057,8 +994,8 @@ impl crate::types::database::traits::outputs::Outputs for Database {
 		let conn: cache::Connection = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
 		drop(db);
 		let query_sql = r"
-                                SELECT id
-                                FROM processed_events 
+                                SELECT DISTINCT id
+                                FROM events
                         ";
 		let mut rows: turso::Rows = conn.as_ref().query(query_sql, turso::params![]).await.map_err(|e| Error::DatabaseError(format!("Failed to query processed events: {e}")))?;
 		// Collect all events first to avoid async issues in the stream
@@ -1073,8 +1010,10 @@ impl crate::types::database::traits::outputs::Outputs for Database {
 				tracing::warn!("Failed to parse processed event with ID {event_id}");
 			}
 		}
-		// Cache the events
-		self.cache.lock().await.store(&cache_key, events.clone()).await;
+		drop(rows);
+		Self::commit_concurrent(&conn).await?;
+		// Cache the events unless a writer changed the table since `generation`.
+		self.cache.lock().await.store_if_generation(&cache_key, generation, events.clone()).await;
 
 		// Convert events to stream
 		let event_stream = futures::stream::iter(events.into_iter().map(Ok));
@@ -1887,6 +1826,57 @@ impl Database {
 	/// events table invalidates it with `invalidate_generation`.
 	pub(crate) fn unprocessed_events_cache_key(aspect_id: &AspectId) -> String {
 		format!("unprocessed_events_{}", aspect_id.as_uuid())
+	}
+
+	/// The cache key of an aspect's processed event list. Every write to the processed
+	/// events table invalidates it with `invalidate_generation`.
+	pub(crate) fn processed_events_cache_key(aspect_id: &AspectId) -> String {
+		format!("processed_events_{}", aspect_id.as_uuid())
+	}
+
+	/// The event `event_id` and its manifestations, read in `conn`'s transaction from the
+	/// `events` and `event_manifestations` tables (an unprocessed- or processed-events
+	/// database: both have them), or `None` when no event has that id.
+	async fn read_event(conn: &cache::Connection, event_id: &EventID) -> Result<Option<Event>> {
+		let query_sql = r"
+                        SELECT id, name, description
+                        FROM events
+                        WHERE id = ?
+                ";
+		let mut rows: turso::Rows = conn.as_ref().query(query_sql, turso::params![event_id.to_uuid().to_string()]).await.map_err(|e| Error::DatabaseError(format!("Failed to query event: {e}")))?;
+		let Some(row) = rows.next().await.map_err(|e| Error::DatabaseError(format!("Failed to get event row: {e}")))? else {
+			return Ok(None);
+		};
+		drop(rows);
+		let id_str = row.get_value(0)?.as_text().ok_or_else(|| Error::DatabaseError("Event ID is not text".to_string()))?.clone();
+		let name_str = row.get_value(1)?.as_text().ok_or_else(|| Error::DatabaseError("Event name is not text".to_string()))?.clone();
+		let description_str = row.get_value(2)?.as_text().ok_or_else(|| Error::DatabaseError("Event description is not text".to_string()))?.clone();
+		let id = EventID::from_uuid(Uuid::parse_str(&id_str).map_err(|e| Error::InvalidIdError(format!("Invalid UUID format for event ID: {e}")))?);
+
+		let manifestations_query_sql = r"
+                        SELECT id, event_id, dataset_id, start_timestamp, end_timestamp
+                        FROM event_manifestations
+                        WHERE event_id = ?
+                ";
+		let mut manif_rows: turso::Rows = conn.as_ref().query(manifestations_query_sql, turso::params![event_id.to_uuid().to_string()]).await.map_err(|e| Error::DatabaseError(format!("Failed to query event manifestations: {e}")))?;
+		let mut manifestations: HashMap<ManifestationId, Manifestation> = HashMap::new();
+		while let Some(manif_row) = manif_rows.next().await.map_err(|e| Error::DatabaseError(format!("Failed to get event manifestation row: {e}")))? {
+			let manif_id_str = manif_row.get_value(0)?.as_text().ok_or_else(|| Error::DatabaseError("Manifestation ID is not text".to_string()))?.clone();
+			let manif_event_id_str = manif_row.get_value(1)?.as_text().ok_or_else(|| Error::DatabaseError("Manifestation Event ID is not text".to_string()))?.clone();
+			let manif_dataset_id_str = manif_row.get_value(2)?.as_text().ok_or_else(|| Error::DatabaseError("Manifestation Dataset ID is not text".to_string()))?.clone();
+			let manif_start_timestamp_millis: i64 = *manif_row.get_value(3)?.as_integer().ok_or_else(|| Error::DatabaseError("Manifestation Start Timestamp is not integer".to_string()))?;
+			let manif_end_timestamp_millis: i64 = *manif_row.get_value(4)?.as_integer().ok_or_else(|| Error::DatabaseError("Manifestation End Timestamp is not integer".to_string()))?;
+
+			let manif_id = ManifestationId::from_uuid(Uuid::parse_str(&manif_id_str).map_err(|e| Error::InvalidIdError(format!("Invalid UUID format for manifestation ID: {e}")))?);
+			let _manif_event_id = EventID::from_uuid(Uuid::parse_str(&manif_event_id_str).map_err(|e| Error::InvalidIdError(format!("Invalid UUID format for manifestation Event ID: {e}")))?);
+			let manif_dataset_id = DatasetId::from_uuid(Uuid::parse_str(&manif_dataset_id_str).map_err(|e| Error::InvalidIdError(format!("Invalid UUID format for manifestation Dataset ID: {e}")))?);
+			let manif_start_timestamp = DateTime::from_timestamp_millis(manif_start_timestamp_millis).ok_or_else(|| Error::DatabaseError("Invalid manifestation start timestamp".to_string()))?;
+			let manif_end_timestamp = DateTime::from_timestamp_millis(manif_end_timestamp_millis).ok_or_else(|| Error::DatabaseError("Invalid manifestation end timestamp".to_string()))?;
+
+			let manifestation = Manifestation::with_id(manif_id.clone(), manif_dataset_id.as_uuid(), manif_start_timestamp, manif_end_timestamp);
+			manifestations.insert(manif_id, manifestation);
+		}
+		Ok(Some(Event::new(Some(id), name_str, Some(description_str), Some(manifestations))))
 	}
 
 	pub(crate) fn dictionary_metadata_cache_key(aspect_id: &AspectId, dictionary_name: &str) -> String {
@@ -3181,6 +3171,58 @@ mod tests {
 			println!("cycles={cycles} found={found} absent={absent} torn={}", torn.len());
 			assert!(cycles > 0 && found > 0 && absent > 0, "the reads did not overlap the writes");
 			assert!(torn.is_empty(), "{} of {found} reads that found an event saw part of a write:\n{}", torn.len(), torn[..torn.len().min(20)].join("\n"));
+			db.close().await?;
+			drop(db);
+			Ok(())
+		}
+
+		/// The processed-event reads return what the processed-event writes stored, with its
+		/// manifestations, and see each write at once though the list was read (and cached)
+		/// before. Both reads used to select from a `processed_events` table that no schema
+		/// creates (the database holds `events`, which `insert_processed_event` writes), so
+		/// they failed on every store.
+		#[tokio::test]
+		#[serial_test::serial]
+		async fn processed_events_read_back_what_was_written() -> anyhow::Result<()> {
+			crate::types::database::config::use_temp_data_dir();
+			let name = format!("processed_events_{}", uuid::Uuid::new_v4().simple());
+			let db = Database::new(&name).await?;
+			let subject = db.observe_subject("s").await?;
+			let aspect_id = db.track_aspect(&subject.id(), "a", &splimes::Resolution::Seconds, None).await?.id();
+			let event = |n: i64| {
+				let mut event = Event::new(None, format!("event {n}"), Some(format!("described {n}")), None);
+				for k in 0..2_i64 {
+					let at = |s: i64| chrono::DateTime::from_timestamp(1_700_000_000 + n * 10_000 + k * 1_000 + s, 0).expect("valid time");
+					event.add_manifestation(crate::Manifestation::new(uuid::Uuid::new_v4(), at(0), at(10)));
+				}
+				event
+			};
+			let listed = |db: Database| async move {
+				let mut ids: Vec<EventID> = db.get_processed_events(&aspect_id).await.expect("listed").map(|e| e.expect("event").id().clone()).collect().await;
+				ids.sort_by_key(EventID::to_uuid);
+				ids
+			};
+			let sorted = |mut ids: Vec<EventID>| {
+				ids.sort_by_key(EventID::to_uuid);
+				ids
+			};
+
+			let first = event(1);
+			db.insert_processed_event(&aspect_id, &first).await?;
+			assert_eq!(db.get_processed_event(&aspect_id, first.id()).await?, first, "the read differs from what was written");
+			assert_eq!(listed(db.clone()).await, vec![first.id().clone()]);
+
+			let second = event(2);
+			db.insert_processed_event(&aspect_id, &second).await?;
+			assert_eq!(listed(db.clone()).await, sorted(vec![first.id().clone(), second.id().clone()]), "the cached list hid the new event");
+			assert_eq!(db.get_processed_event(&aspect_id, second.id()).await?, second);
+
+			db.remove_processed_event(&aspect_id, first.id()).await?;
+			assert!(db.get_processed_event(&aspect_id, first.id()).await.is_err(), "the cached event outlived its removal");
+			assert_eq!(listed(db.clone()).await, vec![second.id().clone()], "the cached list kept the removed event");
+
+			db.clear_processed_events(&aspect_id).await?;
+			assert!(listed(db.clone()).await.is_empty(), "the cached list survived the clear");
 			db.close().await?;
 			drop(db);
 			Ok(())
