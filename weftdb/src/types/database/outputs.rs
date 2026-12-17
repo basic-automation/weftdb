@@ -2528,6 +2528,205 @@ mod tests {
 			drop(db);
 			Ok(())
 		}
+
+		/// What [`saves_are_seen_whole`] did and saw.
+		struct SeenWhole {
+			saves: u64,
+			uncached_reads: u64,
+			cached_reads: u64,
+			/// One line per read that saw part of a save, at most [`TORN_KEPT`].
+			torn: Vec<String>,
+			torn_reads: u64,
+		}
+
+		const TORN_KEPT: usize = 20;
+
+		/// A pattern whose occurrence list holds `count` occurrences.
+		fn pattern_with(aspect_id: crate::AspectId, id: PatternID, count: usize) -> Pattern {
+			let start = chrono::DateTime::<chrono::Utc>::UNIX_EPOCH;
+			let occurrences = (0..count)
+				.map(|i| {
+					let at = start + chrono::Duration::seconds(i64::try_from(i).unwrap_or(i64::MAX));
+					Occurrence::new(aspect_id, splimes::Resolution::Seconds, 3, DatabaseInfo::new("t".to_string(), "t".to_string()), id, at, at)
+				})
+				.collect();
+			Pattern::new(id, occurrences, Vec::new())
+		}
+
+		/// The pairs whose two patterns do not hold the same number of occurrences in
+		/// `patterns`, one line each.
+		fn torn_pairs(patterns: &[Pattern], pairs: &[(PatternID, PatternID)]) -> Vec<String> {
+			let counts: std::collections::HashMap<PatternID, usize> = patterns.iter().map(|p| (p.id(), p.occurrence_count())).collect();
+			pairs.iter()
+				.filter_map(|(a, b)| {
+					let (left, right) = (counts.get(a), counts.get(b));
+					(left != right).then(|| format!("pair {a}/{b}: {left:?} vs {right:?} occurrences"))
+				})
+				.collect()
+		}
+
+		/// Every pattern of the dictionary `dictionary` is open on, read in one read-only
+		/// `BEGIN CONCURRENT` transaction, as [`Database::dictionary_patterns_shared`] reads
+		/// it on a cache miss.
+		async fn read_uncached(dictionary: &turso::Database) -> anyhow::Result<Vec<Pattern>> {
+			use crate::database::traits::connection::Connection as _;
+
+			let conn = Database::begin_concurrent(dictionary, "d", None).await?;
+			let read = Database::load_all_dictionary_patterns(&conn).await;
+			Database::commit_concurrent(&conn).await?;
+			read
+		}
+
+		/// tursodatabase/turso#12714 (open) shows a read-only `BEGIN CONCURRENT` snapshot
+		/// seeing part of a concurrent writer's commit: 16 writers move amounts between three
+		/// rows, and a reader's one `SELECT` sometimes sums to 299 or 301. A dictionary save
+		/// is the legacy layer's multi-row write that a read-only snapshot relies on: one
+		/// transaction rewrites the occurrence list (and statistics) of every pattern it
+		/// saves, and a read that saw some of those rows but not the others would hand the
+		/// pipeline, or the cache, a dictionary that was never stored.
+		///
+		/// So: `writers` tasks each own a pair of patterns and save both, with a new
+		/// occurrence count, in one [`Database::replace_dictionary_patterns`] call, again
+		/// and again; `readers` tasks read the whole dictionary, alternately in one uncached
+		/// read-only transaction and through the cached
+		/// [`Database::dictionary_patterns_shared`], and record every read in which the two
+		/// patterns of a pair hold different numbers of occurrences. After `run_for`, the
+		/// cached list must equal a fresh read and every pair must hold its writer's last
+		/// count.
+		async fn saves_are_seen_whole(writers: usize, readers: usize, run_for: std::time::Duration) -> anyhow::Result<SeenWhole> {
+			use std::sync::{
+				atomic::{AtomicBool, Ordering}, Arc
+			};
+
+			crate::types::database::config::use_temp_data_dir();
+			let name = format!("dictionary_whole_{}", uuid::Uuid::new_v4().simple());
+			let db = Arc::new(Database::new(&name).await?);
+			let subject = db.observe_subject("s").await?;
+			let aspect = db.track_aspect(&subject.id(), "a", &splimes::Resolution::Seconds, None).await?;
+			let aspect_id = aspect.id();
+			aspect.new_dictionary("d", "", &DictionaryConstraints::default()).await?;
+			drop(aspect);
+			let pairs: Vec<(PatternID, PatternID)> = (0..writers).map(|_| (PatternID::from_uuid(uuid::Uuid::new_v4()), PatternID::from_uuid(uuid::Uuid::new_v4()))).collect();
+			let first: Vec<Pattern> = pairs.iter().flat_map(|&(a, b)| [pattern_with(aspect_id, a, 1), pattern_with(aspect_id, b, 1)]).collect();
+			db.replace_dictionary_patterns(&aspect_id, "d", &first).await?;
+			let dictionary = db.get_dictionary_db(&aspect_id, "d").await?;
+			anyhow::ensure!(torn_pairs(&read_uncached(&dictionary).await?, &pairs).is_empty(), "the first save is not stored whole");
+
+			let pairs = Arc::new(pairs);
+			let stop = Arc::new(AtomicBool::new(false));
+
+			let mut writer_tasks = Vec::with_capacity(writers);
+			for w in 0..writers {
+				let (db, pairs, stop) = (Arc::clone(&db), Arc::clone(&pairs), Arc::clone(&stop));
+				writer_tasks.push(tokio::spawn(async move {
+					let (a, b) = pairs[w];
+					let (mut count, mut saves) = (1_usize, 0_u64);
+					while !stop.load(Ordering::Relaxed) {
+						// 1, 2, 3, 4, 1, …: every save changes both patterns, and the lists
+						// stay short, so a read stays cheap and the readers make many.
+						count = count % 4 + 1;
+						let pair = [pattern_with(aspect_id, a, count), pattern_with(aspect_id, b, count)];
+						// A save whose commit landed can still report an error (its
+						// transaction log row is written after the commit), so the same pair
+						// is saved again until a save reports success: a second save of it
+						// changes nothing.
+						let mut attempts = 0;
+						while let Err(e) = db.replace_dictionary_patterns(&aspect_id, "d", &pair).await {
+							attempts += 1;
+							anyhow::ensure!(attempts < 50, "writer {w}: save {count} failed {attempts} times: {e:#}");
+						}
+						saves += 1;
+					}
+					Ok::<_, anyhow::Error>((count, saves))
+				}));
+			}
+
+			let mut reader_tasks = Vec::with_capacity(readers);
+			for _ in 0..readers {
+				let (db, pairs, stop, dictionary) = (Arc::clone(&db), Arc::clone(&pairs), Arc::clone(&stop), dictionary.clone());
+				reader_tasks.push(tokio::spawn(async move {
+					let mut seen = SeenWhole { saves: 0, uncached_reads: 0, cached_reads: 0, torn: Vec::new(), torn_reads: 0 };
+					let mut cached = false;
+					while !stop.load(Ordering::Relaxed) {
+						let (how, torn) = if cached {
+							seen.cached_reads += 1;
+							("cached", torn_pairs(&db.dictionary_patterns_shared(&aspect_id, "d").await?, &pairs))
+						} else {
+							seen.uncached_reads += 1;
+							("uncached", torn_pairs(&read_uncached(&dictionary).await?, &pairs))
+						};
+						if !torn.is_empty() {
+							seen.torn_reads += 1;
+							if seen.torn.len() < TORN_KEPT {
+								seen.torn.push(format!("{how} read: {}", torn.join("; ")));
+							}
+						}
+						cached = !cached;
+					}
+					Ok::<_, anyhow::Error>(seen)
+				}));
+			}
+
+			tokio::time::sleep(run_for).await;
+			stop.store(true, Ordering::Relaxed);
+			let mut last = Vec::with_capacity(writers);
+			let mut seen = SeenWhole { saves: 0, uncached_reads: 0, cached_reads: 0, torn: Vec::new(), torn_reads: 0 };
+			for task in writer_tasks {
+				let (count, saves) = task.await??;
+				last.push(count);
+				seen.saves += saves;
+			}
+			for task in reader_tasks {
+				let one = task.await??;
+				seen.uncached_reads += one.uncached_reads;
+				seen.cached_reads += one.cached_reads;
+				seen.torn_reads += one.torn_reads;
+				seen.torn.extend(one.torn.into_iter().take(TORN_KEPT - seen.torn.len().min(TORN_KEPT)));
+			}
+
+			// Nothing writes any more: the cache holds what the file holds, and the file
+			// holds every pair at its writer's last count.
+			let fresh = read_uncached(&dictionary).await?;
+			let shared = db.dictionary_patterns_shared(&aspect_id, "d").await?;
+			let by_id = |list: &[Pattern]| -> std::collections::BTreeMap<String, Pattern> { list.iter().map(|p| (p.id().to_string(), p.clone())).collect() };
+			assert_eq!(by_id(&shared), by_id(&fresh), "the cached list differs from what the file holds");
+			let counts: std::collections::HashMap<PatternID, usize> = fresh.iter().map(|p| (p.id(), p.occurrence_count())).collect();
+			for (&(a, b), count) in pairs.iter().zip(last) {
+				assert_eq!((counts.get(&a), counts.get(&b)), (Some(&count), Some(&count)), "pair {a}/{b} does not hold its last save");
+			}
+			drop((fresh, shared, dictionary));
+			db.close().await?;
+			drop(db);
+			Ok(seen)
+		}
+
+		fn assert_seen_whole(seen: &SeenWhole) {
+			println!("saves={} uncached_reads={} cached_reads={} torn_reads={}", seen.saves, seen.uncached_reads, seen.cached_reads, seen.torn_reads);
+			assert!(seen.saves > 0 && seen.uncached_reads > 0 && seen.cached_reads > 0, "the run did not overlap saves with both kinds of read");
+			assert!(seen.torn.is_empty(), "{} of {} reads saw part of a save:\n{}", seen.torn_reads, seen.uncached_reads + seen.cached_reads, seen.torn.join("\n"));
+		}
+
+		/// A read sees each dictionary save whole, while other saves commit around it (see
+		/// [`saves_are_seen_whole`]). A short run, for the default suite.
+		#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+		#[serial_test::serial]
+		async fn concurrent_dictionary_saves_are_read_whole() -> anyhow::Result<()> {
+			assert_seen_whole(&saves_are_seen_whole(4, 4, std::time::Duration::from_secs(3)).await?);
+			Ok(())
+		}
+
+		/// The same at turso#12714's 16 writers, for a minute or `WEFT_WHOLE_SAVE_SECS`
+		/// seconds. That issue saw 9 torn reads in 209,455 on 0.9.0-pre.6; a debug build
+		/// here makes about 16,000 reads a minute, so a run that is to say anything about
+		/// that rate needs `WEFT_WHOLE_SAVE_SECS` in the hundreds.
+		#[tokio::test(flavor = "multi_thread", worker_threads = 16)]
+		#[serial_test::serial]
+		#[ignore = "runs for a minute; run with --ignored"]
+		async fn concurrent_dictionary_saves_are_read_whole_under_load() -> anyhow::Result<()> {
+			let secs = std::env::var("WEFT_WHOLE_SAVE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+			assert_seen_whole(&saves_are_seen_whole(16, 8, std::time::Duration::from_secs(secs)).await?);
+			Ok(())
+		}
 	}
 
 	mod correlation_reads {

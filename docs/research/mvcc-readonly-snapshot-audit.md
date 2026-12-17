@@ -1,0 +1,60 @@
+# Read-only `BEGIN CONCURRENT` snapshots and multi-row invariants (turso#12714)
+
+**Item:** `ROADMAP.md` Phase 22, the MVCC line's sub-item "Check whether any control-plane transaction relies on a read-only `BEGIN CONCURRENT` snapshot holding a multi-row invariant". **Date:** 2026-12-17, `routine/weftdb-2026-12-17`, base `4661a92`.
+
+## The upstream defect
+
+[tursodatabase/turso#12714](https://github.com/tursodatabase/turso/issues/12714) (open): 16 `BEGIN CONCURRENT` writers move amounts between three rows. A reader's single `SELECT` in its own `BEGIN CONCURRENT` sometimes sums to 299 or 301 instead of 300, and its `ROLLBACK` reports no error. The issue counts 62 such reads in 142,742 on 0.8.4 and 9 in 209,455 on 0.9.0-pre.6. The workspace pins 0.9.0-pre.9 (#1075). A read-only transaction commits no write, so MVCC's commit-time write-write check never sees it. A torn read is therefore silent.
+
+## Method
+
+The 2026-12-15 routine took every `begin_concurrent(` call in `weftdb/src` and read forward to the first commit or rollback, or at most 80 lines, looking for a write keyword (`/mnt/deepmem/Development/weftdb-routine/runs/20261215-072512/bc-classify.txt`). It found 68 production call sites with no write in that window. This audit read each of the 68 by enclosing function. Line numbers are at `4661a92`, and none of the 68 had moved since the 12-15 list.
+
+## Classification
+
+| class | sites | what that means |
+|---|---|---|
+| **Not a read-only transaction** (the heuristic missed a write made through a variable or helper, or the site is not a transaction) | `aspect.rs:1132` `new_dictionary`; `inputs.rs:365`, `:464`, `:789` (`capture_*`, `execute(insert_sql…)`); `:1551` `set_dictionary_metadata`; `:2631` `replace_dictionary_patterns`; `:3004`, `:3035` `queue_batch(es)_unless_known`; `:3346` `register_dictionary_if_absent_once`; `:3810` `delete_metadata_rows`; `index_txn.rs:507` (`apply_ops`); `connection.rs:75` (the wrapper itself); `mod.rs:1694` `is_locked` (a `BEGIN`/`ROLLBACK` probe) | Out of #12714's scope: a transaction that writes is checked at commit. Check-then-insert inside one of these (`queue_batch_unless_known`, `register_dictionary_if_absent_once`) is a write-skew question, which is a separate issue. |
+| **One row or one aggregate**, read by one statement | `aspect.rs:335`, `:439`, `:2370`, `:2402`, `:2522`; `batching_marker.rs:41`; `mod.rs:1049`, `:1083`, `:1437`, `:1800`, `:1969`, `:2294`; `outputs.rs:94`, `:114`, `:135`, `:265`, `:636`, `:715`, `:1015`; `pipeline.rs:243`, `:268`, `:340`, `:367`; `subject.rs:115`; `inputs.rs:3212` (`mark_dirty_region_if_needed`, `LIMIT 1`) | Nothing to tear. A `COUNT(*)`/`MAX`/`MIN` that sees half of a concurrent commit returns a value that is stale or early, never one that breaks an invariant a caller relies on. |
+| **Many rows, each self-contained** | `aspect.rs:2420`; `mod.rs:1147`, `:1182`; `outputs.rs:43`, `:68`, `:673`, `:751`, `:971`, `:1057`, `:1098`, `:1489`, `:1516`; `pipeline.rs:295`, `:314`; `inputs.rs:3276` (`mark_dirty_regions_for_batch`), `:3651`, `:3733`, `:3869`; `correlation_occurrences.rs:349` | A torn list is a list from a moment between two commits: some rows newer than others. No caller of these compares rows with each other. The measurement range reads (`:1098`, `:1489`, `:1516`) serve the legacy rows-mode layer, whose writes are one row per statement or a batch insert of independent points. `:3212`, `:3276`, `:3651` and `:3733` commit their read and then write in a second transaction. That is a read-then-act gap #12714 does not widen. |
+| **Several rows a caller relies on agreeing, but written at different times** | `mod.rs:806` `existing` (database → subjects → aspects), `:1329`/`:1373` (aspect `JOIN` subject), `:2340` `get_size_stats`, `outputs.rs:173` `get_boundary_measurements` | A subject is committed before any aspect that names it, by a separate earlier call, so the subject is not in flight while its aspect is committing. Seeing the subject without its newest aspect is just an earlier snapshot. The two counts and the two boundary scans are reported, not checked against each other. |
+| **Several rows written by one transaction, read together** | `outputs.rs:1318` `dictionary_patterns_shared` → `load_all_dictionary_patterns`; `outputs.rs:1216` `load_dictionary_pattern`; `outputs.rs:843` `get_correlation` (correlation row plus `correlation_error_rates`, written together at `inputs.rs:1676`/`:1690`); `outputs.rs:901` `get_unprocessed_event` (event plus `event_manifestations`, written together at `inputs.rs:2118`/`:2130`); `correlation_occurrences.rs:267`/`:363` (a correlation's copied list, which `retire_correlation_occurrences` deletes in one transaction at `:395`) | These are the sites #12714 is about. They are listed below. |
+
+## The sites that rely on a write being seen whole
+
+1. **Dictionary save → dictionary read (tested).** `replace_dictionary_patterns` rewrites, in one transaction, the `patterns` row and the single `pattern_occurrence_blobs` row of every pattern it saves. Pipeline runs save concurrently: `legacy_metadata_write` is a task-local marker, not a lock. `load_all_dictionary_patterns` scans the five pattern tables in one read-only transaction. The list it returns goes to the pipeline's merge-and-save and to `correlation_occurrences.rs:121`. It is also cached, under a generation that a writer bumps after its commit, so a read that overlaps a commit does not cache what it read. A torn read would hand the pipeline a dictionary that was never stored, and the next save would write it back. The test is below.
+2. **`load_dictionary_pattern` does not read one snapshot at all.** It commits right after the `patterns` query (`outputs.rs:1224`), then runs the occurrence, list and relatives queries on the same connection outside any transaction, each statement under its own snapshot. That allows a mixed read even without #12714. It is reached from `outputs.rs:814` (one pattern by id). This run did not change it, because fixing it means moving the commit and re-testing that path. It is the follow-up `[ ]` under the ROADMAP item.
+3. **Correlation and its error rates; event and its manifestations.** Each is inserted once, all in one transaction, and read back by id in one read-only transaction. A torn read is possible only while that insert is committing. It needs the id first, for example from `get_unprocessed_events` listing an id whose rows are still committing. Not tested this run.
+4. **A correlation's copied occurrences against `retire_correlation_occurrences`.** No current writer inserts these rows (only older releases did). The only multi-row write is the retire step's one-transaction `DELETE … WHERE correlation_id IN (…)`. A read that saw part of that delete would cache a partial legacy list in the orphan cache. Not tested this run.
+
+## The test
+
+`weftdb/src/types/database/outputs.rs`, in `tests::dictionary_reads`:
+
+- `concurrent_dictionary_saves_are_read_whole` runs in the default suite: 4 writers, 4 readers, 3 s.
+- `concurrent_dictionary_saves_are_read_whole_under_load` is `#[ignore]`d: 16 writers (#12714's count), 8 readers, 60 s, or `WEFT_WHOLE_SAVE_SECS`.
+
+Each writer owns two patterns and saves both, with a new occurrence count (cycling 1 to 4, so reads stay cheap), in one `replace_dictionary_patterns` call. Readers alternate:
+
+- an uncached read: one read-only `BEGIN CONCURRENT`, `load_all_dictionary_patterns`, commit, which is exactly the cache-miss path;
+- a cached read: `dictionary_patterns_shared`.
+
+A reader records every read in which a pair's two patterns hold different counts. At the end, the cached list must equal a fresh read, and every pair must hold its writer's last count. A save that reports an error after its commit landed (its transaction-log row is written after the commit) is repeated until it reports success. Saving the same pair twice changes nothing.
+
+**The detector bites.** A mutant that saves each pair as two calls, one pattern each, fails the default-suite test with 718 of 806 reads torn (`mutant-split-save.log`).
+
+## Results
+
+All runs used a debug build on a loaded host: the 1-minute load was 11–26 when each run started, and 52 when the soak ended. This is correctness evidence, not a performance claim.
+
+| run | shape | saves | uncached reads | cached reads | torn |
+|---|---|---|---|---|---|
+| `test-whole-1.log` | 4×4, 3 s (counts growing without bound) | 351 | 301 | 300 | 0 |
+| `test-whole-1.log` | 16×8, 60 s (counts growing without bound) | 3,089 | 1,628 | 1,628 | 0 |
+| `test-whole-2.log` | 4×4, 3 s | 439 | 465 | 465 | 0 |
+| `test-whole-2.log` | 16×8, 60 s | 8,329 | 8,057 | 8,056 | 0 |
+| `soak-600.log` | 16×8, 600 s (`WEFT_WHOLE_SAVE_SECS=600`) | 109,920 | 128,243 | 128,243 | 0 |
+
+Evidence: `/mnt/deepmem/Development/weftdb-routine/runs/20261217-025710/`.
+
+**What this does and does not show.** No torn dictionary read was seen in 256,486 reads, 128,243 of them uncached, while 109,920 saves committed. #12714's own rate on 0.9.0-pre.6 is about 1 in 23,000, for a single `SELECT` over three hot rows. At that rate the uncached reads alone would have been expected to show about five torn reads. This read is a different shape: five `SELECT`s over 32 patterns, each row written by one writer. So zero here is evidence that the dictionary read does not hit #12714 at its published rate. It is not proof that it cannot. The test pins the invariant. If a turso upgrade makes the anomaly more frequent, this test is where it shows. The generation guard keeps a torn read out of the cache: a writer bumps the generation after its commit, and #12714 is a reader overlapping a commit. It does not stop the reader's own caller from getting a torn list.
