@@ -3,6 +3,33 @@
 Judgement calls made while working the 1.0 buildout, where the instruction set was silent or
 self-conflicting and the choice is not visible in the diff.
 
+## 2026-12-17 — Tart power-loss validation ruled equivalent; Phase 16 / D-S21 / 7.2 flipped
+
+**Context.** Phase 16's power-loss line, Phase 12's D-S21 line, and Phase 17's 7.2 line all
+waited on a privileged power-loss run. D-S21's text named dm-log-writes or a QEMU hard reset.
+The Dec 4 tart runs claimed 3/3 PASS but their verdicts were uninspectable, so nothing flipped
+on them. On 2026-12-17 Justin ruled tart equivalent (consistent with the 2026-12-11 Darwin
+ruling) and his local Mac agent ran `scripts/power-loss-macos-vm.sh` (tart variant, defaults:
+3 runs, kill 30 s into ingest) pinned to acceptance commit `f3b4bd34`.
+
+**Evidence.** Artifact `power-loss-tart-acceptance.tar.gz` on the v1.0.0-beta.1 release
+(4,567 bytes, sha256 `291ab0ce82d431ca4385196a9ae0456249fda61d131756479b7c8d69df2048a5`),
+fetched back and verified against the three `run-N/verdict.json` files: every run
+`ready=true`, `incompatible_store=false`, quarantine empty, fsck quarantined=0,
+`previous_clean_shutdown=false`, durability class full, and **0 acknowledged rows lost**
+(run 1: 47,500 stored / 47,500 acked / 47,600 sent; run 2: 49,100 / 49,100 / 49,100;
+run 3: 53,800 stored / 53,700 acked / 53,800 sent).
+
+**Caveat.** The artifact embeds no commit hash. Server version `1.0.0-beta.4` matches
+`f3b4bd34`, but version alone does not prove build provenance; the pin rests on the local
+agent's report. Recorded here so the limit stays attached to the flip.
+
+**Decision.** Tart (macOS guest, F_FULLFSYNC durability path) counts as the privileged
+power-loss validation for Phase 16, Phase 12 D-S21, and Phase 17 7.2. All three lines and
+the Phase 7 acceptance parent flip. 7.2's SIGKILL-restriction child stays open on its own
+terms (stable turso release carrying tursodatabase/turso#7480's fix, or an owner ruling that
+the pre-release pin suffices). Legal review is now Phase 16's only remaining gate before FRE-18.
+
 ## 2026-12-11 — The nightly gates: re-baseline by dispatch only, and the bench gate built without fat LTO (CI-GATES, #955)
 
 **Context.** Both scheduled gates, `soak nightly` and `benchmark regression`, had been red every
