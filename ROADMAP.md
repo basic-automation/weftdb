@@ -74,7 +74,7 @@ The phase also cleared the remaining loose ends. The stale README status was fix
 
 ## Phase 12 — Close the pre-beta lanes (was W6, W8 and W9 open items)
 
-- [ ] Run D-S21's privileged power-loss validation (sudo: dm-log-writes or a QEMU hard reset) *(owner)*
+- [x] Run D-S21's privileged power-loss validation (sudo: dm-log-writes or a QEMU hard reset) *(owner)* (2026-12-17: ticked — tart power-loss validation PASS 3/3 on the Mac, 0 acknowledged rows lost, quarantine empty, fsck clean, `previous_clean_shutdown=false`; artifact `power-loss-tart-acceptance.tar.gz` on the v1.0.0-beta.1 release, sha256 `291ab0ce…`, verified against the three verdict.json files. Tart ruled equivalent by Justin 2026-12-17, DECISIONS.md 2026-12-17. Caveat: artifact embeds no commit hash; server version 1.0.0-beta.4 matches acceptance commit `f3b4bd34`.)
 - [x] read lane: **X-READ** Read-time newer-wins merge across overlapping segments, per series
 - [x] maint lane: **ROB-20** Maintenance resource limits, k-way merge, re-split of oversized frames (byte budget #765 + disk-guard reserve #761 + per-op time budget #781; `merge_k_way` #772; output re-split #773. The time budget is honoured between swaps only, and one already-oversized segment is not auto re-split)
 - [x] open lane: **ROB-22** Suspect-frame policy and background-decode crash-loop breaker
@@ -168,9 +168,9 @@ The changes up to this point ship first as **v0.4.0** (breaking weftdb API chang
 
 ## Phase 16 — Durability acceptance and legal review (was W12; W13 counsel)
 
-- [ ] **Phase 7 acceptance run** (24 h, published as a benchmark artifact)
+- [x] **Phase 7 acceptance run** (24 h, published as a benchmark artifact) (2026-12-17: both children done — SOA-18 2026-12-13, power-loss 2026-12-17)
   - [x] **SOA-18** 24 h acceptance run on the reference SSD, published as an artifact (2026-12-13: ticked — Mac run from `f3b4bd34` PASS, soak elapsed 86400.44 s, drift within frozen tolerances vs the SOA-17 baseline, quiesce passed; only overrides duration/ticks 36000→86400, ruled the run's definition not a disqualifier, DECISIONS.md 2026-12-13. Artifact `soa-18-acceptance.tar.gz` on the v1.0.0-beta.1 release.)
-  - [ ] Run the privileged power-loss validation on the acceptance commit *(owner)*
+  - [x] Run the privileged power-loss validation on the acceptance commit *(owner)* (2026-12-17: ticked — tart power-loss validation PASS 3/3 on the Mac, 0 acknowledged rows lost, quarantine empty, fsck clean, `previous_clean_shutdown=false`; artifact `power-loss-tart-acceptance.tar.gz` on the v1.0.0-beta.1 release, sha256 `291ab0ce…`, verified against the three verdict.json files. Tart ruled equivalent by Justin 2026-12-17, DECISIONS.md 2026-12-17. Caveat: artifact embeds no commit hash; server version 1.0.0-beta.4 matches acceptance commit `f3b4bd34`.)
 - [ ] Legal review of competitor benchmark-publication terms + codec licenses
   - [x] Review each competitor's benchmark-publication terms (kdb+ especially)
   - [ ] **Open with counsel:** Amazon FOR (US 11,308,093), Tiger Data, SAP (before 6.2), **WEFTDB** trademark clearance, the benchmark policy
@@ -184,7 +184,7 @@ The changes up to this point ship first as **v0.4.0** (breaking weftdb API chang
 
 ## Phase 17 — Freeze (was W13)
 
-- [ ] **7.2 WAL & crash consistency** (crash matrix, kill test and power-loss run green)
+- [x] **7.2 WAL & crash consistency** (crash matrix, kill test and power-loss run green) (2026-12-17: ticked — tart power-loss validation PASS 3/3 on the Mac, 0 acknowledged rows lost, quarantine empty, fsck clean, `previous_clean_shutdown=false`; artifact `power-loss-tart-acceptance.tar.gz` on the v1.0.0-beta.1 release, sha256 `291ab0ce…`, verified against the three verdict.json files. Tart ruled equivalent by Justin 2026-12-17, DECISIONS.md 2026-12-17. Caveat: artifact embeds no commit hash; server version 1.0.0-beta.4 matches acceptance commit `f3b4bd34`.) The SIGKILL-restriction child below stays open on its own terms.
   - [ ] Lift the Linux-only restriction on the SIGKILL crash cells once a **stable** `turso` release carries the fix for tursodatabase/turso#7480 (PR #9770, merged 2026-11-19; on 2026-12-09 it is in v0.9.0-pre.9 but not in stable v0.8.4 — `docs/roadmap-notes.md` 2026-12-09. 2026-12-11: still no stable release after v0.8.4, but #1075 moved the workspace pin from 0.8.1 to 0.9.0-pre.9, which contains #9770; whether a pre-release pin is enough to lift the restriction is the owner's call — `docs/roadmap-notes.md` 2026-12-11)
 - [ ] **FRE-18** rc.1 freeze cut and layout-2 baseline fixtures; the OpenAPI breaking-change check blocks *(2026-11-22: the checker and its rc.1 baseline shipped — PR #839 merged 2026-11-20 as `ecb0744`, with hardening follow-ups #843/#845 — so what is left of this line is the freeze cut itself and the layout-2 baseline fixtures)*
 
