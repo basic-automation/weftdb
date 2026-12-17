@@ -1673,4 +1673,6 @@ The mixed legacy-row/list read that its split snapshots allowed was never observ
 
 **Not covered.** The audit covers reads inside `BEGIN CONCURRENT`. Autocommit `SELECT`s, which are #7486's class, were not inventoried.
 
-**Next (tomorrow).** Pin the other insert-together pairs in the same shape, each a new `[ ]` under the ROADMAP item: correlation plus error rates, event plus manifestations, then the retire-versus-read pair. The per-pattern cache guard waits on the owner (`DECISIONS.md` 2026-12-17). TAG-12 "Freeze docs" still waits on the owner.
+**Third increment, same run.** The correlation/error-rate and event/manifestation pairs are pinned the same way, with 0 torn in four runs each, and a split-write mutant fails each test. Two findings outside #12714 are filed as `[ ]` items. First, `get_processed_event`/`get_processed_events` select from a `processed_events` table no schema creates, so both always fail; nothing calls them. Second, the per-correlation cache has the same plain-`store` overlap race as the per-pattern one.
+
+**Next (tomorrow).** Under the ROADMAP item, take the retire-versus-read pair (`retire_correlation_occurrences`' one-transaction `DELETE` against `correlation_occurrences`' read), then the `processed_events` table fix, a one-word SQL change with a first test of the processed-event read path. The cache-guard decision waits on the owner (`DECISIONS.md` 2026-12-17). TAG-12 "Freeze docs" still waits on the owner.
