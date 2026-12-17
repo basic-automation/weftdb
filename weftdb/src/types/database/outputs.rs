@@ -2971,5 +2971,219 @@ mod tests {
 			drop(db);
 			Ok(())
 		}
+
+		/// Version `k` of the correlation `id`/`keys`: average distance `k` and an error rate
+		/// of `k` for every signal type.
+		fn version(id: &CorrelationID, keys: &CorrelationKeys, k: i64) -> Correlation {
+			let rate = || ErrorRate::new(bigdecimal::BigDecimal::from(k), splimes::Resolution::Seconds);
+			let error_rate = [SignalType::PredictStart, SignalType::PredictMid, SignalType::PredictEnd].into_iter().map(|signal| (signal, rate())).collect();
+			Correlation::new(Some(id.clone()), keys.clone(), error_rate, Some(Distance::new(bigdecimal::BigDecimal::from(k), splimes::Resolution::Seconds)))
+		}
+
+		/// Why `read` is not one version of a correlation [`version`] wrote, if it is not.
+		fn torn_version(read: &Correlation) -> Option<String> {
+			let distance = read.average_distance().map(|d| d.value().clone());
+			let rates: Vec<bigdecimal::BigDecimal> = read.error_rate().values().map(|r| r.value().clone()).collect();
+			(rates.len() != 3 || rates.iter().any(|r| Some(r) != distance.as_ref())).then(|| format!("correlation {}: distance {distance:?}, error rates {rates:?}", read.id()))
+		}
+
+		/// tursodatabase/turso#12714's shape on the correlation tables. `update_correlation`
+		/// rewrites a correlation's row and deletes and re-inserts its error rates in one
+		/// transaction. A read by id ([`Database::fetch_correlation_by_id`]) and the bulk read
+		/// ([`Database::load_all_correlations`]) each read the row and its rates in one
+		/// read-only transaction. Each writer owns one correlation and rewrites it with
+		/// version 1, 2, 3, …; every read, each through a fresh cache so that it reads the
+		/// tables, must see a single version: three error rates, each equal to the average
+		/// distance.
+		#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+		#[serial_test::serial]
+		async fn concurrent_correlation_updates_are_read_whole() -> anyhow::Result<()> {
+			use std::sync::{
+				atomic::{AtomicBool, Ordering}, Arc
+			};
+
+			const WRITERS: usize = 4;
+			const READERS: usize = 4;
+			crate::types::database::config::use_temp_data_dir();
+			let name = format!("correlation_whole_{}", uuid::Uuid::new_v4().simple());
+			let db = Arc::new(Database::new(&name).await?);
+			let subject = db.observe_subject("s").await?;
+			let aspect_id = db.track_aspect(&subject.id(), "a", &splimes::Resolution::Seconds, None).await?.id();
+			let owned: Vec<(CorrelationID, CorrelationKeys)> = (0..WRITERS)
+				.map(|_| {
+					let keys = CorrelationKeys { dictionary_id: DictionaryId::from_uuid(uuid::Uuid::new_v4()), subject_id: subject.id(), aspect_id, pattern_id: PatternID::from_uuid(uuid::Uuid::new_v4()), event_id: EventID::from_uuid(uuid::Uuid::new_v4()) };
+					(CorrelationID::from_uuid(uuid::Uuid::new_v4()), keys)
+				})
+				.collect();
+			for (id, keys) in &owned {
+				db.insert_correlation(&aspect_id, &version(id, keys, 1)).await?;
+			}
+			let mut handle = db.get_aspect(&aspect_id).await?;
+			let (corr_db, corr_path) = (handle.correlations().await?, handle.correlations_path());
+			drop(handle);
+			let owned = Arc::new(owned);
+			let stop = Arc::new(AtomicBool::new(false));
+
+			let mut writers = Vec::with_capacity(WRITERS);
+			for w in 0..WRITERS {
+				let (db, owned, stop) = (Arc::clone(&db), Arc::clone(&owned), Arc::clone(&stop));
+				writers.push(tokio::spawn(async move {
+					let (id, keys) = &owned[w];
+					let mut k = 1;
+					while !stop.load(Ordering::Relaxed) {
+						k += 1;
+						let next = version(id, keys, k);
+						let mut attempts = 0;
+						while let Err(e) = db.update_correlation(&aspect_id, &next).await {
+							attempts += 1;
+							anyhow::ensure!(attempts < 50, "writer {w}: version {k} failed {attempts} times: {e:#}");
+						}
+					}
+					Ok::<_, anyhow::Error>(k)
+				}));
+			}
+
+			let mut readers = Vec::with_capacity(READERS);
+			for _ in 0..READERS {
+				let (owned, stop, corr_db, corr_path) = (Arc::clone(&owned), Arc::clone(&stop), corr_db.clone(), corr_path.clone());
+				readers.push(tokio::spawn(async move {
+					let (mut reads, mut torn) = (0_u64, Vec::<String>::new());
+					let mut bulk = false;
+					while !stop.load(Ordering::Relaxed) {
+						let fresh = Arc::new(tokio::sync::Mutex::new(cache::DatabaseCache::new()));
+						let read: Vec<Correlation> = if bulk {
+							Database::load_all_correlations(&corr_db, &corr_path, &fresh, &aspect_id).await?.into_iter().collect::<anyhow::Result<_>>()?
+						} else {
+							let mut one = Vec::with_capacity(owned.len());
+							for (id, _) in owned.iter() {
+								one.push(Database::fetch_correlation_by_id(&corr_db, &corr_path, &fresh, &aspect_id, id).await?);
+							}
+							one
+						};
+						reads += read.len() as u64;
+						torn.extend(read.iter().filter_map(torn_version).map(|why| format!("{} read: {why}", if bulk { "bulk" } else { "by-id" })));
+						bulk = !bulk;
+					}
+					Ok::<_, anyhow::Error>((reads, torn))
+				}));
+			}
+
+			tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+			stop.store(true, Ordering::Relaxed);
+			let mut last = Vec::with_capacity(WRITERS);
+			for task in writers {
+				last.push(task.await??);
+			}
+			let (mut reads, mut torn) = (0_u64, Vec::new());
+			for task in readers {
+				let (n, t) = task.await??;
+				reads += n;
+				torn.extend(t);
+			}
+			let updates: i64 = last.iter().map(|k| k - 1).sum();
+			println!("updates={updates} correlation_reads={reads} torn={}", torn.len());
+			assert!(updates > 0 && reads > 0, "the reads did not overlap the updates");
+			assert!(torn.is_empty(), "{} of {reads} correlation reads saw part of an update:\n{}", torn.len(), torn[..torn.len().min(20)].join("\n"));
+			let fresh = Arc::new(tokio::sync::Mutex::new(cache::DatabaseCache::new()));
+			for ((id, keys), k) in owned.iter().zip(last) {
+				assert_eq!(Database::fetch_correlation_by_id(&corr_db, &corr_path, &fresh, &aspect_id, id).await?, version(id, keys, k), "correlation {id} does not hold its last update");
+			}
+			drop((corr_db, fresh));
+			db.close().await?;
+			drop(db);
+			Ok(())
+		}
+
+		/// tursodatabase/turso#12714's shape on the unprocessed-event tables. Storing an event
+		/// inserts its row and its manifestations in one transaction, removing it deletes
+		/// both in one transaction, and [`Database::get_unprocessed_event`] reads both in one
+		/// read-only transaction. Each writer owns one event id and stores it, with three
+		/// manifestations, and removes it again, over and over. A read (with the cached copy
+		/// dropped first, so it reads the tables) must find the event absent or holding all
+		/// three.
+		#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+		#[serial_test::serial]
+		async fn concurrent_event_writes_are_read_whole() -> anyhow::Result<()> {
+			use std::sync::{
+				atomic::{AtomicBool, Ordering}, Arc
+			};
+
+			const WRITERS: usize = 4;
+			const READERS: usize = 4;
+			crate::types::database::config::use_temp_data_dir();
+			let name = format!("event_whole_{}", uuid::Uuid::new_v4().simple());
+			let db = Database::new(&name).await?;
+			let subject = db.observe_subject("s").await?;
+			let aspect_id = db.track_aspect(&subject.id(), "a", &splimes::Resolution::Seconds, None).await?.id();
+			let event = |id: &EventID| {
+				let mut event = Event::new(Some(id.clone()), "e".to_string(), None, None);
+				for k in 0..3_i64 {
+					let at = |s: i64| chrono::DateTime::from_timestamp(1_700_000_000 + k * 1_000 + s, 0).expect("valid time");
+					event.add_manifestation(crate::Manifestation::new(uuid::Uuid::new_v4(), at(0), at(10)));
+				}
+				event
+			};
+			let ids: Arc<Vec<EventID>> = Arc::new((0..WRITERS).map(|_| EventID::from_uuid(uuid::Uuid::new_v4())).collect());
+			let stop = Arc::new(AtomicBool::new(false));
+
+			let mut writers = Vec::with_capacity(WRITERS);
+			for w in 0..WRITERS {
+				let (db, ids, stop) = (db.clone(), Arc::clone(&ids), Arc::clone(&stop));
+				let stored = event(&ids[w]);
+				writers.push(tokio::spawn(async move {
+					let mut cycles = 0_u64;
+					while !stop.load(Ordering::Relaxed) {
+						db.insert_unprocessed_event(&aspect_id, &stored).await?;
+						db.remove_unprocessed_event(&aspect_id, stored.id()).await?;
+						cycles += 1;
+					}
+					Ok::<_, anyhow::Error>(cycles)
+				}));
+			}
+
+			let mut readers = Vec::with_capacity(READERS);
+			for _ in 0..READERS {
+				let (db, ids, stop) = (db.clone(), Arc::clone(&ids), Arc::clone(&stop));
+				readers.push(tokio::spawn(async move {
+					let (mut found, mut absent, mut torn) = (0_u64, 0_u64, Vec::<String>::new());
+					while !stop.load(Ordering::Relaxed) {
+						for id in ids.iter() {
+							db.cache.lock().await.invalidate(&format!("unprocessed_event_{}_{}", aspect_id.as_uuid(), id.to_uuid())).await;
+							match db.get_unprocessed_event(&aspect_id, id).await {
+								Ok(read) => {
+									found += 1;
+									if read.manifestations().len() != 3 {
+										torn.push(format!("event {id}: {} manifestations", read.manifestations().len()));
+									}
+								}
+								Err(e) if e.to_string().ends_with("not found") => absent += 1,
+								Err(e) => return Err(e),
+							}
+						}
+					}
+					Ok::<_, anyhow::Error>((found, absent, torn))
+				}));
+			}
+
+			tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+			stop.store(true, Ordering::Relaxed);
+			let mut cycles = 0;
+			for task in writers {
+				cycles += task.await??;
+			}
+			let (mut found, mut absent, mut torn) = (0, 0, Vec::new());
+			for task in readers {
+				let (f, a, t) = task.await??;
+				found += f;
+				absent += a;
+				torn.extend(t);
+			}
+			println!("cycles={cycles} found={found} absent={absent} torn={}", torn.len());
+			assert!(cycles > 0 && found > 0 && absent > 0, "the reads did not overlap the writes");
+			assert!(torn.is_empty(), "{} of {found} reads that found an event saw part of a write:\n{}", torn.len(), torn[..torn.len().min(20)].join("\n"));
+			db.close().await?;
+			drop(db);
+			Ok(())
+		}
 	}
 }
