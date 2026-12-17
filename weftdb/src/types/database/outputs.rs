@@ -900,58 +900,11 @@ impl crate::types::database::traits::outputs::Outputs for Database {
 		let db_path = self.get_unprocessed_events_db_path(aspect_id).await?;
 		let conn: cache::Connection = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
 		drop(db);
-
-		let query_sql = r"
-                        SELECT id, name, description
-                        FROM events 
-                        WHERE id = ?
-                ";
-
-		let mut rows: turso::Rows = conn.as_ref().query(query_sql, turso::params![event_id.to_uuid().to_string()]).await.map_err(|e| Error::DatabaseError(format!("Failed to query unprocessed event: {e}")))?;
-		if let Some(row) = rows.next().await.map_err(|e| Error::DatabaseError(format!("Failed to get unprocessed event row: {e}")))? {
-			let id_str = row.get_value(0)?.as_text().ok_or_else(|| Error::DatabaseError("Event ID is not text".to_string()))?.clone();
-			let name_str = row.get_value(1)?.as_text().ok_or_else(|| Error::DatabaseError("Event name is not text".to_string()))?.clone();
-			let description_str = row.get_value(2)?.as_text().ok_or_else(|| Error::DatabaseError("Event description is not text".to_string()))?.clone();
-			let id = EventID::from_uuid(Uuid::parse_str(&id_str).map_err(|e| Error::InvalidIdError(format!("Invalid UUID format for event ID: {e}")))?);
-
-			// get manifestations
-			let manifestations_query_sql = r"
-                                SELECT id, event_id, dataset_id, start_timestamp, end_timestamp
-                                FROM event_manifestations
-                                WHERE event_id = ?
-                        ";
-			let mut manif_rows: turso::Rows = conn.as_ref().query(manifestations_query_sql, turso::params![event_id.to_uuid().to_string()]).await.map_err(|e| Error::DatabaseError(format!("Failed to query event manifestations: {e}")))?;
-			let mut manifestations: HashMap<ManifestationId, Manifestation> = HashMap::new();
-
-			while let Some(manif_row) = manif_rows.next().await.map_err(|e| Error::DatabaseError(format!("Failed to get event manifestation row: {e}")))? {
-				let manif_id_str = manif_row.get_value(0)?.as_text().ok_or_else(|| Error::DatabaseError("Manifestation ID is not text".to_string()))?.clone();
-				let manif_event_id_str = manif_row.get_value(1)?.as_text().ok_or_else(|| Error::DatabaseError("Manifestation Event ID is not text".to_string()))?.clone();
-				let manif_dataset_id_str = manif_row.get_value(2)?.as_text().ok_or_else(|| Error::DatabaseError("Manifestation Dataset ID is not text".to_string()))?.clone();
-				let manif_start_timestamp_millis: i64 = *manif_row.get_value(3)?.as_integer().ok_or_else(|| Error::DatabaseError("Manifestation Start Timestamp is not integer".to_string()))?;
-				let manif_end_timestamp_millis: i64 = *manif_row.get_value(4)?.as_integer().ok_or_else(|| Error::DatabaseError("Manifestation End Timestamp is not integer".to_string()))?;
-
-				let manif_id = ManifestationId::from_uuid(Uuid::parse_str(&manif_id_str).map_err(|e| Error::InvalidIdError(format!("Invalid UUID format for manifestation ID: {e}")))?);
-				let _manif_event_id = EventID::from_uuid(Uuid::parse_str(&manif_event_id_str).map_err(|e| Error::InvalidIdError(format!("Invalid UUID format for manifestation Event ID: {e}")))?);
-				let manif_dataset_id = DatasetId::from_uuid(Uuid::parse_str(&manif_dataset_id_str).map_err(|e| Error::InvalidIdError(format!("Invalid UUID format for manifestation Dataset ID: {e}")))?);
-				let manif_start_timestamp = DateTime::from_timestamp_millis(manif_start_timestamp_millis).ok_or_else(|| Error::DatabaseError("Invalid manifestation start timestamp".to_string()))?;
-				let manif_end_timestamp = DateTime::from_timestamp_millis(manif_end_timestamp_millis).ok_or_else(|| Error::DatabaseError("Invalid manifestation end timestamp".to_string()))?;
-
-				let manifestation = Manifestation::with_id(manif_id.clone(), manif_dataset_id.as_uuid(), manif_start_timestamp, manif_end_timestamp);
-				manifestations.insert(manif_id, manifestation);
-			}
-
-			let event = Event::new(Some(id), name_str, Some(description_str), Some(manifestations));
-
-			// Cache the event
-			self.cache.lock().await.store(&cache_key, event.clone()).await;
-
-			Self::commit_concurrent(&conn).await?;
-
-			Ok(event)
-		} else {
-			Self::commit_concurrent(&conn).await?;
-			Err(anyhow::anyhow!("Unprocessed Event with ID {event_id} not found"))
-		}
+		let read = Self::read_event(&conn, event_id).await;
+		Self::commit_concurrent(&conn).await?;
+		let event = read?.ok_or_else(|| anyhow::anyhow!("Unprocessed Event with ID {event_id} not found"))?;
+		self.cache.lock().await.store(&cache_key, event.clone()).await;
+		Ok(event)
 	}
 
 	async fn get_unprocessed_events(&self, aspect_id: &AspectId) -> Result<Pin<Box<dyn Stream<Item = Result<Event>> + Send + 'static>>> {
@@ -1009,42 +962,26 @@ impl crate::types::database::traits::outputs::Outputs for Database {
 			return Ok(cached_event);
 		}
 
-		// Get from database
+		// Get from database. The processed-events database has the same `events` and
+		// `event_manifestations` tables as the unprocessed one (`wireframe_events_tables_direct`
+		// creates both); this read selected from a `processed_events` table that nothing
+		// creates, and failed on every store.
 		let db = self.get_processed_events_db(aspect_id).await?;
 		let db_path = self.get_processed_events_db_path(aspect_id).await?;
 		let conn: cache::Connection = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
 		drop(db);
-
-		let query_sql = r"
-                                SELECT id, name, description
-                                FROM processed_events 
-                                WHERE id = ?
-                        ";
-
-		let mut rows: turso::Rows = conn.as_ref().query(query_sql, turso::params![event_id.to_uuid().to_string()]).await.map_err(|e| Error::DatabaseError(format!("Failed to query processed event: {e}")))?;
-		if let Some(row) = rows.next().await.map_err(|e| Error::DatabaseError(format!("Failed to get processed event row: {e}")))? {
-			let id_str = row.get_value(0)?.as_text().ok_or_else(|| Error::DatabaseError("Event ID is not text".to_string()))?.clone();
-			let name_str = row.get_value(1)?.as_text().ok_or_else(|| Error::DatabaseError("Event name is not text".to_string()))?.clone();
-			let description_str = row.get_value(2)?.as_text().ok_or_else(|| Error::DatabaseError("Event description is not text".to_string()))?.clone();
-			let id = EventID::from_uuid(Uuid::parse_str(&id_str).map_err(|e| Error::InvalidIdError(format!("Invalid UUID format for event ID: {e}")))?);
-
-			let event = Event::new(Some(id), name_str, Some(description_str), None);
-
-			// Cache the event
-			self.cache.lock().await.store(&cache_key, event.clone()).await;
-
-			Self::commit_concurrent(&conn).await?;
-
-			Ok(event)
-		} else {
-			Self::commit_concurrent(&conn).await?;
-			Err(anyhow::anyhow!("Processed Event with ID {event_id} not found"))
-		}
+		let read = Self::read_event(&conn, event_id).await;
+		Self::commit_concurrent(&conn).await?;
+		let event = read?.ok_or_else(|| anyhow::anyhow!("Processed Event with ID {event_id} not found"))?;
+		self.cache.lock().await.store(&cache_key, event.clone()).await;
+		Ok(event)
 	}
 
 	async fn get_processed_events(&self, aspect_id: &AspectId) -> Result<Pin<Box<dyn Stream<Item = Result<Event>> + Send + 'static>>> {
 		// Check cache first
-		let cache_key = format!("processed_events_{}", aspect_id.as_uuid());
+		let cache_key = Self::processed_events_cache_key(aspect_id);
+		// Taken before the read, so a write committed during it keeps this read uncached.
+		let generation = self.cache.lock().await.generation(&cache_key).await;
 		if let Some(cached_events) = self.cache.lock().await.get::<Vec<Event>>(&cache_key).await {
 			// Convert cached events to stream
 			let event_stream = futures::stream::iter(cached_events.into_iter().map(Ok));
@@ -1057,8 +994,8 @@ impl crate::types::database::traits::outputs::Outputs for Database {
 		let conn: cache::Connection = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
 		drop(db);
 		let query_sql = r"
-                                SELECT id
-                                FROM processed_events 
+                                SELECT DISTINCT id
+                                FROM events
                         ";
 		let mut rows: turso::Rows = conn.as_ref().query(query_sql, turso::params![]).await.map_err(|e| Error::DatabaseError(format!("Failed to query processed events: {e}")))?;
 		// Collect all events first to avoid async issues in the stream
@@ -1073,8 +1010,10 @@ impl crate::types::database::traits::outputs::Outputs for Database {
 				tracing::warn!("Failed to parse processed event with ID {event_id}");
 			}
 		}
-		// Cache the events
-		self.cache.lock().await.store(&cache_key, events.clone()).await;
+		drop(rows);
+		Self::commit_concurrent(&conn).await?;
+		// Cache the events unless a writer changed the table since `generation`.
+		self.cache.lock().await.store_if_generation(&cache_key, generation, events.clone()).await;
 
 		// Convert events to stream
 		let event_stream = futures::stream::iter(events.into_iter().map(Ok));
@@ -1214,6 +1153,20 @@ impl Database {
 	async fn load_dictionary_pattern(&self, aspect_id: &AspectId, dictionary_name: &str, pattern_id: &PatternID) -> Result<Pattern> {
 		let db = self.get_dictionary_db(aspect_id, dictionary_name).await?;
 		let conn: cache::Connection = Self::begin_concurrent(&db, dictionary_name, Some(self.cache.clone())).await?;
+		drop(db);
+		// Every statement runs before the commit, so the pattern row, its legacy rows, its
+		// list and its relatives come from one snapshot. Committing after the first
+		// statement (as this did) left the rest to run outside the transaction: a save
+		// that moved legacy rows into a list between two of them could be read twice or
+		// not at all, and a statement stepped while a save was writing failed with
+		// "database is locked".
+		let pattern = Self::read_dictionary_pattern(&conn, pattern_id).await;
+		Self::commit_concurrent(&conn).await?;
+		pattern
+	}
+
+	/// The body of [`Self::load_dictionary_pattern`], read in `conn`'s transaction.
+	async fn read_dictionary_pattern(conn: &cache::Connection, pattern_id: &PatternID) -> Result<Pattern> {
 		let query_sql = r"
                         SELECT id, sum_value, abs_sum_value, max_value, min_value, abs_max_value, avg_value, abs_avg_value
                         FROM patterns 
@@ -1221,9 +1174,8 @@ impl Database {
                 ";
 
 		let mut rows: turso::Rows = conn.as_ref().query(query_sql, turso::params![pattern_id.as_uuid().to_string()]).await.map_err(|e| Error::DatabaseError(format!("Failed to query pattern: {e}")))?;
-		Self::commit_concurrent(&conn).await?;
-
 		let next_row = rows.next().await.map_err(|e| Error::DatabaseError(format!("Failed to get pattern row: {e}")))?;
+		drop(rows);
 		if let Some(row) = next_row {
 			let id_str = row.get_value(0)?.as_text().ok_or_else(|| Error::DatabaseError("Pattern ID is not text".to_string()))?.clone();
 			let sum_value_str = row.get_value(1)?.as_text().ok_or_else(|| Error::DatabaseError("Sum value is not text".to_string()))?.clone();
@@ -1874,6 +1826,57 @@ impl Database {
 	/// events table invalidates it with `invalidate_generation`.
 	pub(crate) fn unprocessed_events_cache_key(aspect_id: &AspectId) -> String {
 		format!("unprocessed_events_{}", aspect_id.as_uuid())
+	}
+
+	/// The cache key of an aspect's processed event list. Every write to the processed
+	/// events table invalidates it with `invalidate_generation`.
+	pub(crate) fn processed_events_cache_key(aspect_id: &AspectId) -> String {
+		format!("processed_events_{}", aspect_id.as_uuid())
+	}
+
+	/// The event `event_id` and its manifestations, read in `conn`'s transaction from the
+	/// `events` and `event_manifestations` tables (an unprocessed- or processed-events
+	/// database: both have them), or `None` when no event has that id.
+	async fn read_event(conn: &cache::Connection, event_id: &EventID) -> Result<Option<Event>> {
+		let query_sql = r"
+                        SELECT id, name, description
+                        FROM events
+                        WHERE id = ?
+                ";
+		let mut rows: turso::Rows = conn.as_ref().query(query_sql, turso::params![event_id.to_uuid().to_string()]).await.map_err(|e| Error::DatabaseError(format!("Failed to query event: {e}")))?;
+		let Some(row) = rows.next().await.map_err(|e| Error::DatabaseError(format!("Failed to get event row: {e}")))? else {
+			return Ok(None);
+		};
+		drop(rows);
+		let id_str = row.get_value(0)?.as_text().ok_or_else(|| Error::DatabaseError("Event ID is not text".to_string()))?.clone();
+		let name_str = row.get_value(1)?.as_text().ok_or_else(|| Error::DatabaseError("Event name is not text".to_string()))?.clone();
+		let description_str = row.get_value(2)?.as_text().ok_or_else(|| Error::DatabaseError("Event description is not text".to_string()))?.clone();
+		let id = EventID::from_uuid(Uuid::parse_str(&id_str).map_err(|e| Error::InvalidIdError(format!("Invalid UUID format for event ID: {e}")))?);
+
+		let manifestations_query_sql = r"
+                        SELECT id, event_id, dataset_id, start_timestamp, end_timestamp
+                        FROM event_manifestations
+                        WHERE event_id = ?
+                ";
+		let mut manif_rows: turso::Rows = conn.as_ref().query(manifestations_query_sql, turso::params![event_id.to_uuid().to_string()]).await.map_err(|e| Error::DatabaseError(format!("Failed to query event manifestations: {e}")))?;
+		let mut manifestations: HashMap<ManifestationId, Manifestation> = HashMap::new();
+		while let Some(manif_row) = manif_rows.next().await.map_err(|e| Error::DatabaseError(format!("Failed to get event manifestation row: {e}")))? {
+			let manif_id_str = manif_row.get_value(0)?.as_text().ok_or_else(|| Error::DatabaseError("Manifestation ID is not text".to_string()))?.clone();
+			let manif_event_id_str = manif_row.get_value(1)?.as_text().ok_or_else(|| Error::DatabaseError("Manifestation Event ID is not text".to_string()))?.clone();
+			let manif_dataset_id_str = manif_row.get_value(2)?.as_text().ok_or_else(|| Error::DatabaseError("Manifestation Dataset ID is not text".to_string()))?.clone();
+			let manif_start_timestamp_millis: i64 = *manif_row.get_value(3)?.as_integer().ok_or_else(|| Error::DatabaseError("Manifestation Start Timestamp is not integer".to_string()))?;
+			let manif_end_timestamp_millis: i64 = *manif_row.get_value(4)?.as_integer().ok_or_else(|| Error::DatabaseError("Manifestation End Timestamp is not integer".to_string()))?;
+
+			let manif_id = ManifestationId::from_uuid(Uuid::parse_str(&manif_id_str).map_err(|e| Error::InvalidIdError(format!("Invalid UUID format for manifestation ID: {e}")))?);
+			let _manif_event_id = EventID::from_uuid(Uuid::parse_str(&manif_event_id_str).map_err(|e| Error::InvalidIdError(format!("Invalid UUID format for manifestation Event ID: {e}")))?);
+			let manif_dataset_id = DatasetId::from_uuid(Uuid::parse_str(&manif_dataset_id_str).map_err(|e| Error::InvalidIdError(format!("Invalid UUID format for manifestation Dataset ID: {e}")))?);
+			let manif_start_timestamp = DateTime::from_timestamp_millis(manif_start_timestamp_millis).ok_or_else(|| Error::DatabaseError("Invalid manifestation start timestamp".to_string()))?;
+			let manif_end_timestamp = DateTime::from_timestamp_millis(manif_end_timestamp_millis).ok_or_else(|| Error::DatabaseError("Invalid manifestation end timestamp".to_string()))?;
+
+			let manifestation = Manifestation::with_id(manif_id.clone(), manif_dataset_id.as_uuid(), manif_start_timestamp, manif_end_timestamp);
+			manifestations.insert(manif_id, manifestation);
+		}
+		Ok(Some(Event::new(Some(id), name_str, Some(description_str), Some(manifestations))))
 	}
 
 	pub(crate) fn dictionary_metadata_cache_key(aspect_id: &AspectId, dictionary_name: &str) -> String {
@@ -2528,6 +2531,276 @@ mod tests {
 			drop(db);
 			Ok(())
 		}
+
+		/// What [`saves_are_seen_whole`] did and saw.
+		struct SeenWhole {
+			saves: u64,
+			uncached_reads: u64,
+			cached_reads: u64,
+			/// One line per read that saw part of a save, at most [`TORN_KEPT`].
+			torn: Vec<String>,
+			torn_reads: u64,
+		}
+
+		const TORN_KEPT: usize = 20;
+
+		/// A pattern whose occurrence list holds `count` occurrences.
+		fn pattern_with(aspect_id: crate::AspectId, id: PatternID, count: usize) -> Pattern {
+			let start = chrono::DateTime::<chrono::Utc>::UNIX_EPOCH;
+			let occurrences = (0..count)
+				.map(|i| {
+					let at = start + chrono::Duration::seconds(i64::try_from(i).unwrap_or(i64::MAX));
+					Occurrence::new(aspect_id, splimes::Resolution::Seconds, 3, DatabaseInfo::new("t".to_string(), "t".to_string()), id, at, at)
+				})
+				.collect();
+			Pattern::new(id, occurrences, Vec::new())
+		}
+
+		/// The pairs whose two patterns do not hold the same number of occurrences in
+		/// `patterns`, one line each.
+		fn torn_pairs(patterns: &[Pattern], pairs: &[(PatternID, PatternID)]) -> Vec<String> {
+			let counts: std::collections::HashMap<PatternID, usize> = patterns.iter().map(|p| (p.id(), p.occurrence_count())).collect();
+			pairs.iter()
+				.filter_map(|(a, b)| {
+					let (left, right) = (counts.get(a), counts.get(b));
+					(left != right).then(|| format!("pair {a}/{b}: {left:?} vs {right:?} occurrences"))
+				})
+				.collect()
+		}
+
+		/// Every pattern of the dictionary `dictionary` is open on, read in one read-only
+		/// `BEGIN CONCURRENT` transaction, as [`Database::dictionary_patterns_shared`] reads
+		/// it on a cache miss.
+		async fn read_uncached(dictionary: &turso::Database) -> anyhow::Result<Vec<Pattern>> {
+			use crate::database::traits::connection::Connection as _;
+
+			let conn = Database::begin_concurrent(dictionary, "d", None).await?;
+			let read = Database::load_all_dictionary_patterns(&conn).await;
+			Database::commit_concurrent(&conn).await?;
+			read
+		}
+
+		/// tursodatabase/turso#12714 (open) shows a read-only `BEGIN CONCURRENT` snapshot
+		/// seeing part of a concurrent writer's commit: 16 writers move amounts between three
+		/// rows, and a reader's one `SELECT` sometimes sums to 299 or 301. A dictionary save
+		/// is the legacy layer's multi-row write that a read-only snapshot relies on: one
+		/// transaction rewrites the occurrence list (and statistics) of every pattern it
+		/// saves, and a read that saw some of those rows but not the others would hand the
+		/// pipeline, or the cache, a dictionary that was never stored.
+		///
+		/// So: `writers` tasks each own a pair of patterns and save both, with a new
+		/// occurrence count, in one [`Database::replace_dictionary_patterns`] call, again
+		/// and again; `readers` tasks read the whole dictionary, alternately in one uncached
+		/// read-only transaction and through the cached
+		/// [`Database::dictionary_patterns_shared`], and record every read in which the two
+		/// patterns of a pair hold different numbers of occurrences. After `run_for`, the
+		/// cached list must equal a fresh read and every pair must hold its writer's last
+		/// count.
+		async fn saves_are_seen_whole(writers: usize, readers: usize, run_for: std::time::Duration) -> anyhow::Result<SeenWhole> {
+			use std::sync::{
+				atomic::{AtomicBool, Ordering}, Arc
+			};
+
+			crate::types::database::config::use_temp_data_dir();
+			let name = format!("dictionary_whole_{}", uuid::Uuid::new_v4().simple());
+			let db = Arc::new(Database::new(&name).await?);
+			let subject = db.observe_subject("s").await?;
+			let aspect = db.track_aspect(&subject.id(), "a", &splimes::Resolution::Seconds, None).await?;
+			let aspect_id = aspect.id();
+			aspect.new_dictionary("d", "", &DictionaryConstraints::default()).await?;
+			drop(aspect);
+			let pairs: Vec<(PatternID, PatternID)> = (0..writers).map(|_| (PatternID::from_uuid(uuid::Uuid::new_v4()), PatternID::from_uuid(uuid::Uuid::new_v4()))).collect();
+			let first: Vec<Pattern> = pairs.iter().flat_map(|&(a, b)| [pattern_with(aspect_id, a, 1), pattern_with(aspect_id, b, 1)]).collect();
+			db.replace_dictionary_patterns(&aspect_id, "d", &first).await?;
+			let dictionary = db.get_dictionary_db(&aspect_id, "d").await?;
+			anyhow::ensure!(torn_pairs(&read_uncached(&dictionary).await?, &pairs).is_empty(), "the first save is not stored whole");
+
+			let pairs = Arc::new(pairs);
+			let stop = Arc::new(AtomicBool::new(false));
+
+			let mut writer_tasks = Vec::with_capacity(writers);
+			for w in 0..writers {
+				let (db, pairs, stop) = (Arc::clone(&db), Arc::clone(&pairs), Arc::clone(&stop));
+				writer_tasks.push(tokio::spawn(async move {
+					let (a, b) = pairs[w];
+					let (mut count, mut saves) = (1_usize, 0_u64);
+					while !stop.load(Ordering::Relaxed) {
+						// 1, 2, 3, 4, 1, …: every save changes both patterns, and the lists
+						// stay short, so a read stays cheap and the readers make many.
+						count = count % 4 + 1;
+						let pair = [pattern_with(aspect_id, a, count), pattern_with(aspect_id, b, count)];
+						// A save whose commit landed can still report an error (its
+						// transaction log row is written after the commit), so the same pair
+						// is saved again until a save reports success: a second save of it
+						// changes nothing.
+						let mut attempts = 0;
+						while let Err(e) = db.replace_dictionary_patterns(&aspect_id, "d", &pair).await {
+							attempts += 1;
+							anyhow::ensure!(attempts < 50, "writer {w}: save {count} failed {attempts} times: {e:#}");
+						}
+						saves += 1;
+					}
+					Ok::<_, anyhow::Error>((count, saves))
+				}));
+			}
+
+			let mut reader_tasks = Vec::with_capacity(readers);
+			for _ in 0..readers {
+				let (db, pairs, stop, dictionary) = (Arc::clone(&db), Arc::clone(&pairs), Arc::clone(&stop), dictionary.clone());
+				reader_tasks.push(tokio::spawn(async move {
+					let mut seen = SeenWhole { saves: 0, uncached_reads: 0, cached_reads: 0, torn: Vec::new(), torn_reads: 0 };
+					let mut cached = false;
+					while !stop.load(Ordering::Relaxed) {
+						let (how, torn) = if cached {
+							seen.cached_reads += 1;
+							("cached", torn_pairs(&db.dictionary_patterns_shared(&aspect_id, "d").await?, &pairs))
+						} else {
+							seen.uncached_reads += 1;
+							("uncached", torn_pairs(&read_uncached(&dictionary).await?, &pairs))
+						};
+						if !torn.is_empty() {
+							seen.torn_reads += 1;
+							if seen.torn.len() < TORN_KEPT {
+								seen.torn.push(format!("{how} read: {}", torn.join("; ")));
+							}
+						}
+						cached = !cached;
+					}
+					Ok::<_, anyhow::Error>(seen)
+				}));
+			}
+
+			tokio::time::sleep(run_for).await;
+			stop.store(true, Ordering::Relaxed);
+			let mut last = Vec::with_capacity(writers);
+			let mut seen = SeenWhole { saves: 0, uncached_reads: 0, cached_reads: 0, torn: Vec::new(), torn_reads: 0 };
+			for task in writer_tasks {
+				let (count, saves) = task.await??;
+				last.push(count);
+				seen.saves += saves;
+			}
+			for task in reader_tasks {
+				let one = task.await??;
+				seen.uncached_reads += one.uncached_reads;
+				seen.cached_reads += one.cached_reads;
+				seen.torn_reads += one.torn_reads;
+				seen.torn.extend(one.torn.into_iter().take(TORN_KEPT - seen.torn.len().min(TORN_KEPT)));
+			}
+
+			// Nothing writes any more: the cache holds what the file holds, and the file
+			// holds every pair at its writer's last count.
+			let fresh = read_uncached(&dictionary).await?;
+			let shared = db.dictionary_patterns_shared(&aspect_id, "d").await?;
+			let by_id = |list: &[Pattern]| -> std::collections::BTreeMap<String, Pattern> { list.iter().map(|p| (p.id().to_string(), p.clone())).collect() };
+			assert_eq!(by_id(&shared), by_id(&fresh), "the cached list differs from what the file holds");
+			let counts: std::collections::HashMap<PatternID, usize> = fresh.iter().map(|p| (p.id(), p.occurrence_count())).collect();
+			for (&(a, b), count) in pairs.iter().zip(last) {
+				assert_eq!((counts.get(&a), counts.get(&b)), (Some(&count), Some(&count)), "pair {a}/{b} does not hold its last save");
+			}
+			drop((fresh, shared, dictionary));
+			db.close().await?;
+			drop(db);
+			Ok(seen)
+		}
+
+		fn assert_seen_whole(seen: &SeenWhole) {
+			println!("saves={} uncached_reads={} cached_reads={} torn_reads={}", seen.saves, seen.uncached_reads, seen.cached_reads, seen.torn_reads);
+			assert!(seen.saves > 0 && seen.uncached_reads > 0 && seen.cached_reads > 0, "the run did not overlap saves with both kinds of read");
+			assert!(seen.torn.is_empty(), "{} of {} reads saw part of a save:\n{}", seen.torn_reads, seen.uncached_reads + seen.cached_reads, seen.torn.join("\n"));
+		}
+
+		/// One pattern read by id ([`Database::load_dictionary_pattern`]) reads its pattern
+		/// row, legacy occurrence rows, occurrence list and relatives in one snapshot. A
+		/// writer here moves one pattern's four occurrences back and forth between the two
+		/// stored forms: one transaction replaces the list with legacy rows, and a save moves
+		/// them back into a list (`a_save_migrates_legacy_rows_and_mends_duplicates`). Each
+		/// commit holds the four occurrences exactly once. A read whose statements ran under
+		/// different snapshots could take the legacy rows from before a save and the list
+		/// from after it (eight occurrences), or the reverse (none).
+		#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+		#[serial_test::serial]
+		async fn a_pattern_read_by_id_sees_one_stored_form() -> anyhow::Result<()> {
+			use std::sync::{
+				atomic::{AtomicBool, Ordering}, Arc
+			};
+
+			use crate::database::traits::connection::Connection as _;
+
+			let (db, _name, aspect_id) = dictionary("dictionary_one_form").await?;
+			let saved = shaped(aspect_id, new_id(), 0, 4, 3);
+			db.replace_dictionary_patterns(&aspect_id, "d", std::slice::from_ref(&saved)).await?;
+			let file = db.get_dictionary_db(&aspect_id, "d").await?;
+			let db = Arc::new(db);
+			let stop = Arc::new(AtomicBool::new(false));
+
+			let writer = {
+				let (db, stop, saved, file) = (Arc::clone(&db), Arc::clone(&stop), saved.clone(), file.clone());
+				tokio::spawn(async move {
+					let id = saved.id().to_string();
+					let list_key = Database::dictionary_patterns_cache_key(&aspect_id, "d");
+					let mut moves = 0_u64;
+					while !stop.load(Ordering::Relaxed) {
+						let conn = Database::begin_concurrent(&file, "d", None).await?;
+						conn.as_ref().execute("DELETE FROM pattern_occurrence_blobs WHERE pattern_id = ?", turso::params![id.clone()]).await?;
+						for o in saved.occurrences() {
+							conn.as_ref().execute("INSERT INTO pattern_occurrences (pattern_id, occurrence_index, aspect_id, resolution, size, database_info, beginning_timestamp, end_timestamp) VALUES (?, 0, ?, ?, ?, ?, ?, ?)", turso::params![id.clone(), aspect_id.to_string(), o.resolution().to_string(), i64::try_from(o.size())?, serde_json::to_string(o.database_info())?, o.beginning().timestamp_millis(), o.end().timestamp_millis()]).await?;
+						}
+						Database::commit_concurrent(&conn).await?;
+						drop(conn);
+						// The cached list still vouches for the pattern as a list; without
+						// it the save reads the legacy rows and moves them.
+						db.cache.lock().await.invalidate_generation(&list_key).await;
+						db.replace_dictionary_patterns(&aspect_id, "d", std::slice::from_ref(&saved)).await?;
+						moves += 1;
+					}
+					Ok::<_, anyhow::Error>(moves)
+				})
+			};
+
+			let mut reads = 0_u64;
+			let mut wrong: Vec<usize> = Vec::new();
+			let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+			while std::time::Instant::now() < until {
+				let read = db.load_dictionary_pattern(&aspect_id, "d", &saved.id()).await?;
+				reads += 1;
+				if read.occurrences().len() == saved.occurrences().len() {
+					assert_eq!(read, saved, "a read of the pattern differs from what was saved");
+				} else {
+					wrong.push(read.occurrences().len());
+				}
+			}
+			stop.store(true, Ordering::Relaxed);
+			let moves = writer.await??;
+			println!("moves={moves} reads={reads} wrong={}", wrong.len());
+			assert!(moves > 0 && reads > 0, "the reads did not overlap the writer");
+			assert!(wrong.is_empty(), "{} of {reads} reads saw other than 4 occurrences: {:?}", wrong.len(), &wrong[..wrong.len().min(20)]);
+			drop(file);
+			db.close().await?;
+			drop(db);
+			Ok(())
+		}
+
+		/// A read sees each dictionary save whole, while other saves commit around it (see
+		/// [`saves_are_seen_whole`]). A short run, for the default suite.
+		#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+		#[serial_test::serial]
+		async fn concurrent_dictionary_saves_are_read_whole() -> anyhow::Result<()> {
+			assert_seen_whole(&saves_are_seen_whole(4, 4, std::time::Duration::from_secs(3)).await?);
+			Ok(())
+		}
+
+		/// The same at turso#12714's 16 writers, for a minute or `WEFT_WHOLE_SAVE_SECS`
+		/// seconds. That issue saw 9 torn reads in 209,455 on 0.9.0-pre.6; a debug build
+		/// here makes about 16,000 reads a minute, so a run that is to say anything about
+		/// that rate needs `WEFT_WHOLE_SAVE_SECS` in the hundreds.
+		#[tokio::test(flavor = "multi_thread", worker_threads = 16)]
+		#[serial_test::serial]
+		#[ignore = "runs for a minute; run with --ignored"]
+		async fn concurrent_dictionary_saves_are_read_whole_under_load() -> anyhow::Result<()> {
+			let secs = std::env::var("WEFT_WHOLE_SAVE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+			assert_seen_whole(&saves_are_seen_whole(16, 8, std::time::Duration::from_secs(secs)).await?);
+			Ok(())
+		}
 	}
 
 	mod correlation_reads {
@@ -2682,8 +2955,291 @@ mod tests {
 			db.remove_unprocessed_event(&aspect_id, first.id()).await?;
 			assert_eq!(ids(db.clone()).await, vec![second.id().clone()], "the cached list kept the removed event");
 
+			// Cached by id, then cleared: the by-id read must not answer from the cache.
+			assert_eq!(db.get_unprocessed_event(&aspect_id, second.id()).await?.id(), second.id());
 			db.clear_unprocessed_events(&aspect_id).await?;
 			assert!(ids(db.clone()).await.is_empty(), "the cached list survived the clear");
+			assert!(db.get_unprocessed_event(&aspect_id, second.id()).await.is_err(), "the cached event survived the clear");
+
+			let third = Event::new(None, "third".to_string(), None, None);
+			db.insert_unprocessed_event(&aspect_id, &third).await?;
+			assert_eq!(db.get_unprocessed_event(&aspect_id, third.id()).await?.id(), third.id());
+			db.cleanup_unprocessed_events(&aspect_id, chrono::Utc::now() + chrono::Duration::minutes(1)).await?;
+			assert!(db.get_unprocessed_event(&aspect_id, third.id()).await.is_err(), "the cached event survived the cleanup");
+			db.close().await?;
+			drop(db);
+			Ok(())
+		}
+
+		/// Version `k` of the correlation `id`/`keys`: average distance `k` and an error rate
+		/// of `k` for every signal type.
+		fn version(id: &CorrelationID, keys: &CorrelationKeys, k: i64) -> Correlation {
+			let rate = || ErrorRate::new(bigdecimal::BigDecimal::from(k), splimes::Resolution::Seconds);
+			let error_rate = [SignalType::PredictStart, SignalType::PredictMid, SignalType::PredictEnd].into_iter().map(|signal| (signal, rate())).collect();
+			Correlation::new(Some(id.clone()), keys.clone(), error_rate, Some(Distance::new(bigdecimal::BigDecimal::from(k), splimes::Resolution::Seconds)))
+		}
+
+		/// Why `read` is not one version of a correlation [`version`] wrote, if it is not.
+		fn torn_version(read: &Correlation) -> Option<String> {
+			let distance = read.average_distance().map(|d| d.value().clone());
+			let rates: Vec<bigdecimal::BigDecimal> = read.error_rate().values().map(|r| r.value().clone()).collect();
+			(rates.len() != 3 || rates.iter().any(|r| Some(r) != distance.as_ref())).then(|| format!("correlation {}: distance {distance:?}, error rates {rates:?}", read.id()))
+		}
+
+		/// tursodatabase/turso#12714's shape on the correlation tables. `update_correlation`
+		/// rewrites a correlation's row and deletes and re-inserts its error rates in one
+		/// transaction. A read by id ([`Database::fetch_correlation_by_id`]) and the bulk read
+		/// ([`Database::load_all_correlations`]) each read the row and its rates in one
+		/// read-only transaction. Each writer owns one correlation and rewrites it with
+		/// version 1, 2, 3, …; every read, each through a fresh cache so that it reads the
+		/// tables, must see a single version: three error rates, each equal to the average
+		/// distance.
+		#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+		#[serial_test::serial]
+		async fn concurrent_correlation_updates_are_read_whole() -> anyhow::Result<()> {
+			use std::sync::{
+				atomic::{AtomicBool, Ordering}, Arc
+			};
+
+			const WRITERS: usize = 4;
+			const READERS: usize = 4;
+			crate::types::database::config::use_temp_data_dir();
+			let name = format!("correlation_whole_{}", uuid::Uuid::new_v4().simple());
+			let db = Arc::new(Database::new(&name).await?);
+			let subject = db.observe_subject("s").await?;
+			let aspect_id = db.track_aspect(&subject.id(), "a", &splimes::Resolution::Seconds, None).await?.id();
+			let owned: Vec<(CorrelationID, CorrelationKeys)> = (0..WRITERS)
+				.map(|_| {
+					let keys = CorrelationKeys { dictionary_id: DictionaryId::from_uuid(uuid::Uuid::new_v4()), subject_id: subject.id(), aspect_id, pattern_id: PatternID::from_uuid(uuid::Uuid::new_v4()), event_id: EventID::from_uuid(uuid::Uuid::new_v4()) };
+					(CorrelationID::from_uuid(uuid::Uuid::new_v4()), keys)
+				})
+				.collect();
+			for (id, keys) in &owned {
+				db.insert_correlation(&aspect_id, &version(id, keys, 1)).await?;
+			}
+			let mut handle = db.get_aspect(&aspect_id).await?;
+			let (corr_db, corr_path) = (handle.correlations().await?, handle.correlations_path());
+			drop(handle);
+			let owned = Arc::new(owned);
+			let stop = Arc::new(AtomicBool::new(false));
+
+			let mut writers = Vec::with_capacity(WRITERS);
+			for w in 0..WRITERS {
+				let (db, owned, stop) = (Arc::clone(&db), Arc::clone(&owned), Arc::clone(&stop));
+				writers.push(tokio::spawn(async move {
+					let (id, keys) = &owned[w];
+					let mut k = 1;
+					while !stop.load(Ordering::Relaxed) {
+						k += 1;
+						let next = version(id, keys, k);
+						let mut attempts = 0;
+						while let Err(e) = db.update_correlation(&aspect_id, &next).await {
+							attempts += 1;
+							anyhow::ensure!(attempts < 50, "writer {w}: version {k} failed {attempts} times: {e:#}");
+						}
+					}
+					Ok::<_, anyhow::Error>(k)
+				}));
+			}
+
+			let mut readers = Vec::with_capacity(READERS);
+			for _ in 0..READERS {
+				let (owned, stop, corr_db, corr_path) = (Arc::clone(&owned), Arc::clone(&stop), corr_db.clone(), corr_path.clone());
+				readers.push(tokio::spawn(async move {
+					let (mut reads, mut torn) = (0_u64, Vec::<String>::new());
+					let mut bulk = false;
+					while !stop.load(Ordering::Relaxed) {
+						let fresh = Arc::new(tokio::sync::Mutex::new(cache::DatabaseCache::new()));
+						let read: Vec<Correlation> = if bulk {
+							Database::load_all_correlations(&corr_db, &corr_path, &fresh, &aspect_id).await?.into_iter().collect::<anyhow::Result<_>>()?
+						} else {
+							let mut one = Vec::with_capacity(owned.len());
+							for (id, _) in owned.iter() {
+								one.push(Database::fetch_correlation_by_id(&corr_db, &corr_path, &fresh, &aspect_id, id).await?);
+							}
+							one
+						};
+						reads += read.len() as u64;
+						torn.extend(read.iter().filter_map(torn_version).map(|why| format!("{} read: {why}", if bulk { "bulk" } else { "by-id" })));
+						bulk = !bulk;
+					}
+					Ok::<_, anyhow::Error>((reads, torn))
+				}));
+			}
+
+			tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+			stop.store(true, Ordering::Relaxed);
+			let mut last = Vec::with_capacity(WRITERS);
+			for task in writers {
+				last.push(task.await??);
+			}
+			let (mut reads, mut torn) = (0_u64, Vec::new());
+			for task in readers {
+				let (n, t) = task.await??;
+				reads += n;
+				torn.extend(t);
+			}
+			let updates: i64 = last.iter().map(|k| k - 1).sum();
+			println!("updates={updates} correlation_reads={reads} torn={}", torn.len());
+			assert!(updates > 0 && reads > 0, "the reads did not overlap the updates");
+			assert!(torn.is_empty(), "{} of {reads} correlation reads saw part of an update:\n{}", torn.len(), torn[..torn.len().min(20)].join("\n"));
+			let fresh = Arc::new(tokio::sync::Mutex::new(cache::DatabaseCache::new()));
+			for ((id, keys), k) in owned.iter().zip(last) {
+				assert_eq!(Database::fetch_correlation_by_id(&corr_db, &corr_path, &fresh, &aspect_id, id).await?, version(id, keys, k), "correlation {id} does not hold its last update");
+			}
+			drop((corr_db, fresh));
+			db.close().await?;
+			drop(db);
+			Ok(())
+		}
+
+		/// tursodatabase/turso#12714's shape on the unprocessed-event tables. Storing an event
+		/// inserts its row and its manifestations in one transaction, removing it deletes
+		/// both in one transaction, and [`Database::get_unprocessed_event`] reads both in one
+		/// read-only transaction. Each writer owns one event id and stores it, with three
+		/// manifestations, and removes it again, over and over. A read (with the cached copy
+		/// dropped first, so it reads the tables) must find the event absent or holding all
+		/// three.
+		#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+		#[serial_test::serial]
+		async fn concurrent_event_writes_are_read_whole() -> anyhow::Result<()> {
+			use std::sync::{
+				atomic::{AtomicBool, Ordering}, Arc
+			};
+
+			const WRITERS: usize = 4;
+			const READERS: usize = 4;
+			crate::types::database::config::use_temp_data_dir();
+			let name = format!("event_whole_{}", uuid::Uuid::new_v4().simple());
+			let db = Database::new(&name).await?;
+			let subject = db.observe_subject("s").await?;
+			let aspect_id = db.track_aspect(&subject.id(), "a", &splimes::Resolution::Seconds, None).await?.id();
+			let event = |id: &EventID| {
+				let mut event = Event::new(Some(id.clone()), "e".to_string(), None, None);
+				for k in 0..3_i64 {
+					let at = |s: i64| chrono::DateTime::from_timestamp(1_700_000_000 + k * 1_000 + s, 0).expect("valid time");
+					event.add_manifestation(crate::Manifestation::new(uuid::Uuid::new_v4(), at(0), at(10)));
+				}
+				event
+			};
+			let ids: Arc<Vec<EventID>> = Arc::new((0..WRITERS).map(|_| EventID::from_uuid(uuid::Uuid::new_v4())).collect());
+			let stop = Arc::new(AtomicBool::new(false));
+
+			let mut writers = Vec::with_capacity(WRITERS);
+			for w in 0..WRITERS {
+				let (db, ids, stop) = (db.clone(), Arc::clone(&ids), Arc::clone(&stop));
+				let stored = event(&ids[w]);
+				writers.push(tokio::spawn(async move {
+					let mut cycles = 0_u64;
+					while !stop.load(Ordering::Relaxed) {
+						db.insert_unprocessed_event(&aspect_id, &stored).await?;
+						db.remove_unprocessed_event(&aspect_id, stored.id()).await?;
+						cycles += 1;
+					}
+					Ok::<_, anyhow::Error>(cycles)
+				}));
+			}
+
+			let mut readers = Vec::with_capacity(READERS);
+			for _ in 0..READERS {
+				let (db, ids, stop) = (db.clone(), Arc::clone(&ids), Arc::clone(&stop));
+				readers.push(tokio::spawn(async move {
+					let (mut found, mut absent, mut torn) = (0_u64, 0_u64, Vec::<String>::new());
+					while !stop.load(Ordering::Relaxed) {
+						for id in ids.iter() {
+							db.cache.lock().await.invalidate(&format!("unprocessed_event_{}_{}", aspect_id.as_uuid(), id.to_uuid())).await;
+							match db.get_unprocessed_event(&aspect_id, id).await {
+								Ok(read) => {
+									found += 1;
+									if read.manifestations().len() != 3 {
+										torn.push(format!("event {id}: {} manifestations", read.manifestations().len()));
+									}
+								}
+								Err(e) if e.to_string().ends_with("not found") => absent += 1,
+								Err(e) => return Err(e),
+							}
+						}
+					}
+					Ok::<_, anyhow::Error>((found, absent, torn))
+				}));
+			}
+
+			tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+			stop.store(true, Ordering::Relaxed);
+			let mut cycles = 0;
+			for task in writers {
+				cycles += task.await??;
+			}
+			let (mut found, mut absent, mut torn) = (0, 0, Vec::new());
+			for task in readers {
+				let (f, a, t) = task.await??;
+				found += f;
+				absent += a;
+				torn.extend(t);
+			}
+			println!("cycles={cycles} found={found} absent={absent} torn={}", torn.len());
+			assert!(cycles > 0 && found > 0 && absent > 0, "the reads did not overlap the writes");
+			assert!(torn.is_empty(), "{} of {found} reads that found an event saw part of a write:\n{}", torn.len(), torn[..torn.len().min(20)].join("\n"));
+			db.close().await?;
+			drop(db);
+			Ok(())
+		}
+
+		/// The processed-event reads return what the processed-event writes stored, with its
+		/// manifestations, and see each write at once though the list was read (and cached)
+		/// before. Both reads used to select from a `processed_events` table that no schema
+		/// creates (the database holds `events`, which `insert_processed_event` writes), so
+		/// they failed on every store.
+		#[tokio::test]
+		#[serial_test::serial]
+		async fn processed_events_read_back_what_was_written() -> anyhow::Result<()> {
+			crate::types::database::config::use_temp_data_dir();
+			let name = format!("processed_events_{}", uuid::Uuid::new_v4().simple());
+			let db = Database::new(&name).await?;
+			let subject = db.observe_subject("s").await?;
+			let aspect_id = db.track_aspect(&subject.id(), "a", &splimes::Resolution::Seconds, None).await?.id();
+			let event = |n: i64| {
+				let mut event = Event::new(None, format!("event {n}"), Some(format!("described {n}")), None);
+				for k in 0..2_i64 {
+					let at = |s: i64| chrono::DateTime::from_timestamp(1_700_000_000 + n * 10_000 + k * 1_000 + s, 0).expect("valid time");
+					event.add_manifestation(crate::Manifestation::new(uuid::Uuid::new_v4(), at(0), at(10)));
+				}
+				event
+			};
+			let listed = |db: Database| async move {
+				let mut ids: Vec<EventID> = db.get_processed_events(&aspect_id).await.expect("listed").map(|e| e.expect("event").id().clone()).collect().await;
+				ids.sort_by_key(EventID::to_uuid);
+				ids
+			};
+			let sorted = |mut ids: Vec<EventID>| {
+				ids.sort_by_key(EventID::to_uuid);
+				ids
+			};
+
+			let first = event(1);
+			db.insert_processed_event(&aspect_id, &first).await?;
+			assert_eq!(db.get_processed_event(&aspect_id, first.id()).await?, first, "the read differs from what was written");
+			assert_eq!(listed(db.clone()).await, vec![first.id().clone()]);
+
+			let second = event(2);
+			db.insert_processed_event(&aspect_id, &second).await?;
+			assert_eq!(listed(db.clone()).await, sorted(vec![first.id().clone(), second.id().clone()]), "the cached list hid the new event");
+			assert_eq!(db.get_processed_event(&aspect_id, second.id()).await?, second);
+
+			db.remove_processed_event(&aspect_id, first.id()).await?;
+			assert!(db.get_processed_event(&aspect_id, first.id()).await.is_err(), "the cached event outlived its removal");
+			assert_eq!(listed(db.clone()).await, vec![second.id().clone()], "the cached list kept the removed event");
+
+			db.clear_processed_events(&aspect_id).await?;
+			assert!(listed(db.clone()).await.is_empty(), "the cached list survived the clear");
+			assert!(db.get_processed_event(&aspect_id, second.id()).await.is_err(), "the cached event survived the clear");
+
+			// The same for a cleanup by age.
+			let third = event(3);
+			db.insert_processed_event(&aspect_id, &third).await?;
+			assert_eq!(db.get_processed_event(&aspect_id, third.id()).await?, third);
+			db.cleanup_processed_events(&aspect_id, chrono::Utc::now() + chrono::Duration::minutes(1)).await?;
+			assert!(db.get_processed_event(&aspect_id, third.id()).await.is_err(), "the cached event survived the cleanup");
 			db.close().await?;
 			drop(db);
 			Ok(())

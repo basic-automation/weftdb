@@ -2049,6 +2049,14 @@ impl Inputs for Database {
 			let db_path = self.get_unprocessed_events_db_path(aspect_id).await?;
 			let conn = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
 			drop(db);
+			// The ids go first, so the commit can drop each one's cached copy as well as the list.
+			let ids = match Self::event_ids_to_delete(&conn, None).await {
+				Ok(ids) => ids,
+				Err(e) => {
+					Self::rollback_after_error(&conn).await;
+					return Err(e);
+				}
+			};
 			let delete_manifestations_sql = r"DELETE FROM event_manifestations";
 			let res = conn.as_ref().execute(delete_manifestations_sql, turso::params![]).await;
 			match res {
@@ -2070,7 +2078,12 @@ impl Inputs for Database {
 			}
 
 			Self::commit_concurrent(&conn).await?;
-			self.cache.lock().await.invalidate_generation(&Self::unprocessed_events_cache_key(aspect_id)).await;
+			let cache = self.cache.lock().await;
+			cache.invalidate_generation(&Self::unprocessed_events_cache_key(aspect_id)).await;
+			for id in &ids {
+				cache.invalidate(&format!("unprocessed_event_{}_{id}", aspect_id.as_uuid())).await;
+			}
+			drop(cache);
 			let log = format!("Cleared all unprocessed events for aspect {aspect_id}");
 			let _ = self.record_transaction(&log).await?;
 			Ok(TxId::new())
@@ -2084,6 +2097,14 @@ impl Inputs for Database {
 			let db_path = self.get_unprocessed_events_db_path(aspect_id).await?;
 			let conn = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
 			drop(db);
+			// The ids go first, so the commit can drop each one's cached copy as well as the list.
+			let ids = match Self::event_ids_to_delete(&conn, Some(older_than.timestamp_millis())).await {
+				Ok(ids) => ids,
+				Err(e) => {
+					Self::rollback_after_error(&conn).await;
+					return Err(e);
+				}
+			};
 			let delete_sql = r"DELETE FROM events WHERE created_at < ?";
 			let res = conn.as_ref().execute(delete_sql, turso::params![older_than.timestamp_millis()]).await;
 			match res {
@@ -2094,7 +2115,12 @@ impl Inputs for Database {
 				}
 			}
 			Self::commit_concurrent(&conn).await?;
-			self.cache.lock().await.invalidate_generation(&Self::unprocessed_events_cache_key(aspect_id)).await;
+			let cache = self.cache.lock().await;
+			cache.invalidate_generation(&Self::unprocessed_events_cache_key(aspect_id)).await;
+			for id in &ids {
+				cache.invalidate(&format!("unprocessed_event_{}_{id}", aspect_id.as_uuid())).await;
+			}
+			drop(cache);
 			let log = format!("Cleaned up unprocessed events older than {older_than} for aspect {aspect_id}");
 			let _ = self.record_transaction(&log).await?;
 			Ok(TxId::new())
@@ -2137,6 +2163,8 @@ impl Inputs for Database {
 				}
 			}
 			Self::commit_concurrent(&conn).await?;
+			self.cache.lock().await.invalidate_generation(&Self::processed_events_cache_key(aspect_id)).await;
+			self.cache.lock().await.invalidate(&format!("processed_event_{}_{}", aspect_id.as_uuid(), event.id().to_uuid())).await;
 			let log = format!("Inserted processed event {event_id} for aspect {aspect_id}");
 			let _ = self.record_transaction(&log).await?;
 			Ok(tx_id)
@@ -2172,6 +2200,8 @@ impl Inputs for Database {
 			}
 
 			Self::commit_concurrent(&conn).await?;
+			self.cache.lock().await.invalidate_generation(&Self::processed_events_cache_key(aspect_id)).await;
+			self.cache.lock().await.invalidate(&format!("processed_event_{}_{}", aspect_id.as_uuid(), event_id.to_uuid())).await;
 			let log = format!("Removed processed event {event_id} for aspect {aspect_id}");
 			let _ = self.record_transaction(&log).await?;
 			Ok(TxId::new())
@@ -2185,6 +2215,14 @@ impl Inputs for Database {
 			let db_path = self.get_processed_events_db_path(aspect_id).await?;
 			let conn = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
 			drop(db);
+			// The ids go first, so the commit can drop each one's cached copy as well as the list.
+			let ids = match Self::event_ids_to_delete(&conn, None).await {
+				Ok(ids) => ids,
+				Err(e) => {
+					Self::rollback_after_error(&conn).await;
+					return Err(e);
+				}
+			};
 			let delete_manifestations_sql = r"DELETE FROM event_manifestations";
 			let res = conn.as_ref().execute(delete_manifestations_sql, turso::params![]).await;
 			match res {
@@ -2206,6 +2244,12 @@ impl Inputs for Database {
 			}
 
 			Self::commit_concurrent(&conn).await?;
+			let cache = self.cache.lock().await;
+			cache.invalidate_generation(&Self::processed_events_cache_key(aspect_id)).await;
+			for id in &ids {
+				cache.invalidate(&format!("processed_event_{}_{id}", aspect_id.as_uuid())).await;
+			}
+			drop(cache);
 			let log = format!("Cleared all processed events for aspect {aspect_id}");
 			let _ = self.record_transaction(&log).await?;
 			Ok(TxId::new())
@@ -2219,6 +2263,14 @@ impl Inputs for Database {
 			let db_path = self.get_processed_events_db_path(aspect_id).await?;
 			let conn = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
 			drop(db);
+			// The ids go first, so the commit can drop each one's cached copy as well as the list.
+			let ids = match Self::event_ids_to_delete(&conn, Some(older_than.timestamp_millis())).await {
+				Ok(ids) => ids,
+				Err(e) => {
+					Self::rollback_after_error(&conn).await;
+					return Err(e);
+				}
+			};
 			let delete_sql = r"DELETE FROM events WHERE created_at < ?";
 			let res = conn.as_ref().execute(delete_sql, turso::params![older_than.timestamp_millis()]).await;
 			match res {
@@ -2229,6 +2281,12 @@ impl Inputs for Database {
 				}
 			}
 			Self::commit_concurrent(&conn).await?;
+			let cache = self.cache.lock().await;
+			cache.invalidate_generation(&Self::processed_events_cache_key(aspect_id)).await;
+			for id in &ids {
+				cache.invalidate(&format!("processed_event_{}_{id}", aspect_id.as_uuid())).await;
+			}
+			drop(cache);
 			let log = format!("Cleaned up processed events older than {older_than} for aspect {aspect_id}");
 			let _ = self.record_transaction(&log).await?;
 			Ok(TxId::new())
@@ -2336,6 +2394,26 @@ type EventRow = (String, String, i64);
 type Span = (String, i64, i64);
 
 impl Database {
+	/// The ids of the events a `DELETE FROM events` in `conn`'s transaction is about to
+	/// remove: every one, or those created before `older_than_ms`. A clear or a cleanup
+	/// reads them first, so that after its commit it drops each one's cached copy as well
+	/// as the cached list; dropping only the list left a by-id read returning a cleared
+	/// event from the cache.
+	async fn event_ids_to_delete(conn: &Connection, older_than_ms: Option<i64>) -> Result<Vec<uuid::Uuid>> {
+		let mut rows = match older_than_ms {
+			Some(ms) => conn.as_ref().query("SELECT DISTINCT id FROM events WHERE created_at < ?", turso::params![ms]).await,
+			None => conn.as_ref().query("SELECT DISTINCT id FROM events", turso::params![]).await,
+		}
+		.map_err(|e| anyhow::anyhow!("Failed to read the ids of the events to delete: {e}"))?;
+		let mut ids = Vec::new();
+		while let Some(row) = rows.next().await.map_err(|e| anyhow::anyhow!("Failed to read an id of an event to delete: {e}"))? {
+			if let Some(id) = row.get_value(0)?.as_text().and_then(|text| uuid::Uuid::parse_str(text).ok()) {
+				ids.push(id);
+			}
+		}
+		Ok(ids)
+	}
+
 	/// One transaction of [`Inputs::insert_unprocessed_event`]: add the event row if no row
 	/// has its id, and each manifestation that is not an occurrence the event already holds
 	/// (see [`crate::spans_coincide`]); one that is widens the stored span to their union. Answers how many rows it added. A conflict surfaces at COMMIT and is
