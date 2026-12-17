@@ -1677,4 +1677,11 @@ The mixed legacy-row/list read that its split snapshots allowed was never observ
 
 **Fourth increment, same run.** The `processed_events` defect is fixed. Both processed-event reads now share `read_event` with the unprocessed read, the list is generation-guarded, and the writers invalidate it. Its test was red before the fix with "no such table: processed_events".
 
-**Next (tomorrow).** Under the ROADMAP item, take the retire-versus-read pair (`retire_correlation_occurrences`' one-transaction `DELETE` against `correlation_occurrences`' read), then the stale per-event cache after a clear (the new `[ ]`). The cache-guard decision waits on the owner (`DECISIONS.md` 2026-12-17). TAG-12 "Freeze docs" still waits on the owner.
+**Fifth increment, same run.** Clears and cleanups of either event kind now drop each deleted event's cached copy as well as the list. The two event tests were red before the fix.
+
+**Next (tomorrow).** What is left under the #12714 item is two things:
+
+- the retire-versus-read pin, re-estimated as hard, with the diagnosis in the audit doc;
+- the per-pattern/per-correlation cache guard, which is the owner's decision.
+
+So the routine's next candidate is outside it. Re-check the Phase 22 list: B-conn (#358) and B-ilp (#867) wait on design calls, #984/#985 are parked, #873 waits on the facade decision, and Prometheus remote write needs routes under the #238 freeze. If none of those has moved, the next routine-workable line is Phase 23's B-dedup or B-poll inventory. TAG-12 "Freeze docs" still waits on the owner. The cache-guard decision waits on the owner (`DECISIONS.md` 2026-12-17). TAG-12 "Freeze docs" still waits on the owner.
