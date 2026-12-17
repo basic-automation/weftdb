@@ -1645,3 +1645,32 @@ At the default 256 MiB budget, 128 concurrent one-point writers are never refuse
 **A first pass at that check, by heuristic only.** A script took each `begin_concurrent(` call in `weftdb/src` and read forward to the first commit or rollback, or at most 80 lines. It then looked for a write keyword (`INSERT`, `UPDATE`, `DELETE`, `REPLACE`, `CREATE`, `DROP`, `ALTER`). Of 145 calls, 134 are outside test modules: 66 show a write and 68 show none. The 68 sit mostly in the legacy rows-mode layer (`weftdb/src/types/database/outputs.rs` ×21, `inputs.rs` ×14, `mod.rs` ×13, `pipeline.rs` ×6, `aspect.rs` ×7), plus `index_txn.rs:507` (whose writes run through `apply_ops`, so it is a false positive) and `connection.rs:75` (the wrapper itself). The list is `/mnt/deepmem/Development/weftdb-routine/runs/20261215-072512/bc-classify.txt`. It is a starting point, not a verdict. A write issued through a helper outside the window shows up as "no write", and none of the 68 has been read for whether it relies on several rows agreeing.
 
 **Next (tomorrow).** Take the #12714 check: start from that list, mark the ones that commit no write and read more than one row, and for any that rely on those rows agreeing, either show why the invariant cannot break or pin it with a test in the shape of #12714's reproducer. TAG-12 "Freeze docs" still waits on the owner.
+
+## 2026-12-17 — Routine: read-only `BEGIN CONCURRENT` snapshots and turso#12714 (Phase 22, MVCC)
+
+**Why this item.** It is the named next step of the 2026-12-15 routine. Nothing in Phases 12–21 has changed since that run's reasoning (the only commit on `main` since is that run's own merge, #1080), and no branch, worktree or PR holds the #12714 check.
+
+**What landed.** The full audit is `docs/research/mvcc-readonly-snapshot-audit.md`. All 68 sites from the 12-15 list are classified:
+
+- 13 write after all;
+- 25 read one row or an aggregate;
+- 19 read self-contained lists;
+- 5 read rows written at different times;
+- 6 read rows that one transaction writes together.
+
+There are two code results:
+
+- **The dictionary read is pinned.** `concurrent_dictionary_saves_are_read_whole`, plus an `#[ignore]`d 16-writer variant, found 0 torn reads in 256,486 against 109,920 concurrent saves in a 600 s run. A mutant that splits each save into two transactions fails it, with 718 of 806 reads torn.
+- **`load_dictionary_pattern` is fixed.** It committed after its first statement and stepped the rest outside any transaction. Under a concurrent save that failed with "database is locked" in 5 of 6 runs. Every statement now runs before the commit, and 5 of 5 runs pass.
+
+The mixed legacy-row/list read that its split snapshots allowed was never observed in 5,707 reads. Evidence: `/mnt/deepmem/Development/weftdb-routine/runs/20261217-025710/`.
+
+**Research** (read 2026-12-17 through the GitHub API).
+- [turso#12714](https://github.com/tursodatabase/turso/issues/12714) is still open, with no comments; it was last updated 2026-12-08. [turso#7486](https://github.com/tursodatabase/turso/issues/7486) and [turso#13405](https://github.com/tursodatabase/turso/issues/13405) are still open.
+- [turso releases](https://github.com/tursodatabase/turso/releases): the newest is still v0.9.0-pre.9 (2026-12-07), and there is no stable release after v0.8.4 (2026-11-20). The 7.2 sub-item's condition is unchanged.
+- [turso#13522](https://github.com/tursodatabase/turso/issues/13522) (open, 2026-12-09): when another process holds the file, opening it fails with `turso::Error::Error(String)` rather than `Busy`. [turso#13728](https://github.com/tursodatabase/turso/pull/13728) (open PR, 2026-12-14) would return `Busy`. `weftdb`'s `is_transient_turso_error` (`weftdb/src/types/error.rs:81`) retries `Busy`/`BusySnapshot` and matches one write-write-conflict string, so today a cross-process lock is not retried. Once #13728 ships, it would be. Nothing here adds a ROADMAP item, because a second process on one store is not a supported deployment.
+- [turso#12106](https://github.com/tursodatabase/turso/issues/12106) (open): in `sdk-kit`'s sync path, a COMMIT that fails with "database is locked" can still commit. `weftdb` opens local databases without the sync busy gate, so the issue does not apply to it as written.
+
+**Not covered.** The audit covers reads inside `BEGIN CONCURRENT`. Autocommit `SELECT`s, which are #7486's class, were not inventoried.
+
+**Next (tomorrow).** Pin the other insert-together pairs in the same shape, each a new `[ ]` under the ROADMAP item: correlation plus error rates, event plus manifestations, then the retire-versus-read pair. The per-pattern cache guard waits on the owner (`DECISIONS.md` 2026-12-17). TAG-12 "Freeze docs" still waits on the owner.
