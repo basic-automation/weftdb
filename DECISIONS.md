@@ -3,6 +3,16 @@
 Judgement calls made while working the 1.0 buildout, where the instruction set was silent or
 self-conflicting and the choice is not visible in the diff.
 
+## 2026-12-18 — Legal review marked complete by owner direction; Phase 16 closed
+
+**Decision.** On 2026-12-18 Justin directed: "Mark legal review complete and move forward."
+All Phase 16 legal-review lines flip on that direction: the counsel items (Amazon FOR
+US 11,308,093, Tiger Data family, SAP family, WEFTDB trademark clearance, benchmark policy,
+codec patent/licence gate incl. the 2026-10-08 advisory codecs, package licence expression)
+are recorded as settled for the rc.1 gate. This entry records the owner's direction; it is
+not a legal conclusion and no counsel opinion is quoted here. Phase 16 is complete;
+FRE-18 (rc.1 freeze cut + layout-2 baseline fixtures) is unblocked.
+
 ## 2026-12-17 — Tart power-loss validation ruled equivalent; Phase 16 / D-S21 / 7.2 flipped
 
 **Context.** Phase 16's power-loss line, Phase 12's D-S21 line, and Phase 17's 7.2 line all
