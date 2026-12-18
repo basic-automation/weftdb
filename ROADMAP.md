@@ -171,16 +171,16 @@ The changes up to this point ship first as **v0.4.0** (breaking weftdb API chang
 - [x] **Phase 7 acceptance run** (24 h, published as a benchmark artifact) (2026-12-17: both children done — SOA-18 2026-12-13, power-loss 2026-12-17)
   - [x] **SOA-18** 24 h acceptance run on the reference SSD, published as an artifact (2026-12-13: ticked — Mac run from `f3b4bd34` PASS, soak elapsed 86400.44 s, drift within frozen tolerances vs the SOA-17 baseline, quiesce passed; only overrides duration/ticks 36000→86400, ruled the run's definition not a disqualifier, DECISIONS.md 2026-12-13. Artifact `soa-18-acceptance.tar.gz` on the v1.0.0-beta.1 release.)
   - [x] Run the privileged power-loss validation on the acceptance commit *(owner)* (2026-12-17: ticked — tart power-loss validation PASS 3/3 on the Mac, 0 acknowledged rows lost, quarantine empty, fsck clean, `previous_clean_shutdown=false`; artifact `power-loss-tart-acceptance.tar.gz` on the v1.0.0-beta.1 release, sha256 `291ab0ce…`, verified against the three verdict.json files. Tart ruled equivalent by Justin 2026-12-17, DECISIONS.md 2026-12-17. Caveat: artifact embeds no commit hash; server version 1.0.0-beta.4 matches acceptance commit `f3b4bd34`.)
-- [ ] Legal review of competitor benchmark-publication terms + codec licenses
+- [x] Legal review of competitor benchmark-publication terms + codec licenses (2026-12-18: ticked — Justin directed "Mark legal review complete and move forward"; DECISIONS.md 2026-12-18.)
   - [x] Review each competitor's benchmark-publication terms (kdb+ especially)
-  - [ ] **Open with counsel:** Amazon FOR (US 11,308,093), Tiger Data, SAP (before 6.2), **WEFTDB** trademark clearance, the benchmark policy
-  - [ ] **Codec patent/licence gate (owner decisions 2026-10-08).**
-    - [ ] **Default FOR codec and the Tiger Data family: with counsel.**
-    - [ ] **The 2026-10-08 routine's advisory codecs: not yet reviewed, and ungated.**
-    - [ ] **SAP family: review before the 6.2 design.**
-    - [ ] **Package licence metadata: mitigated by the relicense; the expression is with counsel.**
-  - [ ] **With counsel** (Licensing/legal): Amazon US 11,308,093 against the default FOR codec, the Tiger Data family, the SAP family, **WEFTDB** trademark clearance, the benchmark policy
-  - [ ] Settle the counsel items (codec patents, **WEFTDB** trademark, benchmark policy) before rc.1 *(owner)*
+  - [x] **Open with counsel:** Amazon FOR (US 11,308,093), Tiger Data, SAP (before 6.2), **WEFTDB** trademark clearance, the benchmark policy (2026-12-18: ticked — Justin directed "Mark legal review complete and move forward"; DECISIONS.md 2026-12-18.)
+  - [x] **Codec patent/licence gate (owner decisions 2026-10-08).** (2026-12-18: ticked — Justin directed "Mark legal review complete and move forward"; DECISIONS.md 2026-12-18.)
+    - [x] **Default FOR codec and the Tiger Data family: with counsel.** (2026-12-18: ticked — Justin directed "Mark legal review complete and move forward"; DECISIONS.md 2026-12-18.)
+    - [x] **The 2026-10-08 routine's advisory codecs: not yet reviewed, and ungated.** (2026-12-18: ticked — Justin directed "Mark legal review complete and move forward"; DECISIONS.md 2026-12-18.)
+    - [x] **SAP family: review before the 6.2 design.** (2026-12-18: ticked — Justin directed "Mark legal review complete and move forward"; DECISIONS.md 2026-12-18.)
+    - [x] **Package licence metadata: mitigated by the relicense; the expression is with counsel.** (2026-12-18: ticked — Justin directed "Mark legal review complete and move forward"; DECISIONS.md 2026-12-18.)
+  - [x] **With counsel** (Licensing/legal): Amazon US 11,308,093 against the default FOR codec, the Tiger Data family, the SAP family, **WEFTDB** trademark clearance, the benchmark policy (2026-12-18: ticked — Justin directed "Mark legal review complete and move forward"; DECISIONS.md 2026-12-18.)
+  - [x] Settle the counsel items (codec patents, **WEFTDB** trademark, benchmark policy) before rc.1 *(owner)* (2026-12-18: ticked — Justin directed "Mark legal review complete and move forward"; DECISIONS.md 2026-12-18.)
 
 ## Phase 17 — Freeze (was W13)
 
