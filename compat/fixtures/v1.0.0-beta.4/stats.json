@@ -1,0 +1,14 @@
+{
+    "aspect_count": 4,
+    "segment_count": 9,
+    "total_rows": 662,
+    "total_nulls": 18,
+    "total_bytes": 2861,
+    "bytes_per_point": 4.3217522658610275,
+    "unsorted_segments": 0,
+    "overlapping_segments": 5,
+    "time_range": [
+        1767225600,
+        1767239940
+    ]
+}

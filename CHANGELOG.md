@@ -39,6 +39,14 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 
 ### Added
 
+- **A layout-2 upgrade baseline (FRE-18).** `compat/fixtures/v1.0.0-beta.4/` is a store the
+  v1.0.0-beta.4 release's own `weft-server` wrote — four aspects through CSV, JSON points and line
+  protocol, overlapping batches, a reconciled and a squashed aspect, nulls in a scaled column and
+  three tagged series — with every read that server answered. `weftdb/tests/compat_layout2.rs`
+  opens it with the current build and requires those answers exactly, before and after a new
+  write. `scripts/compat/make-layout2-fixtures.sh --tag <tag>` writes the same set for any
+  layout-2 release, and `compat/releases.toml` pins v1.0.0-beta.4 with the `upgrade` leg.
+
 - **`rebaseline` dispatch input on the soak and benchmark regression nightlies.** A comparison
   across report schema versions is refused and the night is red, and only a green night becomes a
   baseline, so a schema bump left both gates comparing against the same old report for good.

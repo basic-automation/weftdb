@@ -75,6 +75,14 @@ LEG_RUNNERS: dict[str, dict[str, list[str]]] = {
             "weftdb/tests/compat_v010.rs::v010_compat_fre13_upgrade_contract",
         ],
     },
+    "1.0.0-beta.4": {
+        # The layout-2 baseline (FRE-18): open the store v1.0.0-beta.4's server wrote, replay
+        # every read it answered, and keep them after this build writes beside them.
+        "upgrade": [
+            "weftdb/tests/compat_layout2.rs::a_layout2_release_store_opens_and_reads_what_the_release_answered",
+            "weftdb/tests/compat_layout2.rs::this_build_writes_beside_a_layout2_release_store_and_keeps_its_reads",
+        ],
+    },
 }
 
 # A leg CI covers with a stand-in. The stand-in is named like a runner; `replaces` states
@@ -114,13 +122,29 @@ UNEXECUTABLE_LEGS: dict[str, dict[str, str]] = {
             "prints its configuration banner and starts listening — so a leg has to drive it "
             "through its environment and its HTTP endpoints rather than through a flag. The "
             "second is a pinned release whose binaries can read the current layout: "
-            "`compat/releases.toml` pins only v0.1.0 and its fixture set lives at "
-            "`compat/fixtures/v0.1.0`, and a newer block would need a committed fixture set "
-            "of its own before `scripts/compat/releases.py verify` would accept it. "
+            "v0.1.0's cannot, and the layout-2 pin `compat/releases.toml` now carries "
+            "(v1.0.0-beta.4, fixture set `compat/fixtures/v1.0.0-beta.4`) has no fetched "
+            "archive in CI yet. "
             "`scripts/compat/test_releases.py` pins what the fetch command guarantees (a "
             "digest that does not match, an asset the pin does not carry, a tar member that "
             "tries to escape the destination); `UPGRADING.md` states the same absence for the "
             "rollback leg's binary half."
+        ),
+    },
+    "1.0.0-beta.4": {
+        "rollback": (
+            "nothing points the v1.0.0-beta.4 binary at a store the candidate wrote. "
+            "`UPGRADING.md` declares rollback after writes unsupported for 1.0, and the only "
+            "stand-in, the marker tamper in `weftdb/tests/compat_v010.rs`, is v0.1.0's; the "
+            "layout-2 baseline in `compat/fixtures/v1.0.0-beta.4` is read forward by "
+            "`weftdb/tests/compat_layout2.rs` and never backward."
+        ),
+        "binary": (
+            "nothing runs the released v1.0.0-beta.4 `weft-server` against the candidate's "
+            "store. The `pinned release archives` job in `.github/workflows/ci.yml` fetches "
+            "v0.1.0's archive only, and `scripts/compat/make-layout2-fixtures.sh` runs a "
+            "server built from the tag to write the fixture set, not the published archive "
+            "against a new store."
         ),
     },
 }

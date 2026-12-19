@@ -1,0 +1,5 @@
+tag	v1.0.0-beta.4
+commit	d5286da4a1759d58732c548599d0f82ae1203de8
+tag_object	56a0fb9afdb95cfa87821673a19f527b20716a1f
+version	weft-server 1.0.0-beta.4
+rustc	rustc 1.100.0-nightly (6bb1652a0 2026-09-22)

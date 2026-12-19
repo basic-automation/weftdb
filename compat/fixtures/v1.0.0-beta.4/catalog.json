@@ -1,0 +1,12 @@
+{
+    "database": "default",
+    "subject": "default",
+    "databases": [
+        {
+            "name": "default",
+            "subjects": [
+                "default"
+            ]
+        }
+    ]
+}
