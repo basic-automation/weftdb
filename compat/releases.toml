@@ -50,3 +50,26 @@ legs = ["upgrade"]
 "weftdb-v0.1.0-x86_64-apple-darwin.tar.gz" = "791e2fd11e3ab3202019c22790bcf44ca2ddbf36ce869112d7389d68c0275cb5"
 "weftdb-v0.1.0-x86_64-pc-windows-msvc.zip" = "a1854092a1bb07d968a497e1113adb34a6ac5b385aa847d052baf522f586f1c8"
 "weftdb-v0.1.0-x86_64-unknown-linux-gnu.tar.gz" = "d7ff31ffe6d6e93972ebf5f91b2759e8ee3116a0070e094b84bbf3f70143c612"
+
+[[release]]
+version = "1.0.0-beta.4"
+tag = "v1.0.0-beta.4"
+commit = "d5286da4a1759d58732c548599d0f82ae1203de8"
+published_at = "2026-12-10T13:01:33Z"
+binaries = true
+crates_io = false
+# The layout-2 baseline (FRE-18): a store this release's own `weft-server` wrote, with every
+# read that server answered while it owned it. `scripts/compat/make-layout2-fixtures.sh`
+# regenerates it from the tag; `weftdb/tests/compat_layout2.rs` opens it with the build
+# under test. The asset digests below are GitHub's own `digest` for each archive
+# (`gh release view --json assets`); `releases.py verify-assets` compares them with the
+# release's `SHA256SUMS` asset.
+fixtures = "compat/fixtures/v1.0.0-beta.4"
+legs = ["upgrade"]
+
+[release.assets]
+"weftdb-v1.0.0-beta.4-aarch64-apple-darwin.tar.gz" = "a84140409bfc697e4b16e9f2ef813021c0ab22ae265da1f977cdbf3fda2e62d1"
+"weftdb-v1.0.0-beta.4-aarch64-unknown-linux-gnu.tar.gz" = "8fa3e1d256e784c8ba828234abcc0deb7bf983c697c534292f2752c3e7b32ef5"
+"weftdb-v1.0.0-beta.4-x86_64-apple-darwin.tar.gz" = "56032d74c8eb10786dc6d480f812fc4cbc86f5effb2f615d5bb5e7a905efb0ae"
+"weftdb-v1.0.0-beta.4-x86_64-pc-windows-msvc.zip" = "bf332121cba5275d5d23fbedaebf748991d71fa6b45825ba4b8435d572b0c4ae"
+"weftdb-v1.0.0-beta.4-x86_64-unknown-linux-gnu.tar.gz" = "6d79d15cbf257d0c666648f0c1a87f791b6afe3cccf449f7bf52722d690910c7"

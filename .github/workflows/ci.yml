@@ -623,7 +623,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: python3 scripts/compat/releases.py fetch --dest "$RUNNER_TEMP/weft-archive" --extract
+      # Named, not the newest pin: the check below is v0.1.0's archive layout, and the
+      # v1.0.0-beta.4 pin (FRE-18's layout-2 baseline) has not been fetched here yet.
+      - run: python3 scripts/compat/releases.py fetch --version 0.1.0 --dest "$RUNNER_TEMP/weft-archive" --extract
         env:
           GH_TOKEN: ${{ github.token }}
           PYTHONDONTWRITEBYTECODE: "1"
