@@ -136,8 +136,11 @@ for upgrade testing.
 - **Rollback after writes** (PAC-14a, roadmap W9). A store that has been written by a
   newer release cannot yet be opened by an older one. Rollback is unsupported for 1.0:
   a store written by the current layout is not readable by older binaries.
-- **Layout-2 baseline fixtures** (FRE-18, roadmap W13). The freeze cut that writes the
-  layout-2 fixture set that 1.0 and later upgrades run against is still in the future.
+- **Layout-2 baseline fixtures at rc.1** (FRE-18, roadmap W13). A layout-2 baseline is
+  committed: `compat/fixtures/v1.0.0-beta.4/`, a store the v1.0.0-beta.4 release's own
+  server wrote, which [`tests/compat_layout2.rs`](../weftdb/tests/compat_layout2.rs) opens
+  and reads back exactly. The freeze cut itself, and a set written by the rc.1 release with
+  `scripts/compat/make-layout2-fixtures.sh`, are still in the future.
 
 ### CLI (`weft-server`)
 
@@ -201,13 +204,14 @@ The compatibility suite lives in two places:
    The [`compat` job in `ci.yml`](../.github/workflows/ci.yml) runs `releases.py verify`
    on every CI run. That command re-checks every pin against git and against
    `compat/fixtures/`, so a fixture that drifts fails CI. A second job, `pinned release
-   archives`, runs `releases.py fetch --extract`: it downloads the newest pinned release's
+   archives`, runs `releases.py fetch --version 0.1.0 --extract`: it downloads v0.1.0's
    archive for the runner's platform and fails if the bytes hash to anything other than the
    sha256 the pin carries, so the digest column of the pin is tested against the published
    artifact instead of being trusted. Neither job runs the old binary. The leg that would is
    the absence the gate reports, and it needs a store to point that binary at and a pin whose
-   binaries can read the current layout. The leg that does run as code is the upgrade path,
-   in `tests/compat_v010.rs`.
+   binaries can read the current layout. The leg that does run as code is the upgrade path:
+   from layout 1 in `tests/compat_v010.rs`, and from the layout-2 v1.0.0-beta.4 release in
+   `tests/compat_layout2.rs`.
 
    Since [FRE-16](https://github.com/basic-automation/weftdb/issues/FRE-16), a
    dedicated gate (`scripts/compat/test_leg_coverage.py`) refuses to let a pin declare
@@ -221,6 +225,10 @@ The compatibility suite lives in two places:
 
 **What the suite covers today:**
 - Forward migration: a v0.1.0 store opens and is readable on the current build.
+- Layout-2 baseline: a store the v1.0.0-beta.4 release wrote (overlapping batches, a
+  reconciled and a squashed aspect, nulls in a scaled column, three tagged series) opens
+  without a migration and answers every read that release's server recorded, before and
+  after the current build writes to it (`tests/compat_layout2.rs`).
 - Idempotent migration: re-opening a migrated store produces the same reads.
 - Fixture integrity: no committed fixture drifts from what its release wrote.
 
@@ -228,7 +236,8 @@ The compatibility suite lives in two places:
 - Rollback after writes (PAC-14a). Rollback is unsupported for 1.0: a store written
   by the current layout is not readable by older binaries.
 - Binary compatibility. Explicitly unsupported for 1.0.
-- Layout-2 baseline fixture (FRE-18, W13).
+- A layout-2 fixture set written by the rc.1 release (FRE-18, W13); the baseline today
+  is v1.0.0-beta.4's.
 
 ---
 
@@ -262,7 +271,7 @@ stability promise for:
 | Arrow Flight | `docs/reference.md` marks it **experimental** | No compat test, no version marker |
 | Grafana datasource | `docs/reference.md` marks it **experimental** | No compat test, no version marker |
 | Rollback after writes | ROADMAP W9: PAC-14a | Rollback is unsupported for 1.0 — a store written by the current layout is not readable by older binaries |
-| Layout-2 baseline fixture | ROADMAP W13: FRE-18 | No freeze cut has been made; no layout-2 fixture set is committed |
+| Layout-2 baseline fixture | ROADMAP W13: FRE-18 | No freeze cut has been made; the committed layout-2 set (`compat/fixtures/v1.0.0-beta.4`) is a beta's, not rc.1's |
 | Binary compatibility | ROADMAP "Compatibility tests" | Binary compatibility is explicitly unsupported for 1.0 |
 | Configuration schema | ROADMAP W8: PAC-5a | Version marker and name-coverage checker exist (PAC-5a). No formal JSON Schema / CUE that validates value shapes, types, or ranges across releases. |
 
