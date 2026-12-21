@@ -210,9 +210,11 @@ done
 # header above each body; the compat test replays every one against the build under test.
 : > "$WORK/expected_reads.txt"
 record() { # kind aspect query
-	printf '# %s %s %s\n' "$1" "$2" "$3" >> "$WORK/expected_reads.txt"
-	get "/api/v1/storage/$2/$1?$3" | sed 's/\r$//' >> "$WORK/expected_reads.txt"
-	printf '\n' >> "$WORK/expected_reads.txt"
+	{
+		printf '# %s %s %s\n' "$1" "$2" "$3"
+		get "/api/v1/storage/$2/$1?$3" | sed 's/\r$//'
+		printf '\n'
+	} >> "$WORK/expected_reads.txt"
 }
 record range.csv price 'start=1767225600&end=1767239999'
 record range.csv price 'start=1767232800&end=1767236399'
