@@ -5894,7 +5894,7 @@ dependencies = [
 
 [[package]]
 name = "weft-server"
-version = "1.0.0-beta.4"
+version = "1.0.0-rc.1"
 dependencies = [
  "anyhow",
  "arrow-array",
@@ -5960,7 +5960,7 @@ dependencies = [
 
 [[package]]
 name = "weftdb"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "anyhow",
  "async-trait",
