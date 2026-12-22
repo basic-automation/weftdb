@@ -915,11 +915,11 @@ Used by:
     https://github.com/basic-automation/weftdb
   * weft-reduce 0.3.1
     https://github.com/basic-automation/weftdb
-  * weft-server 1.0.0-beta.4
+  * weft-server 1.0.0-rc.1
     https://github.com/basic-automation/weftdb
   * weft-tui 0.3.0
     https://github.com/basic-automation/weftdb
-  * weftdb 0.4.4
+  * weftdb 0.4.5
     https://github.com/basic-automation/weftdb
   * clang-sys 1.9.1
     https://github.com/KyleMayes/clang-sys
