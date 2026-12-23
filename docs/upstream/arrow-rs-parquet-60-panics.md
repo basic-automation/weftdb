@@ -6,6 +6,33 @@
 >
 > Tracked at (WeftDB internal) ROADMAP.md ROB-9 line, `docs/roadmap-notes.md:367`.
 
+## Re-check on the pinned 60.2.0 (2026-12-23)
+
+The workspace now resolves every `arrow-*` crate and `parquet` at **60.2.0** (the newest on
+crates.io on 2026-12-23), not the 60.0.0 the reports below were written against. On that
+date the routine ran ROB-9's mutation corpus from `weft-arrow-store/tests/parquet_mutation.rs`
+against `weft_arrow::read_parquet`. It used the same five byte substitutions at every offset,
+every truncation and 2,048 seeded multi-byte mutants, 14,156 in all on a 2,127-byte golden file.
+It counted the errors whose text carries `read_parquet`'s panic-containment prefix, so every
+count below is a panic inside the decoder that `catch_unwind` caught. The probe was a scratch
+test and is not committed.
+
+| Report | Panics on 60.2.0 (of 14,156) | Upstream on 2026-12-23 | What is left to file |
+|---|---|---|---|
+| 1 — `offset + len out of bounds` | **0** | #11691, fixed by #11700, released in 60.2.0 | Nothing |
+| 2 — `column start and length should not be negative` | **9** | [#6255](https://github.com/apache/arrow-rs/issues/6255) **closed 2026-12-08** by [#12369](https://github.com/apache/arrow-rs/pull/12369) ("Closes #6255": negative data-page and dictionary-page offsets and compressed sizes are now rejected when the metadata is admitted); merged to `main`, **not yet released** | Nothing: wait for the release after 60.2.0 |
+| 3 — `Decoder for dict should have been set` | **2** | [#12129](https://github.com/apache/arrow-rs/issues/12129) **closed 2026-12-13** by [#12189](https://github.com/apache/arrow-rs/pull/12189); on `main` the slot now answers `missing dictionary page for column` (`parquet/src/column/reader/decoder.rs:371`); **not yet released**. [#12498](https://github.com/apache/arrow-rs/issues/12498) (the `FIXED_LEN_BYTE_ARRAY` twin) is still open | Nothing: wait for the release |
+| 4 — `BitChunks::new` assertion | **0** reached from this corpus | The assertion is still in 60.2.0 (`arrow-buffer/src/util/bit_chunk_iterator.rs:260-261`) | Only this one, and only as library hardening: no WeftDB input reached it on 60.2.0 |
+
+The 11 panics that remain, 9 of Report 2 and 2 of Report 3, are both fixed on arrow-rs `main`,
+which was 240 commits ahead of the 60.2.0 tag on 2026-12-23. Third parties filed both. The
+first release that carries #12189 and #12369 should take both counts to zero; re-run the
+probe on that bump to confirm it. Until then `read_parquet`'s containment answers each one as
+`400 bad_request`, as the 2026-11-05 ROB-9 entry in `DECISIONS.md` records.
+
+The rest of this document is the 2026-12-01 draft, kept as written. Its line numbers are
+60.0.0's.
+
 ## Preamble
 
 **Crate versions actually in use.** WeftDB pins its arrow crate dependency tree via
@@ -500,8 +527,8 @@ callers of `UnalignedBitChunk::new` and `BitChunks::new` in the 60.2.0 source tr
 | Report | Filed upstream? | Status | Owner action needed |
 |---|---|---|---|
 | 1 — `offset + len out of bounds` | Yes (#11691) | Fixed in 60.2.0 | Note the version range. No new filing needed. |
-| 2 — `column start and length should not be negative` | No bug filed | Untracked as a panic | **File a new issue** referencing #6255. |
-| 3 — `Decoder for dict should have been set` | Yes (#12129) | Open, unfixed | No new filing needed. Up-vote #12129. |
+| 2 — `column start and length should not be negative` | No bug filed | Untracked as a panic | **File a new issue** referencing #6255. *(Superseded 2026-12-23: #6255 was closed by #12369, merged 2026-12-08 and not yet released. Nothing is left to file; see the re-check at the top.)* |
+| 3 — `Decoder for dict should have been set` | Yes (#12129) | Open, unfixed | No new filing needed. Up-vote #12129. *(2026-12-23: #12129 was closed by #12189, merged 2026-12-13 and not yet released.)* |
 | 4 — `bit_chunk_iterator.rs:235` | No separate bug | Library-hardening gap | **File a new issue** or comment on #11691 to reopen as a broader fix. |
 
 File attachments for new issues: attach a one-byte-mutated `.parquet` file from the
