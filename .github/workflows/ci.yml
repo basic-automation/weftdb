@@ -623,14 +623,34 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Named, not the newest pin: the check below is v0.1.0's archive layout, and the
-      # v1.0.0-beta.4 pin (FRE-18's layout-2 baseline) has not been fetched here yet.
-      - run: python3 scripts/compat/releases.py fetch --version 0.1.0 --dest "$RUNNER_TEMP/weft-archive" --extract
+      # One fetch per pin, each into its own directory, so every archive's bytes are checked
+      # against the digest `compat/releases.toml` carries on every PR. v0.1.0 is the layout-1
+      # pin; v1.0.0-beta.4 and v1.0.0-rc.1 are the layout-2 baselines (FRE-18), the first
+      # pins whose binaries can read the store a binary leg would point them at.
+      - name: fetch every pinned release's Linux archive
+        run: |
+          set -euo pipefail
+          for version in 0.1.0 1.0.0-beta.4 1.0.0-rc.1; do
+            python3 scripts/compat/releases.py fetch --version "$version" --dest "$RUNNER_TEMP/weft-archive-$version" --extract
+          done
         env:
           GH_TOKEN: ${{ github.token }}
           PYTHONDONTWRITEBYTECODE: "1"
-      - name: the archive carries the server binary a binary leg would run
+      # `stage.sh archive` packs every release as one top-level `weftdb-v<version>-<target>/`
+      # directory holding the binaries, at v0.1.0 and at both layout-2 tags alike.
+      - name: each archive carries the server binary a binary leg would run
         run: |
           set -euo pipefail
-          tar tzf "$RUNNER_TEMP"/weft-archive/*.tar.gz | grep -E '(^|/)weft-server$'
-          test -f "$RUNNER_TEMP"/weft-archive/0.1.0/weftdb-v0.1.0-x86_64-unknown-linux-gnu/weft-server
+          for version in 0.1.0 1.0.0-beta.4 1.0.0-rc.1; do
+            tar tzf "$RUNNER_TEMP/weft-archive-$version/weftdb-v$version-x86_64-unknown-linux-gnu.tar.gz" | grep -E '(^|/)weft-server$'
+            test -x "$RUNNER_TEMP/weft-archive-$version/$version/weftdb-v$version-x86_64-unknown-linux-gnu/weft-server"
+          done
+      # v0.1.0's binary answers no `--version` (it prints its banner and starts listening), so
+      # only the layout-2 binaries are asked who they are; each must name its own pin.
+      - name: each layout-2 binary runs on the runner and names its pin
+        run: |
+          set -euo pipefail
+          for version in 1.0.0-beta.4 1.0.0-rc.1; do
+            got=$("$RUNNER_TEMP/weft-archive-$version/$version/weftdb-v$version-x86_64-unknown-linux-gnu/weft-server" --version | head -n1)
+            test "$got" = "weft-server $version" || { echo "::error::v$version archive's weft-server says '$got'"; exit 1; }
+          done

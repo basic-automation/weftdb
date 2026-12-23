@@ -156,11 +156,13 @@ below.
 
 What continuous integration does and does not do with a released binary is worth stating
 here, because it bounds what the version table above has actually been measured against. The
-`pinned release archives` job in `.github/workflows/ci.yml` downloads the v0.1.0 archive for
-the runner's platform with `python3 scripts/compat/releases.py fetch --dest <dir> --extract`
-and fails if the bytes hash to anything other than the sha256 recorded in
-`compat/releases.toml`; it then checks that the archive holds a `weft-server`. It never runs
-that binary, and no job yet points an old binary at a store the candidate wrote — the
+`pinned release archives` job in `.github/workflows/ci.yml` downloads the Linux x86-64
+archive of every pinned release (v0.1.0, v1.0.0-beta.4 and v1.0.0-rc.1) with
+`python3 scripts/compat/releases.py fetch --dest <dir> --extract` and fails if any archive's
+bytes hash to anything other than the sha256 recorded in `compat/releases.toml`; it then
+checks that each archive holds an executable `weft-server`, and that the two layout-2
+binaries answer `--version` with their own pin's version. Beyond that `--version` call it
+runs none of them, and no job yet points an old binary at a store the candidate wrote — the
 version table's rows about older binaries are therefore reasoned from the marker protocol,
 not executed. One measured fact bears on any attempt to do that: the v0.1.0 `weft-server`
 takes no `--version` and no `--help`. Asked for either, it prints its configuration banner
