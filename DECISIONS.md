@@ -13897,3 +13897,22 @@ CLI, config, clients, Flight and Grafana experimental into 1.0.
 **Left open.** FRE-18's CI child stays unticked: the `pinned release archives` job
 still fetches only v0.1.0, so the beta.4 and rc.1 pins' digests are not yet checked
 against the published bytes on every PR. That is a workflow edit, taken separately.
+
+## 2026-12-23 — The archives job fetches every pin, and its layout comes from `stage.sh` (FRE-18)
+
+**Ambiguous.** The FRE-18 sub-item names only the v1.0.0-beta.4 archive. The 2026-12-19 run
+held the change back because nobody had seen that archive's layout, and it took a CI run to
+be the place to see it. This routine downloads no files, so it cannot look inside the archive.
+
+**Chosen.** The job fetches all three pins, v0.1.0, v1.0.0-beta.4 and v1.0.0-rc.1. rc.1 was
+pinned on 2026-12-22 with digests taken the same way as beta.4's, so the gap the sub-item
+names applies to it as well. The layout is taken from the code that built each archive.
+`scripts/release/stage.sh archive` at each tag packs one top-level `weftdb-<tag>-<target>/`
+directory holding `weft-server`, `weft-tui` and `weft-bench`. Between v0.1.0 and beta.4 that
+script changes only its tag grammar and gains `THIRD-PARTY-LICENSES.md`, and it is identical
+at beta.4 and rc.1. The layout-2 binaries are also asked for `--version`. The fixture
+generator already relies on that line, and a binary that runs on the runner is the first
+thing a `binary` leg needs.
+
+**Not proved here.** The job has not run. Its first run in the owner's phase CI is the proof
+that the archives unpack as `stage.sh` says. The ROADMAP sub-item stays open on that run.
