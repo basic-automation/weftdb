@@ -1705,3 +1705,58 @@ So the routine's next candidate is outside it. Re-check the Phase 22 list: B-con
 - turso (GitHub API): still no stable release after v0.8.4 (newest v0.9.0-pre.9, 2026-12-07). #12714, #7486 and #13522 are open and unchanged since 12-17; PR #13728 is open. The 7.2 sub-item's condition is unchanged.
 
 **Next (tomorrow).** FRE-18 has two open sub-items. The rc.1 cut is the owner's tag (#349); after it, the same script writes the rc.1 set. The other is fetching the beta.4 archive in CI. That one needs a CI run to see the archive's layout, so it belongs in the owner's phase run, not a `[skip ci]` routine push. The next routine candidate after FRE-18 is still Phase 22 (re-check B-conn #358, B-ilp #867 and #873), or Phase 23's B-dedup/B-poll inventory.
+
+## 2026-12-23 — Routine: every pinned archive fetched in CI (FRE-18), and the arrow-rs panic reports re-checked on 60.2.0 (Phase 12)
+
+**Why these items.** Phases 12–16 hold nothing the routine can work. Phase 17's open FRE-18
+sub-item (fetch the beta.4 archive in CI) was unheld: no open PRs, and no branch or worktree
+names it. Phase 19 does not fit the routine. SOA-19 is an 8 h soak on a downloaded release
+artifact. EVI-21 needs a quiet box, and the 1-minute load here was 5.6–6.5 with lane sessions
+building. PAC-18's container and systemd jobs are workflow dispatches. Phases 20–21 are the
+owner's. On `main`, the 2026-12-23 `benchmark regression` nightly is red, after green nights
+on 12-20, 12-21 and 12-22 (it was also red on 12-19). The push build is green, and
+`fmt`/`build` pass locally, so the base is not broken.
+
+**What landed.**
+- The `pinned release archives` job now fetches the Linux x86-64 archive of v0.1.0,
+  v1.0.0-beta.4 and v1.0.0-rc.1, each into its own directory. It checks each archive's
+  `weft-server` and requires the two layout-2 binaries' `--version` to name their pin. The
+  archive layout is read from `scripts/release/stage.sh` at each tag (`DECISIONS.md`
+  2026-12-23). actionlint 1.7.12 with its bundled shellcheck 0.11.0 found nothing, using
+  CI's pinned image digest. **The job has not run**: the first owner CI run proves it.
+- `docs/upstream/arrow-rs-parquet-60-panics.md` gets a re-check on the pinned 60.2.0. ROB-9's
+  corpus (14,156 mutants) panics 11 times inside the decoder, all caught by `read_parquet`:
+  9 with Report 2's message, 2 with Report 3's, and none with Report 1's or Report 4's.
+  Log: `/mnt/deepmem/Development/weftdb-routine/runs/20261223-082945/parquet-probe.log`.
+
+**Research** (read 2026-12-23).
+- arrow-rs [#12369](https://github.com/apache/arrow-rs/pull/12369) ("fix(parquet): check
+  file reads and metadata length arithmetic", "Closes #6255", part of the
+  [#12325](https://github.com/apache/arrow-rs/issues/12325) hardening audit) merged
+  2026-12-08. It rejects negative data-page offsets, dictionary-page offsets and compressed
+  sizes when the metadata is admitted. The `byte_range` assert itself is still on `main`
+  (`parquet/src/file/metadata/mod.rs:1164`).
+- arrow-rs [#12189](https://github.com/apache/arrow-rs/pull/12189) merged 2026-12-13 and
+  closed [#12129](https://github.com/apache/arrow-rs/issues/12129). On `main`, the
+  dictionary slot answers `missing dictionary page for column`
+  (`parquet/src/column/reader/decoder.rs:371`). The `FIXED_LEN_BYTE_ARRAY` twin
+  [#12498](https://github.com/apache/arrow-rs/issues/12498) is still open.
+- [arrow-rs releases](https://github.com/apache/arrow-rs/releases): 60.2.0 (2026-11-21) is the
+  newest, matching crates.io, and `main` is 240 commits past it. Its notes list many
+  "error instead of panic" decoder fixes (e.g.
+  [#12179](https://github.com/apache/arrow-rs/pull/12179),
+  [#12215](https://github.com/apache/arrow-rs/pull/12215)). That fits Report 1 no longer
+  reproducing on 60.2.0.
+- [turso releases](https://github.com/tursodatabase/turso/releases): still no stable release
+  after v0.8.4. The newest is v0.9.0-pre.9 (2026-12-07), so 7.2's SIGKILL sub-item is
+  unchanged. [turso#13728](https://github.com/tursodatabase/turso/pull/13728), the `Busy`
+  mapping for #13522, was **closed unmerged** on 2026-12-21 by the project's Autofixer bot
+  (blocking review findings, no reply for 7 days), and #13522 remains open. #12714 and #7486
+  are still open.
+
+**Next (tomorrow).** Bump arrow/parquet as soon as a release after 60.2.0 ships, mirror
+`weft-xbench`'s `=` pins (`DECISIONS.md` 2026-12-05 #1027 entry), and re-run the probe,
+which should report zero contained panics. FRE-18's last sub-item is the owner's next CI run.
+After that, the routine's next candidate is Phase 22 B-conn (#358). That one wants the owner's
+word first, because it adds a public trait while the rc surface is frozen, even though
+`docs/stability.md` freezes only the wire API and layout 2.

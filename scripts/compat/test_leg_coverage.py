@@ -132,8 +132,8 @@ UNEXECUTABLE_LEGS: dict[str, dict[str, str]] = {
             "through its environment and its HTTP endpoints rather than through a flag. The "
             "second is a pinned release whose binaries can read the current layout: "
             "v0.1.0's cannot, and the layout-2 pin `compat/releases.toml` now carries "
-            "(v1.0.0-beta.4, fixture set `compat/fixtures/v1.0.0-beta.4`) has no fetched "
-            "archive in CI yet. "
+            "(v1.0.0-beta.4, fixture set `compat/fixtures/v1.0.0-beta.4`) has its archive "
+            "fetched in CI but no leg that runs it against a store. "
             "`scripts/compat/test_releases.py` pins what the fetch command guarantees (a "
             "digest that does not match, an asset the pin does not carry, a tar member that "
             "tries to escape the destination); `UPGRADING.md` states the same absence for the "
@@ -151,9 +151,9 @@ UNEXECUTABLE_LEGS: dict[str, dict[str, str]] = {
         "binary": (
             "nothing runs the released v1.0.0-beta.4 `weft-server` against the candidate's "
             "store. The `pinned release archives` job in `.github/workflows/ci.yml` fetches "
-            "v0.1.0's archive only, and `scripts/compat/make-layout2-fixtures.sh` runs a "
-            "server built from the tag to write the fixture set, not the published archive "
-            "against a new store."
+            "its archive, checks the digest and asks the binary for `--version`, and stops "
+            "there; `scripts/compat/make-layout2-fixtures.sh` runs a server built from the "
+            "tag to write the fixture set, not the published archive against a new store."
         ),
     },
     "1.0.0-rc.1": {
@@ -167,7 +167,8 @@ UNEXECUTABLE_LEGS: dict[str, dict[str, str]] = {
         "binary": (
             "nothing runs the released v1.0.0-rc.1 `weft-server` against the candidate's "
             "store. The `pinned release archives` job in `.github/workflows/ci.yml` fetches "
-            "v0.1.0's archive only; the published rc.1 archive's binary wrote the fixture "
+            "its archive, checks the digest and asks the binary for `--version`, and stops "
+            "there; the published rc.1 archive's binary wrote the fixture "
             "set in `compat/fixtures/v1.0.0-rc.1` once, and no CI leg re-runs it against a "
             "new store."
         ),
