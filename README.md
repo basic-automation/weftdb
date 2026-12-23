@@ -11,7 +11,7 @@
 [![CI](https://github.com/basic-automation/weftdb/actions/workflows/ci.yml/badge.svg)](https://github.com/basic-automation/weftdb/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue.svg)
-![Status](https://img.shields.io/badge/status-pre--beta-orange.svg)
+![Status](https://img.shields.io/badge/status-1.0.0--rc.1-blue.svg)
 
 Sensors drop out. Markets trade in bursts. Devices upload in batches after hours offline.
 Most time-series databases expect a steady cadence, so when you ask for a value between two
@@ -69,8 +69,8 @@ cargo build --release -p weft-server
 
 ```toml
 [dependencies]
-weftdb = "0.2"              # store, query and interpolate
-weft-orchestration = "0.2"  # the analytics pipeline
+weftdb = "0.4"              # store, query and interpolate
+weft-orchestration = "0.4"  # the analytics pipeline
 splimes = "1"               # the interpolation engine on its own
 ```
 
@@ -83,7 +83,7 @@ published image yet. See [Running in a container](docs/reference.md#running-in-a
 
 ```bash
 WEFT_SEGMENT_STORE_ROOT=./store weft-server
-# weft-server v1.0.0-beta.4 listening on http://127.0.0.1:8080
+# weft-server v1.0.0-rc.1 listening on http://127.0.0.1:8080
 ```
 
 It listens on localhost only by default. `WEFT_SEGMENT_STORE_ROOT` is where your data is
@@ -164,7 +164,7 @@ The [HTTP API reference](docs/reference.md#http-api) lists every endpoint.
 
 **Not a good fit, today:**
 
-- **production systems that need a hardened, reviewed database.** WeftDB is pre-beta. It has
+- **production systems that need a hardened, reviewed database.** WeftDB is at release-candidate stage. It has
   TLS and API keys with roles and a fsynced audit log, but no security review yet;
 - **generic analytics over wide tables:** use ClickHouse or DuckDB;
 - **regular, gap-free data:** if you never need values between samples, a conventional
@@ -186,14 +186,15 @@ Run it yourself with `weft-xbench`; see [Benchmarking](docs/reference.md#benchma
 
 ## Status
 
-**v1.0.0-beta.4 is a beta.** APIs, configuration and the on-disk format can still change before
-1.0, and upgrading a store from v0.1.0 is one-way. What works today:
+**v1.0.0-rc.1 is a release candidate.** The wire API and the layout-2 on-disk format are
+frozen for 1.0; CLI, configuration and client surfaces remain experimental. Upgrading a
+store from v0.1.0 is one-way. What works today:
 
 | | |
 |---|---|
 | Interpolation, gap fill, downsampling, HTTP API, Arrow/Parquet | Working, tested, benchmarked |
 | Security: TLS, API keys and roles | Working, with a fsynced audit log; no security review yet |
-| Crash safety | Durable writes and crash recovery; writes are refused (`507`) before they would fill the disk past a reserve; power-loss testing on real hardware still to do |
+| Crash safety | Durable writes and crash recovery; writes are refused (`507`) before they would fill the disk past a reserve; power-loss tested by hard-killing a VM (3/3 runs, no acknowledged rows lost) |
 | Backup and restore | Working, including `weft-server restore` |
 | Binaries, crates, container image | Binaries and crates released; container image built but not published |
 | Client SDKs (Python, R, Rust) | Rust crate on crates.io; Python and R shipped in the tree; not on PyPI or CRAN yet |
