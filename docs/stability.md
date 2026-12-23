@@ -69,17 +69,18 @@ series:
 
 ### Query/ingest wire API
 
-**Status: stable (pre-1.0).** The HTTP routes under `/api/` are the project's primary
+**Status: stable, frozen at v1.0.0-rc.1 (published 2026-12-22).** The HTTP routes under `/api/` are the project's primary
 interface. They are documented in the committed OpenAPI spec, which is generated from the
 real route table and drift-checked in CI. The release-criteria line reads:
 
 > **Release engineering · Public surface declared and frozen**
 > *ROADMAP.md, "1.0 release criteria": a living check for the 1.0 freeze.*
 
-The surface is declared (the OpenAPI spec covers every route) but **not yet frozen**: a
-breaking change between pre-1.0 releases is permitted with a minor version bump. The
-freeze is the 1.0 milestone — before it, treat additions as safe and removals or
-reinterpretations as announced in the changelog.
+The surface is declared (the OpenAPI spec covers every route) and **frozen** as of
+v1.0.0-rc.1: the wire API and storage layout 2 are the frozen surface. A breaking
+change to either now requires a major version bump; additions stay safe. The CLI,
+configuration, clients, Arrow Flight and the Grafana datasource are **experimental**
+into 1.0 and are not part of the freeze.
 
 **Basis:** [`compat/openapi/weftdb.json`](../compat/openapi/weftdb.json) and the drift
 test [`generated_spec_matches_committed_file`](../weft-server/src/openapi.rs), which
@@ -100,9 +101,10 @@ For changes the checker *does* handle, see the rule families above.
 
 ### `weftdb-client` (the Rust SDK, crate directory `weft-client/`)
 
-**Status: stable (pre-1.0).** Every method matches one HTTP route. Breaking changes to
-the Rust API (function signatures, error types, feature flags, MSRV) are announced in the
-changelog and carried in a minor version bump. `f64` is statically refused as a stored
+**Status: experimental into 1.0** (clients are outside the rc.1 freeze). Every method
+matches one HTTP route. Breaking changes to the Rust API (function signatures, error
+types, feature flags, MSRV) are announced in the changelog and carried in a minor
+version bump. `f64` is statically refused as a stored
 value (it does not implement `StoredValue`), and `BigDecimal` is the single lossless
 carrier — both are compile-time guarantees that cannot drift.
 
@@ -136,11 +138,11 @@ for upgrade testing.
 - **Rollback after writes** (PAC-14a, roadmap W9). A store that has been written by a
   newer release cannot yet be opened by an older one. Rollback is unsupported for 1.0:
   a store written by the current layout is not readable by older binaries.
-- **Layout-2 baseline fixtures at rc.1** (FRE-18, roadmap W13). A layout-2 baseline is
-  committed: `compat/fixtures/v1.0.0-beta.4/`, a store the v1.0.0-beta.4 release's own
-  server wrote, which [`tests/compat_layout2.rs`](../weftdb/tests/compat_layout2.rs) opens
-  and reads back exactly. The freeze cut itself, and a set written by the rc.1 release with
-  `scripts/compat/make-layout2-fixtures.sh`, are still in the future.
+- **Layout-2 baseline fixtures at rc.1** (FRE-18) are committed: both
+  `compat/fixtures/v1.0.0-beta.4/` and `compat/fixtures/v1.0.0-rc.1/` — the latter
+  written by the published rc.1 release archive's own `weft-server` — which
+  [`tests/compat_layout2.rs`](../weftdb/tests/compat_layout2.rs) opens and reads back
+  exactly. Layout 2 is frozen with the wire API as of rc.1 (2026-12-22).
 
 ### CLI (`weft-server`)
 
@@ -210,8 +212,8 @@ The compatibility suite lives in two places:
    artifact instead of being trusted. Neither job runs the old binary. The leg that would is
    the absence the gate reports, and it needs a store to point that binary at and a pin whose
    binaries can read the current layout. The leg that does run as code is the upgrade path:
-   from layout 1 in `tests/compat_v010.rs`, and from the layout-2 v1.0.0-beta.4 release in
-   `tests/compat_layout2.rs`.
+   from layout 1 in `tests/compat_v010.rs`, and from the layout-2 v1.0.0-beta.4 and
+   v1.0.0-rc.1 releases in `tests/compat_layout2.rs`.
 
    Since [FRE-16](https://github.com/basic-automation/weftdb/issues/FRE-16), a
    dedicated gate (`scripts/compat/test_leg_coverage.py`) refuses to let a pin declare
@@ -225,10 +227,11 @@ The compatibility suite lives in two places:
 
 **What the suite covers today:**
 - Forward migration: a v0.1.0 store opens and is readable on the current build.
-- Layout-2 baseline: a store the v1.0.0-beta.4 release wrote (overlapping batches, a
-  reconciled and a squashed aspect, nulls in a scaled column, three tagged series) opens
-  without a migration and answers every read that release's server recorded, before and
-  after the current build writes to it (`tests/compat_layout2.rs`).
+- Layout-2 baselines: stores the v1.0.0-beta.4 and v1.0.0-rc.1 releases wrote
+  (overlapping batches, a reconciled and a squashed aspect, nulls in a scaled column,
+  three tagged series) open without a migration and answer every read those releases'
+  servers recorded, before and after the current build writes to them
+  (`tests/compat_layout2.rs`).
 - Idempotent migration: re-opening a migrated store produces the same reads.
 - Fixture integrity: no committed fixture drifts from what its release wrote.
 
@@ -236,8 +239,6 @@ The compatibility suite lives in two places:
 - Rollback after writes (PAC-14a). Rollback is unsupported for 1.0: a store written
   by the current layout is not readable by older binaries.
 - Binary compatibility. Explicitly unsupported for 1.0.
-- A layout-2 fixture set written by the rc.1 release (FRE-18, W13); the baseline today
-  is v1.0.0-beta.4's.
 
 ---
 
@@ -271,7 +272,6 @@ stability promise for:
 | Arrow Flight | `docs/reference.md` marks it **experimental** | No compat test, no version marker |
 | Grafana datasource | `docs/reference.md` marks it **experimental** | No compat test, no version marker |
 | Rollback after writes | ROADMAP W9: PAC-14a | Rollback is unsupported for 1.0 — a store written by the current layout is not readable by older binaries |
-| Layout-2 baseline fixture | ROADMAP W13: FRE-18 | No freeze cut has been made; the committed layout-2 set (`compat/fixtures/v1.0.0-beta.4`) is a beta's, not rc.1's |
 | Binary compatibility | ROADMAP "Compatibility tests" | Binary compatibility is explicitly unsupported for 1.0 |
 | Configuration schema | ROADMAP W8: PAC-5a | Version marker and name-coverage checker exist (PAC-5a). No formal JSON Schema / CUE that validates value shapes, types, or ranges across releases. |
 

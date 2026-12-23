@@ -1,0 +1,33 @@
+{
+    "dir": "<work>/backups/<label>",
+    "databases": [
+        {
+            "name": "segment_index.db",
+            "tables": 10,
+            "rows": 55,
+            "bytes": 98304
+        },
+        {
+            "name": "metadata.db",
+            "tables": 2,
+            "rows": 0,
+            "bytes": 24576
+        },
+        {
+            "name": "aspect_catalog.db",
+            "tables": 1,
+            "rows": 4,
+            "bytes": 16384
+        },
+        {
+            "name": "catalog.db",
+            "tables": 2,
+            "rows": 2,
+            "bytes": 24576
+        }
+    ],
+    "total_rows": 61,
+    "total_bytes": 163840,
+    "verify": "source",
+    "duration_ms": 19
+}

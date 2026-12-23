@@ -1,0 +1,30 @@
+{
+    "aspects": [
+        {
+            "name": "cpu",
+            "physical_type": "scaled_i64",
+            "scale": 2,
+            "value_tolerance": "0",
+            "timestamp_unit": "seconds"
+        },
+        {
+            "name": "flow",
+            "physical_type": "f64",
+            "value_tolerance": "0",
+            "timestamp_unit": "seconds"
+        },
+        {
+            "name": "price",
+            "physical_type": "scaled_i64",
+            "scale": 4,
+            "value_tolerance": "0",
+            "timestamp_unit": "seconds"
+        },
+        {
+            "name": "temp",
+            "physical_type": "f64",
+            "value_tolerance": "0",
+            "timestamp_unit": "seconds"
+        }
+    ]
+}

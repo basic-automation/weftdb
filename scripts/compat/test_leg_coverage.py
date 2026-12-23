@@ -83,6 +83,15 @@ LEG_RUNNERS: dict[str, dict[str, list[str]]] = {
             "weftdb/tests/compat_layout2.rs::this_build_writes_beside_a_layout2_release_store_and_keeps_its_reads",
         ],
     },
+    "1.0.0-rc.1": {
+        # The frozen surface's layout-2 baseline (FRE-18): open the store the published
+        # rc.1 archive's server wrote, replay every read it answered, and keep them after
+        # this build writes beside them. Same gate as beta.4's, over both sets.
+        "upgrade": [
+            "weftdb/tests/compat_layout2.rs::a_layout2_release_store_opens_and_reads_what_the_release_answered",
+            "weftdb/tests/compat_layout2.rs::this_build_writes_beside_a_layout2_release_store_and_keeps_its_reads",
+        ],
+    },
 }
 
 # A leg CI covers with a stand-in. The stand-in is named like a runner; `replaces` states
@@ -145,6 +154,22 @@ UNEXECUTABLE_LEGS: dict[str, dict[str, str]] = {
             "v0.1.0's archive only, and `scripts/compat/make-layout2-fixtures.sh` runs a "
             "server built from the tag to write the fixture set, not the published archive "
             "against a new store."
+        ),
+    },
+    "1.0.0-rc.1": {
+        "rollback": (
+            "nothing points the v1.0.0-rc.1 binary at a store the candidate wrote. "
+            "`UPGRADING.md` declares rollback after writes unsupported for 1.0, and the only "
+            "stand-in, the marker tamper in `weftdb/tests/compat_v010.rs`, is v0.1.0's; the "
+            "layout-2 baseline in `compat/fixtures/v1.0.0-rc.1` is read forward by "
+            "`weftdb/tests/compat_layout2.rs` and never backward."
+        ),
+        "binary": (
+            "nothing runs the released v1.0.0-rc.1 `weft-server` against the candidate's "
+            "store. The `pinned release archives` job in `.github/workflows/ci.yml` fetches "
+            "v0.1.0's archive only; the published rc.1 archive's binary wrote the fixture "
+            "set in `compat/fixtures/v1.0.0-rc.1` once, and no CI leg re-runs it against a "
+            "new store."
         ),
     },
 }

@@ -73,3 +73,19 @@ legs = ["upgrade"]
 "weftdb-v1.0.0-beta.4-x86_64-apple-darwin.tar.gz" = "56032d74c8eb10786dc6d480f812fc4cbc86f5effb2f615d5bb5e7a905efb0ae"
 "weftdb-v1.0.0-beta.4-x86_64-pc-windows-msvc.zip" = "bf332121cba5275d5d23fbedaebf748991d71fa6b45825ba4b8435d572b0c4ae"
 "weftdb-v1.0.0-beta.4-x86_64-unknown-linux-gnu.tar.gz" = "6d79d15cbf257d0c666648f0c1a87f791b6afe3cccf449f7bf52722d690910c7"
+
+[[release]]
+version = "1.0.0-rc.1"
+tag = "v1.0.0-rc.1"
+commit = "2b6e11804168235bacdae3913595aafc740398df"
+published_at = "2026-12-22T08:21:53-06:00"
+binaries = true
+crates_io = false
+legs = ["upgrade"]
+
+[release.assets]
+"weftdb-v1.0.0-rc.1-aarch64-apple-darwin.tar.gz" = "3c99a9448f1347b606b4a89eac3d2fa9ce529250b7ffc877ceb283f9ec42d688"
+"weftdb-v1.0.0-rc.1-aarch64-unknown-linux-gnu.tar.gz" = "a9323ffe6f191d9c9924978aa06cfcde46d2f45caabfddafdca061007e95d516"
+"weftdb-v1.0.0-rc.1-x86_64-apple-darwin.tar.gz" = "90afcda1ae8f14413b1e6cfe88c73addb134db62cdf02e735394f6951900b7d5"
+"weftdb-v1.0.0-rc.1-x86_64-pc-windows-msvc.zip" = "96c21442b5a0ff2c958c13fc0d7d0782983c2edc6cc53878732a45c62987f9ef"
+"weftdb-v1.0.0-rc.1-x86_64-unknown-linux-gnu.tar.gz" = "9008398c8ffd37fda57ffb086b287a31fc1f3198bfcbc1ab9281a3950247dbc1"
