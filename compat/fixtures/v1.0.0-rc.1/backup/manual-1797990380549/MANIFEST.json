@@ -1,0 +1,52 @@
+{
+  "format": "weftdb-control-plane-backup/1",
+  "created_ms": 1797990380569,
+  "files": [
+    {
+      "name": "segment_index.db",
+      "bytes": 98304,
+      "tables": [
+        "aspect_metadata",
+        "aspect_seq",
+        "frame_journal",
+        "ingest_ledger",
+        "segment_changes",
+        "segment_index",
+        "segment_quarantine",
+        "series",
+        "store_meta",
+        "store_migrations"
+      ],
+      "rows": 55
+    },
+    {
+      "name": "metadata.db",
+      "bytes": 24576,
+      "tables": [
+        "aspect_metadata",
+        "legacy_catalog"
+      ],
+      "rows": 0
+    },
+    {
+      "name": "aspect_catalog.db",
+      "bytes": 16384,
+      "tables": [
+        "aspect_schema"
+      ],
+      "rows": 4
+    },
+    {
+      "name": "catalog.db",
+      "bytes": 24576,
+      "tables": [
+        "databases",
+        "subjects"
+      ],
+      "rows": 2
+    }
+  ],
+  "frames": [],
+  "store_format": null,
+  "allocators": []
+}

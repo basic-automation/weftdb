@@ -1,0 +1,1 @@
+{"kind":"weftdb-store","layout_version":2,"min_read_layout":2,"min_write_layout":2,"last_written_layout":2,"migrating_to":null,"applied_through":"0008_upsert_keys","store_uuid":"b24431b0-0e91-47f2-8a39-ba30cff69ae8","scope":{"database":"default","subject":"default"}}

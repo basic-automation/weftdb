@@ -1,0 +1,5 @@
+tag	v1.0.0-rc.1
+commit	2b6e11804168235bacdae3913595aafc740398df
+tag_object	2b6e11804168235bacdae3913595aafc740398df
+version	weft-server 1.0.0-rc.1
+rustc	unknown

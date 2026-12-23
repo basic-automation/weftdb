@@ -13876,3 +13876,24 @@ acceptance parent stays open on the privileged power-loss sibling line.
 **Ambiguous.** The freeze cut could land as another beta (beta.5) with the freeze declared later, or as rc.1 itself. Nothing in the roadmap said which, and the choice changes what the tag promises: an rc declares the public surface frozen.
 
 **Chosen.** The owner directed rc.1 directly on 2026-12-21 ("1.0.0-rc.1 … do it"), with the tag, RC verification (SOA-19, EVI-21, PAC-18 dress rehearsal), release notes and EVI-22 to follow in sequence. This cut bumps weft-server beta.4 → 1.0.0-rc.1 and weftdb 0.4.4 → 0.4.5, the only library crate changed since beta.4; per the owner's standing rule the crate publishes to crates.io before the GitHub release. The freeze locks the wire API and layout 2; CLI, config, clients, Flight and Grafana stay experimental into 1.0. The rc.1 layout-2 fixture set and pin land after the tag, when the released binary exists to write them.
+
+## 2026-12-22 — The rc.1 fixture set is written by the published release archive's binary (FRE-18)
+
+**Ambiguous.** The beta.4 set was written by a `weft-server` built from its tag, because
+that was the release's code available before the freeze. For rc.1 both a tag build and
+the published release archive exist; the roadmap line said only "the same set written by
+the rc.1 release".
+
+**Chosen.** The published archive's own binary wrote `compat/fixtures/v1.0.0-rc.1/`
+(`scripts/compat/make-layout2-fixtures.sh --tag v1.0.0-rc.1`, tag at `2b6e1180`,
+release published 2026-12-22). That is the artifact users run, so the gate proves the
+shipped bytes' store opens on this build, not merely the tagged source's. The release
+is pinned in `compat/releases.toml` with the `upgrade` leg (`releases.py verify`
+passes, three pins), and `weftdb/tests/compat_layout2.rs` now replays both fixture
+sets — beta.4 stays as the older layout-2 baseline beside rc.1, the way v0.1.0 stays
+beside both. `docs/stability.md` flips to match: wire API and layout 2 frozen at rc.1;
+CLI, config, clients, Flight and Grafana experimental into 1.0.
+
+**Left open.** FRE-18's CI child stays unticked: the `pinned release archives` job
+still fetches only v0.1.0, so the beta.4 and rc.1 pins' digests are not yet checked
+against the published bytes on every PR. That is a workflow edit, taken separately.
