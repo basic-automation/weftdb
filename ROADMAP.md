@@ -207,7 +207,7 @@ The changes up to this point ship first as **v0.4.0** (breaking weftdb API chang
 - [x] Every performance claim in the README links to a benchmark artifact
 - [x] Upgrade procedure exercised against the pinned previous release (v0.1.0, layout 1 → 2); rollback-after-writes is a documented non-goal for 1.0 (FRE-16)
 - [ ] Write or approve the 1.0 release notes and upgrade notes before the cut *(owner)*
-- [ ] **EVI-22** README 1.0 project status, badge and versions
+- [x] **EVI-22** README 1.0 project status, badge and versions *(2026-12-22: badge, version strings and Status section moved to rc.1; Phase 21 table/badge flip to 1.0 remains at the cut)*
 
 ## Phase 21 — 1.0.0 (was W15)
 
