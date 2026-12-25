@@ -1771,6 +1771,8 @@ word first, because it adds a public trait while the rc surface is frozen, even 
 - `get_correlation`, `fetch_correlation_by_id` and `load_all_correlations` do the same on a new per-aspect `correlations_guard_{aspect}` key. The four correlation writers (`update_correlation`, `update_correlations`, `remove_correlation`, `remove_correlations`) move it after their commit.
 - `remove_correlation` now drops the cached copy. Before, a by-id read after a removal returned the removed correlation (`a_removed_correlation_is_not_read_from_the_cache`, red before this change).
 
+- Second increment: `update_correlation` and `update_correlations` take the guard's generation before their transaction and cache their copy through `DatabaseCache::replace_if_guard_generation`, which drops the key if another writer moved the guard meanwhile. That closes two writers of one correlation caching out of commit order, again with no per-id entry. `racing_updates_of_one_correlation_do_not_cache_the_older_version` races two updates per round. Against the old writer step it failed 1 of 3 runs, with 1 stale entry in about 1,280 rounds (`mutant-writer.log`). The race is real but rare, and the test is a weak detector of it.
+
 **Evidence.** The two race tests pass with the guard. Against a plain-`store` mutant they each fail 3 of 3 runs: the pattern test with 8, 35 and 28 stale cache entries per 3 s run, and the correlation test with 1, 2 and 5. Logs: `/mnt/deepmem/Development/weftdb-routine/runs/20261225-025757/` (`mutant-pattern.log`, `mutant-correlation.log`, `t2.log`).
 
 **Research** (read 2026-12-25).
@@ -1778,5 +1780,5 @@ word first, because it adds a public trait while the rc surface is frozen, even 
 - turso (GitHub API): still no stable release after v0.8.4. The newest is v0.9.0-pre.9 (2026-12-07). #12714 and #7486 are open, unchanged since 12-08. #13522 is open. [turso#14258](https://github.com/tursodatabase/turso/pull/14258), opened 2026-12-23 and not merged, fixes an MVCC statement compiled against the shared newest schema instead of the transaction snapshot's schema, which surfaces as `Database schema changed`. This run did not check whether any WeftDB path changes a schema while another connection's `BEGIN CONCURRENT` is open, so it adds no roadmap item. It is worth checking on the next turso bump.
 - crates.io: `arrow` and `parquet` are still at 60.2.0 (2026-11-21), so the Phase 12 re-probe stays waiting.
 
-**Next (tomorrow).** The new `[ ]` under the MVCC line covers two writers caching the same correlation out of order, at a per-id cost. It is cheap to build but owner-shaped, for the same reason the 12-17 entry was. Site 4 (the retire-vs-copied-occurrence read) is still rated hard. Bump arrow/parquet when a release after 60.2.0 ships. Otherwise, the next routine candidate is reconciling B-resilience's stale line once #984's freeze question is answered.
+**Next (tomorrow).** Site 4 (the retire-vs-copied-occurrence read) is still rated hard. Bump arrow/parquet when a release after 60.2.0 ships. Otherwise, the next routine candidate is reconciling B-resilience's stale line once #984's freeze question is answered.
 
