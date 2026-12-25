@@ -1769,9 +1769,13 @@ impl Inputs for Database {
 
 			Self::commit_concurrent(&conn).await?;
 
-			// Update the cache with the new correlation data
+			// Update the cache with the new correlation data. Moving the guard first keeps a
+			// reader whose snapshot predates this commit from caching over it.
 			let cache_key = format!("correlation_{}_{}", aspect_id.as_uuid(), correlation.id().to_uuid());
-			self.cache.lock().await.store(&cache_key, correlation.clone()).await;
+			let cache = self.cache.lock().await;
+			cache.invalidate_generation(&Self::correlations_cache_guard_key(aspect_id)).await;
+			cache.store(&cache_key, correlation.clone()).await;
+			drop(cache);
 
 			if measurement_audit_enabled() {
 				let log = format!("Updated correlation '{}' for aspect {}", correlation.id(), aspect_id);
@@ -1853,10 +1857,13 @@ impl Inputs for Database {
 
 			Self::commit_concurrent(&conn).await?;
 
+			let cache = self.cache.lock().await;
+			cache.invalidate_generation(&Self::correlations_cache_guard_key(aspect_id)).await;
 			for correlation in &unique {
 				let cache_key = format!("correlation_{}_{}", aspect_id.as_uuid(), correlation.id().to_uuid());
-				self.cache.lock().await.store(&cache_key, (*correlation).clone()).await;
+				cache.store(&cache_key, (*correlation).clone()).await;
 			}
+			drop(cache);
 
 			if measurement_audit_enabled() {
 				let log = format!("Updated {} correlations for aspect {aspect_id}", unique.len());
@@ -1905,6 +1912,11 @@ impl Inputs for Database {
 			}
 
 			Self::commit_concurrent(&conn).await?;
+			// A cached copy would still answer a read of the removed correlation.
+			let cache = self.cache.lock().await;
+			cache.invalidate_generation(&Self::correlations_cache_guard_key(aspect_id)).await;
+			cache.invalidate(&format!("correlation_{}_{}", aspect_id.as_uuid(), correlation_id.to_uuid())).await;
+			drop(cache);
 			let log = format!("Removed correlation {correlation_id} for aspect {aspect_id}");
 			let _ = self.record_transaction(&log).await?;
 			Ok(TxId::new())
@@ -1940,10 +1952,13 @@ impl Inputs for Database {
 			}
 
 			Self::commit_concurrent(&conn).await?;
+			let cache = self.cache.lock().await;
+			cache.invalidate_generation(&Self::correlations_cache_guard_key(aspect_id)).await;
 			for correlation_id in correlation_ids {
 				let cache_key = format!("correlation_{}_{}", aspect_id.as_uuid(), correlation_id.to_uuid());
-				self.cache.lock().await.invalidate(&cache_key).await;
+				cache.invalidate(&cache_key).await;
 			}
+			drop(cache);
 			let log = format!("Removed {} correlations for aspect {aspect_id}", correlation_ids.len());
 			let _ = self.record_transaction(&log).await?;
 			Ok(TxId::new())
