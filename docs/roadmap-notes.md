@@ -1760,3 +1760,23 @@ which should report zero contained panics. FRE-18's last sub-item is the owner's
 After that, the routine's next candidate is Phase 22 B-conn (#358). That one wants the owner's
 word first, because it adds a public trait while the rc surface is frozen, even though
 `docs/stability.md` freezes only the wire API and layout 2.
+
+## 2026-12-25 — Routine: the pattern and correlation caches guarded against stale sets (Phase 22, MVCC)
+
+**Why this item.** Phases 12–18 hold nothing the routine can work. What is open there is owner-gated, deferred past 1.0 (SEAL-IDEM's lost-write half), waiting on an arrow/parquet release after 60.2.0 (still none on crates.io today), or waiting on the owner's next CI run (FRE-18's archives job). Phase 19 does not fit the routine. SOA-19 is an 8 h soak, PAC-18's legs are workflow dispatches, and EVI-21 needs a quiet box, while the 1-minute load here was 16–34 on 16 cores. Phases 20–21 are the owner's. In Phase 22, B-conn wants the owner's word under the rc freeze. B-resilience's two open clauses are parked under Needs human (#984), and its line is stale: #984a, #984b and #985 have landed since the audit, so it needs a reconcile once #984 is decided. The open PR list was empty, and no branch or worktree names the cache guard.
+
+**What landed.**
+- `DatabaseCache::store_if_guard_generation(guard_key, generation, cache_key, value)` (`weftdb/src/types/cache.rs`): a store that one guard key's generation gates, so a family of ids shares one generation entry.
+- `get_dictionary_pattern` takes the generation of the dictionary's list key before its transaction and caches through the guard. Every save already moves that key after its commit.
+- `get_correlation`, `fetch_correlation_by_id` and `load_all_correlations` do the same on a new per-aspect `correlations_guard_{aspect}` key. The four correlation writers (`update_correlation`, `update_correlations`, `remove_correlation`, `remove_correlations`) move it after their commit.
+- `remove_correlation` now drops the cached copy. Before, a by-id read after a removal returned the removed correlation (`a_removed_correlation_is_not_read_from_the_cache`, red before this change).
+
+**Evidence.** The two race tests pass with the guard. Against a plain-`store` mutant they each fail 3 of 3 runs: the pattern test with 8, 35 and 28 stale cache entries per 3 s run, and the correlation test with 1, 2 and 5. Logs: `/mnt/deepmem/Development/weftdb-routine/runs/20261225-025757/` (`mutant-pattern.log`, `mutant-correlation.log`, `t2.log`).
+
+**Research** (read 2026-12-25).
+- Nishtala et al., [Scaling Memcache at Facebook](https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf), NSDI 2013, §3.2.1 "Leases". A miss returns a 64-bit token bound to the key, and the set is refused if a delete has invalidated the token since. That is the "stale set" this run fixed. The same token, rate-limited to one per key every 10 s, cut a thundering-herd key set's peak database rate from 17K/s to 1.3K/s. WeftDB's guard is that token scoped to a family (a dictionary, an aspect), which trades extra misses for bounded state. Rate-limiting the guard's misses (the herd half) is not done here. Nothing measured says the dictionary read needs it.
+- turso (GitHub API): still no stable release after v0.8.4. The newest is v0.9.0-pre.9 (2026-12-07). #12714 and #7486 are open, unchanged since 12-08. #13522 is open. [turso#14258](https://github.com/tursodatabase/turso/pull/14258), opened 2026-12-23 and not merged, fixes an MVCC statement compiled against the shared newest schema instead of the transaction snapshot's schema, which surfaces as `Database schema changed`. This run did not check whether any WeftDB path changes a schema while another connection's `BEGIN CONCURRENT` is open, so it adds no roadmap item. It is worth checking on the next turso bump.
+- crates.io: `arrow` and `parquet` are still at 60.2.0 (2026-11-21), so the Phase 12 re-probe stays waiting.
+
+**Next (tomorrow).** The new `[ ]` under the MVCC line covers two writers caching the same correlation out of order, at a per-id cost. It is cheap to build but owner-shaped, for the same reason the 12-17 entry was. Site 4 (the retire-vs-copied-occurrence read) is still rated hard. Bump arrow/parquet when a release after 60.2.0 ships. Otherwise, the next routine candidate is reconciling B-resilience's stale line once #984's freeze question is answered.
+
