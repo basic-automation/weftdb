@@ -3291,6 +3291,66 @@ mod tests {
 			Ok(())
 		}
 
+		/// Two `update_correlation`s of the same correlation, raced in rounds: once both
+		/// return, the shared cache holds what the table holds or nothing. Each writer caches
+		/// its own copy after its commit, so without the guard the two stores could land in
+		/// the reverse of the commit order and leave the older version cached.
+		#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+		#[serial_test::serial]
+		async fn racing_updates_of_one_correlation_do_not_cache_the_older_version() -> anyhow::Result<()> {
+			use std::sync::Arc;
+
+			crate::types::database::config::use_temp_data_dir();
+			let name = format!("correlation_writer_race_{}", uuid::Uuid::new_v4().simple());
+			let db = Arc::new(Database::new(&name).await?);
+			let subject_id = db.observe_subject("s").await?.id();
+			let aspect_id = db.track_aspect(&subject_id, "a", &splimes::Resolution::Seconds, None).await?.id();
+			let keys = CorrelationKeys { dictionary_id: DictionaryId::from_uuid(uuid::Uuid::new_v4()), subject_id, aspect_id, pattern_id: PatternID::from_uuid(uuid::Uuid::new_v4()), event_id: EventID::from_uuid(uuid::Uuid::new_v4()) };
+			let id = CorrelationID::from_uuid(uuid::Uuid::new_v4());
+			db.insert_correlation(&aspect_id, &version(&id, &keys, 1)).await?;
+			let mut handle = db.get_aspect(&aspect_id).await?;
+			let (corr_db, corr_path) = (handle.correlations().await?, handle.correlations_path());
+			drop(handle);
+			let cache_key = format!("correlation_{}_{}", aspect_id.as_uuid(), id.to_uuid());
+
+			let (mut rounds, mut cached_rounds, mut stale) = (0_i64, 0_u64, Vec::<String>::new());
+			let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+			while std::time::Instant::now() < until {
+				rounds += 1;
+				let race = |k: i64| {
+					let (db, id, keys) = (Arc::clone(&db), id.clone(), keys.clone());
+					tokio::spawn(async move {
+						let mut attempts = 0;
+						while let Err(e) = db.update_correlation(&aspect_id, &version(&id, &keys, k)).await {
+							attempts += 1;
+							anyhow::ensure!(attempts < 50, "version {k} failed {attempts} times: {e:#}");
+						}
+						Ok::<_, anyhow::Error>(())
+					})
+				};
+				let (a, b) = (race(2 * rounds), race(2 * rounds + 1));
+				a.await??;
+				b.await??;
+				let fresh = Arc::new(tokio::sync::Mutex::new(cache::DatabaseCache::new()));
+				let stored = Database::fetch_correlation_by_id(&corr_db, &corr_path, &fresh, &aspect_id, &id).await?;
+				drop(fresh);
+				let cached = db.cache.lock().await.get::<Correlation>(&cache_key).await;
+				if let Some(cached) = cached {
+					cached_rounds += 1;
+					if cached != stored {
+						stale.push(format!("round {rounds}: the table holds distance {:?}, the cache {:?}", stored.average_distance().map(|d| d.value().clone()), cached.average_distance().map(|d| d.value().clone())));
+					}
+				}
+			}
+			println!("rounds={rounds} cached_rounds={cached_rounds} stale={}", stale.len());
+			assert!(rounds > 0 && cached_rounds > 0, "no round left a copy cached");
+			assert!(stale.is_empty(), "{} of {rounds} rounds left an older version cached:\n{}", stale.len(), stale[..stale.len().min(20)].join("\n"));
+			drop(corr_db);
+			db.close().await?;
+			drop(db);
+			Ok(())
+		}
+
 		/// tursodatabase/turso#12714's shape on the unprocessed-event tables. Storing an event
 		/// inserts its row and its manifestations in one transaction, removing it deletes
 		/// both in one transaction, and [`Database::get_unprocessed_event`] reads both in one

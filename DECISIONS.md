@@ -13925,5 +13925,7 @@ that the archives unpack as `stage.sh` says. The ROADMAP sub-item stays open on 
 
 **Also fixed.** `remove_correlation` committed the delete and never touched the cache, so a by-id read returned the removed correlation until its TTL. It now drops the entry. `remove_correlations` (plural) already did.
 
-**Left open.** Two writers updating the *same* correlation concurrently each store their own copy after their commit. Those two stores can land in the reverse of the commit order. Closing that needs a per-id `replace_if_generation`, which is the per-id cost this entry avoids. It is a `[ ]` under the ROADMAP item. The `pattern_{id}` cache key is not scoped by dictionary, so a pattern id stored in two dictionaries would share one cached copy. Nothing found here does that, and it is not changed.
+**Writers too, same run.** Two writers updating the *same* correlation each stored their own copy after their commit, and the stores could land in the reverse of the commit order. That is closed on the same guard, not with a per-id generation. A writer takes the guard's generation before its transaction and calls `replace_if_guard_generation` after its commit. It caches its copy only if no other writer moved the guard in between; otherwise it drops the key. Whichever writer reaches that step last stores only if every other writer finished before it began, so its copy is the newest. The cost is a miss: in the race test only 44–121 of about 400 raced rounds ended with a copy cached.
+
+**Left open.** The `pattern_{id}` cache key is not scoped by dictionary, so a pattern id stored in two dictionaries would share one cached copy. Nothing found here does that, and it is not changed.
 

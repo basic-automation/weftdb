@@ -21,6 +21,11 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
   save. Each read now takes a guard generation before its transaction (the dictionary's for a
   pattern, the aspect's for a correlation) and caches only if no save moved it meanwhile. The
   guard is one entry per dictionary or aspect, not one per id.
+- **Two concurrent updates of one correlation no longer leave the older version cached.**
+  `update_correlation` and `update_correlations` stored their own copy after the commit, so
+  two writers' stores could land in the reverse of their commit order. A writer now caches
+  its copy only if no other correlation writer of the aspect moved the guard since its
+  transaction began. Otherwise it drops the entry and the next read goes to the table.
 
 ## [1.0.0-rc.1] - 2026-12-21
 

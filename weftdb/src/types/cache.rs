@@ -542,6 +542,32 @@ impl DatabaseCache {
 		true
 	}
 
+	/// A writer's [`invalidate_generation`](Self::invalidate_generation) of `guard_key`
+	/// that also caches the values it committed, when it can vouch for them: `entries` are
+	/// stored only if no other writer moved the guard since this writer took `generation`
+	/// (before its transaction), and otherwise each of their keys is dropped. Either way
+	/// the guard moves on. The last writer to reach this step stores only if every other
+	/// writer reached it before this one began, so its commit is the newest, and a writer
+	/// that committed earlier but reaches it later finds the guard moved and drops the
+	/// key instead of caching over a newer copy. Returns whether `entries` were stored.
+	pub async fn replace_if_guard_generation<T: Cacheable>(&self, guard_key: &str, generation: u64, entries: Vec<(String, T)>) -> bool {
+		let mut cache = self.cache.write().await;
+		let mut generations = self.generations.write().await;
+		let current = generations.entry(guard_key.to_string()).or_insert(0);
+		let unchanged = *current == generation;
+		*current = current.wrapping_add(1);
+		drop(generations);
+		cache.remove(guard_key);
+		for (cache_key, value) in entries {
+			cache.remove(&cache_key);
+			if unchanged {
+				self.insert(&mut cache, &cache_key, Box::new(value));
+			}
+		}
+		drop(cache);
+		unchanged
+	}
+
 	/// A writer's [`invalidate_generation`](Self::invalidate_generation) that also caches
 	/// the value it committed, when it can vouch for it: `value` is stored only if no
 	/// other writer invalidated `cache_key` since the writer took `generation` (before its
@@ -648,6 +674,20 @@ mod tests {
 		assert!(cache.store_if_guard_generation("family", next, "member_1", "new".to_string()).await, "a reader after the write stores");
 		assert_eq!(cache.get::<String>("member_1").await.as_deref(), Some("new"));
 		assert_eq!(cache.generations.read().await.len(), 1, "the guarded keys took generation entries of their own");
+	}
+
+	/// Two writers to one family: whichever reaches the cache step second, after the
+	/// other moved the guard, drops the key rather than caching its copy.
+	#[tokio::test]
+	async fn a_guarded_writer_caches_only_if_no_other_writer_moved_the_guard() {
+		let cache = DatabaseCache::new();
+		let first = cache.generation("family").await;
+		let second = cache.generation("family").await;
+		assert!(cache.replace_if_guard_generation("family", second, vec![("member".to_string(), "second".to_string())]).await);
+		assert_eq!(cache.get::<String>("member").await.as_deref(), Some("second"));
+		assert!(!cache.replace_if_guard_generation("family", first, vec![("member".to_string(), "first".to_string())]).await, "a writer that raced another cached its copy");
+		assert_eq!(cache.get::<String>("member").await, None, "the late writer left a copy cached");
+		assert_eq!(cache.generation("family").await, first.wrapping_add(2));
 	}
 
 	/// A value that says how heavy it is.
