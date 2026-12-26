@@ -13916,3 +13916,16 @@ thing a `binary` leg needs.
 
 **Not proved here.** The job has not run. Its first run in the owner's phase CI is the proof
 that the archives unpack as `stage.sh` says. The ROADMAP sub-item stays open on that run.
+
+## 2026-12-25 — The pattern and correlation caches get a family guard, not a per-id generation (MVCC-12714)
+
+**Ambiguous.** The Phase 22 sub-item (`DECISIONS.md` 2026-12-17) asked whether `get_dictionary_pattern` and `get_correlation` get a generation guard, and framed the choice as a stale cached copy against one never-pruned `DatabaseCache::generations` entry per id. It left that trade-off to the owner.
+
+**Chosen.** A third shape avoids both sides of the trade-off, so the routine took it rather than leaving the race in place. A read takes the generation of a guard key that covers a family of ids, and caches through the new `store_if_guard_generation` only if that generation has not moved. For a pattern the guard is the dictionary's existing list key (`dictionary_patterns_cache_key`), which every save already moves after its commit (`replace_if_generation` or `invalidate_generation`), so a pattern read costs no new entry. For a correlation it is a new `correlations_guard_{aspect}` key, moved after commit by `update_correlation`, `update_correlations`, `remove_correlation` and `remove_correlations`. That is one entry per aspect. The cost moves elsewhere: a save of any pattern in a dictionary skips the cache store of every read that overlaps it, so that read's next call reads the file again. It never serves a stale value. A dictionary saved in a tight loop sees more misses. That is the same cost the list read already pays. This is memcache's lease idea (Nishtala et al., NSDI 2013, §3.2.1: a token issued on a miss, and a set refused once a delete has invalidated it) with the token scoped to a family instead of one key.
+
+**Also fixed.** `remove_correlation` committed the delete and never touched the cache, so a by-id read returned the removed correlation until its TTL. It now drops the entry. `remove_correlations` (plural) already did.
+
+**Writers too, same run.** Two writers updating the *same* correlation each stored their own copy after their commit, and the stores could land in the reverse of the commit order. That is closed on the same guard, not with a per-id generation. A writer takes the guard's generation before its transaction and calls `replace_if_guard_generation` after its commit. It caches its copy only if no other writer moved the guard in between; otherwise it drops the key. Whichever writer reaches that step last stores only if every other writer finished before it began, so its copy is the newest. The cost is a miss: in the race test only 44–121 of about 400 raced rounds ended with a copy cached.
+
+**Left open.** The `pattern_{id}` cache key is not scoped by dictionary, so a pattern id stored in two dictionaries would share one cached copy. Nothing found here does that, and it is not changed.
+

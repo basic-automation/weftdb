@@ -1718,6 +1718,10 @@ impl Inputs for Database {
 	async fn update_correlation(&self, aspect_id: &AspectId, correlation: &Correlation) -> Result<TxId> {
 		legacy_metadata_write(async move {
 			let tx_id = TxId::new();
+			// Taken before the transaction: the copy is cached after the commit only if no
+			// other correlation writer moved the guard meanwhile (`DECISIONS.md` 2026-12-25).
+			let guard_key = Self::correlations_cache_guard_key(aspect_id);
+			let generation = self.cache.lock().await.generation(&guard_key).await;
 			let mut aspect = self.get_aspect(aspect_id).await?;
 			let db = aspect.correlations().await?;
 			let db_path = aspect.correlations_path();
@@ -1769,9 +1773,10 @@ impl Inputs for Database {
 
 			Self::commit_concurrent(&conn).await?;
 
-			// Update the cache with the new correlation data
+			// Moving the guard keeps a reader whose snapshot predates this commit from
+			// caching over it, and the copy is cached only if no other writer raced this one.
 			let cache_key = format!("correlation_{}_{}", aspect_id.as_uuid(), correlation.id().to_uuid());
-			self.cache.lock().await.store(&cache_key, correlation.clone()).await;
+			self.cache.lock().await.replace_if_guard_generation(&guard_key, generation, vec![(cache_key, correlation.clone())]).await;
 
 			if measurement_audit_enabled() {
 				let log = format!("Updated correlation '{}' for aspect {}", correlation.id(), aspect_id);
@@ -1808,6 +1813,9 @@ impl Inputs for Database {
 		}
 
 		legacy_metadata_write(async move {
+			// As in `update_correlation`: taken before the transaction.
+			let guard_key = Self::correlations_cache_guard_key(aspect_id);
+			let generation = self.cache.lock().await.generation(&guard_key).await;
 			let db = self.get_correlations_db(aspect_id).await?;
 			let db_path = self.get_correlations_db_path(aspect_id).await?;
 			let conn = Self::begin_concurrent(&db, &db_path, Some(self.cache.clone())).await?;
@@ -1853,10 +1861,8 @@ impl Inputs for Database {
 
 			Self::commit_concurrent(&conn).await?;
 
-			for correlation in &unique {
-				let cache_key = format!("correlation_{}_{}", aspect_id.as_uuid(), correlation.id().to_uuid());
-				self.cache.lock().await.store(&cache_key, (*correlation).clone()).await;
-			}
+			let entries = unique.iter().map(|correlation| (format!("correlation_{}_{}", aspect_id.as_uuid(), correlation.id().to_uuid()), (*correlation).clone())).collect();
+			self.cache.lock().await.replace_if_guard_generation(&guard_key, generation, entries).await;
 
 			if measurement_audit_enabled() {
 				let log = format!("Updated {} correlations for aspect {aspect_id}", unique.len());
@@ -1905,6 +1911,11 @@ impl Inputs for Database {
 			}
 
 			Self::commit_concurrent(&conn).await?;
+			// A cached copy would still answer a read of the removed correlation.
+			let cache = self.cache.lock().await;
+			cache.invalidate_generation(&Self::correlations_cache_guard_key(aspect_id)).await;
+			cache.invalidate(&format!("correlation_{}_{}", aspect_id.as_uuid(), correlation_id.to_uuid())).await;
+			drop(cache);
 			let log = format!("Removed correlation {correlation_id} for aspect {aspect_id}");
 			let _ = self.record_transaction(&log).await?;
 			Ok(TxId::new())
@@ -1940,10 +1951,13 @@ impl Inputs for Database {
 			}
 
 			Self::commit_concurrent(&conn).await?;
+			let cache = self.cache.lock().await;
+			cache.invalidate_generation(&Self::correlations_cache_guard_key(aspect_id)).await;
 			for correlation_id in correlation_ids {
 				let cache_key = format!("correlation_{}_{}", aspect_id.as_uuid(), correlation_id.to_uuid());
-				self.cache.lock().await.invalidate(&cache_key).await;
+				cache.invalidate(&cache_key).await;
 			}
+			drop(cache);
 			let log = format!("Removed {} correlations for aspect {aspect_id}", correlation_ids.len());
 			let _ = self.record_transaction(&log).await?;
 			Ok(TxId::new())

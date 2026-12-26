@@ -8,6 +8,25 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A removed correlation is no longer read back from the cache.** `remove_correlation`
+  dropped the rows but not the cached copy, so `get_correlation` after a removal returned the
+  correlation an earlier read had cached, until the entry's TTL. It now drops the entry after
+  its commit, as `remove_correlations` already did.
+- **A pattern or correlation read that overlaps a save no longer caches the older copy.**
+  `get_dictionary_pattern`, `get_correlation` and the correlation list read cached what their
+  snapshot saw with a plain store, so a read that began before a save and finished after it
+  could put the pre-save copy back in the cache over the saved one, until the TTL or the next
+  save. Each read now takes a guard generation before its transaction (the dictionary's for a
+  pattern, the aspect's for a correlation) and caches only if no save moved it meanwhile. The
+  guard is one entry per dictionary or aspect, not one per id.
+- **Two concurrent updates of one correlation no longer leave the older version cached.**
+  `update_correlation` and `update_correlations` stored their own copy after the commit, so
+  two writers' stores could land in the reverse of their commit order. A writer now caches
+  its copy only if no other correlation writer of the aspect moved the guard since its
+  transaction began. Otherwise it drops the entry and the next read goes to the table.
+
 ## [1.0.0-rc.1] - 2026-12-21
 
 ### Fixed

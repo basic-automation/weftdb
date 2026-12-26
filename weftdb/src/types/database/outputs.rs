@@ -804,15 +804,21 @@ impl crate::types::database::traits::outputs::Outputs for Database {
 	}
 
 	async fn get_dictionary_pattern(&self, aspect_id: &AspectId, dictionary_name: &str, pattern_id: &PatternID) -> Result<Pattern> {
-		// Check cache first using aspect_id and batch_id as cache key
 		let cache_key = format!("pattern_{}", pattern_id.as_uuid());
-
-		// Try to get from cache first
-		if let Some(pattern) = self.cache.lock().await.get::<Pattern>(&cache_key).await {
-			return Ok(pattern);
-		}
+		// The dictionary's list key guards its patterns: every save moves its generation
+		// after the commit, so a read whose snapshot predates a save does not cache the
+		// pattern it read over the saved one. The generation is taken before the read's
+		// transaction opens (`DECISIONS.md` 2026-12-25).
+		let guard_key = Self::dictionary_patterns_cache_key(aspect_id, dictionary_name);
+		let generation = {
+			let cache = self.cache.lock().await;
+			if let Some(pattern) = cache.get::<Pattern>(&cache_key).await {
+				return Ok(pattern);
+			}
+			cache.generation(&guard_key).await
+		};
 		let pattern = self.load_dictionary_pattern(aspect_id, dictionary_name, pattern_id).await?;
-		self.cache.lock().await.store(&cache_key, pattern.clone()).await;
+		self.cache.lock().await.store_if_guard_generation(&guard_key, generation, &cache_key, pattern.clone()).await;
 		Ok(pattern)
 	}
 
@@ -827,13 +833,15 @@ impl crate::types::database::traits::outputs::Outputs for Database {
 	//
 
 	async fn get_correlation(&self, aspect_id: &AspectId, correlation_id: &CorrelationID) -> Result<Correlation> {
-		// Check cache first using aspect_id and correlation_id as cache key
 		let cache_key = format!("correlation_{}_{}", aspect_id.as_uuid(), correlation_id.to_uuid());
-
-		// Try to get from cache first
-		if let Some(cached_correlation) = self.cache.lock().await.get::<Correlation>(&cache_key).await {
-			return Ok(cached_correlation);
-		}
+		let guard_key = Self::correlations_cache_guard_key(aspect_id);
+		let generation = {
+			let cache = self.cache.lock().await;
+			if let Some(cached_correlation) = cache.get::<Correlation>(&cache_key).await {
+				return Ok(cached_correlation);
+			}
+			cache.generation(&guard_key).await
+		};
 
 		// Get from database
 		let mut aspect = self.get_aspect(aspect_id).await?;
@@ -857,8 +865,8 @@ impl crate::types::database::traits::outputs::Outputs for Database {
 			let error_rate: HashMap<SignalType, ErrorRate> = Self::load_correlation_error_rates(&conn, &id).await?;
 			let correlation = Correlation::new(Some(id), crate::CorrelationKeys { dictionary_id, subject_id, aspect_id: aspect_id_parsed, pattern_id, event_id }, error_rate, average_distance);
 
-			// Cache the correlation
-			self.cache.lock().await.store(&cache_key, correlation.clone()).await;
+			// Cache the correlation, unless a write committed since `generation` was taken
+			self.cache.lock().await.store_if_guard_generation(&guard_key, generation, &cache_key, correlation.clone()).await;
 			Self::commit_concurrent(&conn).await?;
 			Ok(correlation)
 		} else {
@@ -1534,11 +1542,15 @@ impl Database {
 	/// is checked against.
 	#[cfg(test)]
 	async fn fetch_correlation_by_id(db: &turso::Database, db_path: &str, cache: &std::sync::Arc<tokio::sync::Mutex<cache::DatabaseCache>>, aspect_id: &AspectId, correlation_id: &CorrelationID) -> Result<Correlation> {
-		// Check cache first
 		let cache_key = format!("correlation_{}_{}", aspect_id.as_uuid(), correlation_id.to_uuid());
-		if let Some(cached_correlation) = cache.lock().await.get::<Correlation>(&cache_key).await {
-			return Ok(cached_correlation);
-		}
+		let guard_key = Self::correlations_cache_guard_key(aspect_id);
+		let generation = {
+			let cache = cache.lock().await;
+			if let Some(cached_correlation) = cache.get::<Correlation>(&cache_key).await {
+				return Ok(cached_correlation);
+			}
+			cache.generation(&guard_key).await
+		};
 
 		let conn: cache::Connection = Self::begin_concurrent(db, db_path, Some(cache.clone())).await?;
 
@@ -1558,8 +1570,8 @@ impl Database {
 		let error_rate: HashMap<SignalType, ErrorRate> = Self::load_correlation_error_rates(&conn, &id).await?;
 		let correlation = Correlation::new(Some(id), crate::CorrelationKeys { dictionary_id, subject_id, aspect_id: aspect_id_parsed, pattern_id, event_id }, error_rate, average_distance);
 
-		// Cache the correlation
-		cache.lock().await.store(&cache_key, correlation.clone()).await;
+		// Cache the correlation, unless a write committed since `generation` was taken
+		cache.lock().await.store_if_guard_generation(&guard_key, generation, &cache_key, correlation.clone()).await;
 		Self::commit_concurrent(&conn).await?;
 
 		Ok(correlation)
@@ -1609,6 +1621,8 @@ impl Database {
 	/// correlation already in `cache` is served from it, and one read here is cached, as
 	/// [`fetch_correlation_by_id`](Self::fetch_correlation_by_id) does.
 	async fn load_all_correlations(db: &turso::Database, db_path: &str, cache: &std::sync::Arc<tokio::sync::Mutex<cache::DatabaseCache>>, aspect_id: &AspectId) -> Result<Vec<Result<Correlation>>> {
+		let guard_key = Self::correlations_cache_guard_key(aspect_id);
+		let generation = cache.lock().await.generation(&guard_key).await;
 		let conn: cache::Connection = Self::begin_concurrent(db, db_path, Some(cache.clone())).await?;
 		let loaded = Self::scan_correlation_tables(&conn).await;
 		if loaded.is_err() {
@@ -1644,7 +1658,7 @@ impl Database {
 						Err(e) => Err(e),
 						Ok(error_rate) => {
 							let correlation = Correlation::new(Some(id), crate::CorrelationKeys { dictionary_id, subject_id, aspect_id: aspect_id_parsed, pattern_id, event_id }, error_rate, average_distance);
-							cache.lock().await.store(&cache_key, correlation.clone()).await;
+							cache.lock().await.store_if_guard_generation(&guard_key, generation, &cache_key, correlation.clone()).await;
 							Ok(correlation)
 						}
 					}
@@ -1877,6 +1891,14 @@ impl Database {
 			manifestations.insert(manif_id, manifestation);
 		}
 		Ok(Some(Event::new(Some(id), name_str, Some(description_str), Some(manifestations))))
+	}
+
+	/// The guard key of an aspect's cached correlations: every writer to the aspect's
+	/// correlation tables moves its generation after the commit, and a reader that caches a
+	/// correlation takes it before its transaction opens, so a read whose snapshot predates
+	/// a write does not cache over it. One entry per aspect, not per correlation.
+	pub(crate) fn correlations_cache_guard_key(aspect_id: &AspectId) -> String {
+		format!("correlations_guard_{}", aspect_id.as_uuid())
 	}
 
 	pub(crate) fn dictionary_metadata_cache_key(aspect_id: &AspectId, dictionary_name: &str) -> String {
@@ -2780,6 +2802,71 @@ mod tests {
 			Ok(())
 		}
 
+		/// A read by id ([`Database::get_dictionary_pattern`]) that misses the cache while a
+		/// save commits must not cache the pattern its snapshot saw over the saved one. The
+		/// writer saves the pattern with one more occurrence each time and, before the next
+		/// save, checks that the shared cache holds the last saved form or nothing; readers
+		/// drop the cached copy and read it again through that same cache.
+		#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+		#[serial_test::serial]
+		async fn a_pattern_read_overlapping_a_save_does_not_cache_the_older_form() -> anyhow::Result<()> {
+			use std::sync::{
+				atomic::{AtomicBool, Ordering}, Arc
+			};
+
+			const READERS: usize = 4;
+			let (db, _name, aspect_id) = dictionary("dictionary_cache_race").await?;
+			let id = new_id();
+			db.replace_dictionary_patterns(&aspect_id, "d", &[shaped(aspect_id, id, 0, 1, 3)]).await?;
+			let db = Arc::new(db);
+			let stop = Arc::new(AtomicBool::new(false));
+			let cache_key = format!("pattern_{}", id.as_uuid());
+
+			let writer = {
+				let (db, stop, cache_key) = (Arc::clone(&db), Arc::clone(&stop), cache_key.clone());
+				tokio::spawn(async move {
+					let (mut k, mut stale) = (1_i64, Vec::<String>::new());
+					while !stop.load(Ordering::Relaxed) {
+						let cached = db.cache.lock().await.get::<Pattern>(&cache_key).await;
+						if let Some(cached) = cached.filter(|cached| *cached != shaped(aspect_id, id, 0, k, 3)) {
+							stale.push(format!("saved {k} occurrences, the cache holds {}", cached.occurrences().len()));
+						}
+						k += 1;
+						db.replace_dictionary_patterns(&aspect_id, "d", &[shaped(aspect_id, id, 0, k, 3)]).await?;
+					}
+					Ok::<_, anyhow::Error>((k - 1, stale))
+				})
+			};
+
+			let mut readers = Vec::with_capacity(READERS);
+			for _ in 0..READERS {
+				let (db, stop, cache_key) = (Arc::clone(&db), Arc::clone(&stop), cache_key.clone());
+				readers.push(tokio::spawn(async move {
+					let mut reads = 0_u64;
+					while !stop.load(Ordering::Relaxed) {
+						db.cache.lock().await.invalidate(&cache_key).await;
+						db.get_dictionary_pattern(&aspect_id, "d", &id).await?;
+						reads += 1;
+					}
+					Ok::<_, anyhow::Error>(reads)
+				}));
+			}
+
+			tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+			stop.store(true, Ordering::Relaxed);
+			let (saves, stale) = writer.await??;
+			let mut reads = 0_u64;
+			for task in readers {
+				reads += task.await??;
+			}
+			println!("saves={saves} reads={reads} stale={}", stale.len());
+			assert!(saves > 0 && reads > 0, "the reads did not overlap the saves");
+			assert!(stale.is_empty(), "{} times the cache held an older form than the last save:\n{}", stale.len(), stale[..stale.len().min(20)].join("\n"));
+			db.close().await?;
+			drop(db);
+			Ok(())
+		}
+
 		/// A read sees each dictionary save whole, while other saves commit around it (see
 		/// [`saves_are_seen_whole`]). A short run, for the default suite.
 		#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -3088,6 +3175,177 @@ mod tests {
 				assert_eq!(Database::fetch_correlation_by_id(&corr_db, &corr_path, &fresh, &aspect_id, id).await?, version(id, keys, k), "correlation {id} does not hold its last update");
 			}
 			drop((corr_db, fresh));
+			db.close().await?;
+			drop(db);
+			Ok(())
+		}
+
+		/// `remove_correlation` drops the cached copy: a read by id after the removal finds
+		/// nothing, where it used to return the copy an earlier read cached.
+		#[tokio::test]
+		#[serial_test::serial]
+		async fn a_removed_correlation_is_not_read_from_the_cache() -> anyhow::Result<()> {
+			crate::types::database::config::use_temp_data_dir();
+			let name = format!("correlation_removed_{}", uuid::Uuid::new_v4().simple());
+			let db = Database::new(&name).await?;
+			let subject_id = db.observe_subject("s").await?.id();
+			let aspect_id = db.track_aspect(&subject_id, "a", &splimes::Resolution::Seconds, None).await?.id();
+			let keys = CorrelationKeys { dictionary_id: DictionaryId::from_uuid(uuid::Uuid::new_v4()), subject_id, aspect_id, pattern_id: PatternID::from_uuid(uuid::Uuid::new_v4()), event_id: EventID::from_uuid(uuid::Uuid::new_v4()) };
+			let id = CorrelationID::from_uuid(uuid::Uuid::new_v4());
+			db.insert_correlation(&aspect_id, &version(&id, &keys, 1)).await?;
+			assert_eq!(db.get_correlation(&aspect_id, &id).await?, version(&id, &keys, 1), "the read before the removal");
+			db.remove_correlation(&aspect_id, &id).await?;
+			let after = db.get_correlation(&aspect_id, &id).await;
+			assert!(after.is_err(), "a removed correlation was still read: {after:?}");
+			db.close().await?;
+			drop(db);
+			Ok(())
+		}
+
+		/// A read by id that misses the cache while `update_correlation` commits must not
+		/// cache the version its snapshot saw over the one the writer committed and cached.
+		/// Each writer owns one correlation and, before it writes version `k + 1`, checks that
+		/// the shared cache holds version `k` or nothing; readers drop the cached copy and
+		/// read it again through that same cache, over and over.
+		#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+		#[serial_test::serial]
+		async fn a_read_overlapping_an_update_does_not_cache_the_older_version() -> anyhow::Result<()> {
+			use std::sync::{
+				atomic::{AtomicBool, Ordering}, Arc
+			};
+
+			const WRITERS: usize = 4;
+			const READERS: usize = 4;
+			crate::types::database::config::use_temp_data_dir();
+			let name = format!("correlation_cache_race_{}", uuid::Uuid::new_v4().simple());
+			let db = Arc::new(Database::new(&name).await?);
+			let subject = db.observe_subject("s").await?;
+			let aspect_id = db.track_aspect(&subject.id(), "a", &splimes::Resolution::Seconds, None).await?.id();
+			let owned: Vec<(CorrelationID, CorrelationKeys)> = (0..WRITERS)
+				.map(|_| {
+					let keys = CorrelationKeys { dictionary_id: DictionaryId::from_uuid(uuid::Uuid::new_v4()), subject_id: subject.id(), aspect_id, pattern_id: PatternID::from_uuid(uuid::Uuid::new_v4()), event_id: EventID::from_uuid(uuid::Uuid::new_v4()) };
+					(CorrelationID::from_uuid(uuid::Uuid::new_v4()), keys)
+				})
+				.collect();
+			for (id, keys) in &owned {
+				db.insert_correlation(&aspect_id, &version(id, keys, 1)).await?;
+			}
+			let owned = Arc::new(owned);
+			let stop = Arc::new(AtomicBool::new(false));
+
+			let mut writers = Vec::with_capacity(WRITERS);
+			for w in 0..WRITERS {
+				let (db, owned, stop) = (Arc::clone(&db), Arc::clone(&owned), Arc::clone(&stop));
+				writers.push(tokio::spawn(async move {
+					let (id, keys) = &owned[w];
+					let cache_key = format!("correlation_{}_{}", aspect_id.as_uuid(), id.to_uuid());
+					let (mut k, mut stale) = (1, Vec::<String>::new());
+					while !stop.load(Ordering::Relaxed) {
+						let cached = db.cache.lock().await.get::<Correlation>(&cache_key).await;
+						if let Some(cached) = cached.filter(|cached| *cached != version(id, keys, k)) {
+							stale.push(format!("writer {w} committed version {k}, the cache holds distance {:?}", cached.average_distance().map(|d| d.value().clone())));
+						}
+						k += 1;
+						let mut attempts = 0;
+						while let Err(e) = db.update_correlation(&aspect_id, &version(id, keys, k)).await {
+							attempts += 1;
+							anyhow::ensure!(attempts < 50, "writer {w}: version {k} failed {attempts} times: {e:#}");
+						}
+					}
+					Ok::<_, anyhow::Error>((k - 1, stale))
+				}));
+			}
+
+			let mut readers = Vec::with_capacity(READERS);
+			for r in 0..READERS {
+				let (db, owned, stop) = (Arc::clone(&db), Arc::clone(&owned), Arc::clone(&stop));
+				readers.push(tokio::spawn(async move {
+					let mut reads = 0_usize;
+					while !stop.load(Ordering::Relaxed) {
+						let (id, _) = &owned[(reads + r) % owned.len()];
+						db.cache.lock().await.invalidate(&format!("correlation_{}_{}", aspect_id.as_uuid(), id.to_uuid())).await;
+						db.get_correlation(&aspect_id, id).await?;
+						reads += 1;
+					}
+					Ok::<_, anyhow::Error>(reads)
+				}));
+			}
+
+			tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+			stop.store(true, Ordering::Relaxed);
+			let (mut updates, mut stale) = (0_i64, Vec::new());
+			for task in writers {
+				let (n, s) = task.await??;
+				updates += n;
+				stale.extend(s);
+			}
+			let mut reads = 0_usize;
+			for task in readers {
+				reads += task.await??;
+			}
+			println!("updates={updates} reads={reads} stale={}", stale.len());
+			assert!(updates > 0 && reads > 0, "the reads did not overlap the updates");
+			assert!(stale.is_empty(), "{} times the cache held an older version than the last commit:\n{}", stale.len(), stale[..stale.len().min(20)].join("\n"));
+			db.close().await?;
+			drop(db);
+			Ok(())
+		}
+
+		/// Two `update_correlation`s of the same correlation, raced in rounds: once both
+		/// return, the shared cache holds what the table holds or nothing. Each writer caches
+		/// its own copy after its commit, so without the guard the two stores could land in
+		/// the reverse of the commit order and leave the older version cached.
+		#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+		#[serial_test::serial]
+		async fn racing_updates_of_one_correlation_do_not_cache_the_older_version() -> anyhow::Result<()> {
+			use std::sync::Arc;
+
+			crate::types::database::config::use_temp_data_dir();
+			let name = format!("correlation_writer_race_{}", uuid::Uuid::new_v4().simple());
+			let db = Arc::new(Database::new(&name).await?);
+			let subject_id = db.observe_subject("s").await?.id();
+			let aspect_id = db.track_aspect(&subject_id, "a", &splimes::Resolution::Seconds, None).await?.id();
+			let keys = CorrelationKeys { dictionary_id: DictionaryId::from_uuid(uuid::Uuid::new_v4()), subject_id, aspect_id, pattern_id: PatternID::from_uuid(uuid::Uuid::new_v4()), event_id: EventID::from_uuid(uuid::Uuid::new_v4()) };
+			let id = CorrelationID::from_uuid(uuid::Uuid::new_v4());
+			db.insert_correlation(&aspect_id, &version(&id, &keys, 1)).await?;
+			let mut handle = db.get_aspect(&aspect_id).await?;
+			let (corr_db, corr_path) = (handle.correlations().await?, handle.correlations_path());
+			drop(handle);
+			let cache_key = format!("correlation_{}_{}", aspect_id.as_uuid(), id.to_uuid());
+
+			let (mut rounds, mut cached_rounds, mut stale) = (0_i64, 0_u64, Vec::<String>::new());
+			let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+			while std::time::Instant::now() < until {
+				rounds += 1;
+				let race = |k: i64| {
+					let (db, id, keys) = (Arc::clone(&db), id.clone(), keys.clone());
+					tokio::spawn(async move {
+						let mut attempts = 0;
+						while let Err(e) = db.update_correlation(&aspect_id, &version(&id, &keys, k)).await {
+							attempts += 1;
+							anyhow::ensure!(attempts < 50, "version {k} failed {attempts} times: {e:#}");
+						}
+						Ok::<_, anyhow::Error>(())
+					})
+				};
+				let (a, b) = (race(2 * rounds), race(2 * rounds + 1));
+				a.await??;
+				b.await??;
+				let fresh = Arc::new(tokio::sync::Mutex::new(cache::DatabaseCache::new()));
+				let stored = Database::fetch_correlation_by_id(&corr_db, &corr_path, &fresh, &aspect_id, &id).await?;
+				drop(fresh);
+				let cached = db.cache.lock().await.get::<Correlation>(&cache_key).await;
+				if let Some(cached) = cached {
+					cached_rounds += 1;
+					if cached != stored {
+						stale.push(format!("round {rounds}: the table holds distance {:?}, the cache {:?}", stored.average_distance().map(|d| d.value().clone()), cached.average_distance().map(|d| d.value().clone())));
+					}
+				}
+			}
+			println!("rounds={rounds} cached_rounds={cached_rounds} stale={}", stale.len());
+			assert!(rounds > 0 && cached_rounds > 0, "no round left a copy cached");
+			assert!(stale.is_empty(), "{} of {rounds} rounds left an older version cached:\n{}", stale.len(), stale[..stale.len().min(20)].join("\n"));
+			drop(corr_db);
 			db.close().await?;
 			drop(db);
 			Ok(())
