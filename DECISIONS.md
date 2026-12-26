@@ -13917,6 +13917,21 @@ thing a `binary` leg needs.
 **Not proved here.** The job has not run. Its first run in the owner's phase CI is the proof
 that the archives unpack as `stage.sh` says. The ROADMAP sub-item stays open on that run.
 
+## 2026-12-23 — FRE-18 closes: the pinned-archives job ran green (CI #2079)
+
+**Evidence.** #1091 merged 2026-12-23 (main `ea8d40e5`, `[skip ci]`), so CI was
+dispatched on main to give the extended `pinned release archives` job its first
+run. In CI #2079 the job passed in 15 s: it fetched the v0.1.0, v1.0.0-beta.4
+and v1.0.0-rc.1 Linux archives and verified each pin's compatibility data,
+source layout and packaged SDK. Sixteen of seventeen jobs passed; the only
+failure was `test (macos-latest)` never acquiring a hosted runner across five
+attempts (capacity notice, no code or test failure).
+
+**Chosen.** That run is the confirmation the FRE-18 sub-item asked for, so the
+confirmation child, its parent fetch child, and the FRE-18 line itself are
+ticked. This supersedes the "not proved here" note in the entry above. Phase 19
+is unchanged: SOA-19, EVI-21 and the PAC-18 line remain open on their own terms.
+
 ## 2026-12-25 — The pattern and correlation caches get a family guard, not a per-id generation (MVCC-12714)
 
 **Ambiguous.** The Phase 22 sub-item (`DECISIONS.md` 2026-12-17) asked whether `get_dictionary_pattern` and `get_correlation` get a generation guard, and framed the choice as a stale cached copy against one never-pruned `DatabaseCache::generations` entry per id. It left that trade-off to the owner.
