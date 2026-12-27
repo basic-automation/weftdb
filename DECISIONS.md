@@ -13956,3 +13956,17 @@ is unchanged: SOA-19, EVI-21 and the PAC-18 line remain open on their own terms.
 **Ambiguous.** ROB-9's harness required that no mutant's panic escape `decode_parquet_columns_strict`. Since 2026-11-05 `read_parquet` has caught every decoder panic, so the harness could not see one. The 60.2.0 count of 11 came from a scratch probe that was never committed.
 
 **Chosen.** On arrow/parquet 60.3.0 the count is 0. The harness now records every panic through its panic hook, which runs before `catch_unwind` catches anything, and fails on a contained one as well. The hook does not match on message text, so a reworded containment message cannot make the check vacuous. The cost is that a dependency bump which brings a decoder panic back turns CI red even though the server still answers `400`. That is intended: a contained panic is an upstream bug, and the bump that brings it back should be seen and filed, not absorbed. If an upstream regression ever has to ship, the fix is to list the known messages in the harness with a dated reason, not to drop the check.
+
+## 2026-12-27 — B-resilience closes on the reconciled clauses and #984's closure
+
+**Evidence.** #1095 (merged 2026-12-27, main `d7c087b0`) reconciled the three
+B-resilience clauses: write retry implemented inside `weftdb`, the size-tiered
+selector shipped Experimental and off by default (`WEFT_SIZE_TIERED_WRITES`,
+#1038/#1057), and interpolation margin estimation shipped caller-applied
+(#985/#1032). The one sub-item it left open was the owner's: close #984 on the
+shipped selector, or name what is left. #1095's merge closed #984 as completed,
+so that sub-item and the B-resilience line itself are ticked.
+
+**Left open.** Per-write tiering remains blocked by the #238 freeze, and the
+client SDK still does not retry writes; neither was counted against the clauses
+in the reconciliation. Phase 22 is post-1.0, so this changes no RC gate.
