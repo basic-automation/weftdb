@@ -31,8 +31,8 @@ rather than assumed.
 OVERVIEW
 --------
 
-  Apache License 2.0 — 333 crate(s)
-  MIT License — 110 crate(s)
+  Apache License 2.0 — 334 crate(s)
+  MIT License — 109 crate(s)
   Unicode License v3 — 25 crate(s)
   ISC License — 19 crate(s)
   BSD 3-Clause "New" or "Revised" License — 5 crate(s)
@@ -921,12 +921,34 @@ Used by:
     https://github.com/basic-automation/weftdb
   * weftdb 0.4.5
     https://github.com/basic-automation/weftdb
+  * arrow-array 60.3.0
+    https://github.com/apache/arrow-rs
+  * arrow-bit-utils 60.3.0
+    https://github.com/apache/arrow-rs
+  * arrow-buffer 60.3.0
+    https://github.com/apache/arrow-rs
+  * arrow-cast 60.3.0
+    https://github.com/apache/arrow-rs
+  * arrow-cmp 60.3.0
+    https://github.com/apache/arrow-rs
+  * arrow-data 60.3.0
+    https://github.com/apache/arrow-rs
+  * arrow-ipc 60.3.0
+    https://github.com/apache/arrow-rs
+  * arrow-ord 60.3.0
+    https://github.com/apache/arrow-rs
+  * arrow-schema 60.3.0
+    https://github.com/apache/arrow-rs
+  * arrow-select 60.3.0
+    https://github.com/apache/arrow-rs
   * clang-sys 1.9.1
     https://github.com/KyleMayes/clang-sys
   * crc32c 0.6.9
     https://github.com/zowens/crc32c
   * miette 7.6.0
     https://github.com/zkat/miette
+  * parquet 60.3.0
+    https://github.com/apache/arrow-rs
   * raw-window-metal 1.1.0
     https://github.com/rust-windowing/raw-window-metal
   * siphasher 1.0.4
@@ -1671,27 +1693,7 @@ Apache License 2.0
 --------------------------------------------------------------------------------
 
 Used by:
-  * arrow-array 60.2.0
-    https://github.com/apache/arrow-rs
-  * arrow-buffer 60.2.0
-    https://github.com/apache/arrow-rs
-  * arrow-cast 60.2.0
-    https://github.com/apache/arrow-rs
-  * arrow-cmp 60.2.0
-    https://github.com/apache/arrow-rs
-  * arrow-data 60.2.0
-    https://github.com/apache/arrow-rs
   * arrow-flight 60.2.0
-    https://github.com/apache/arrow-rs
-  * arrow-ipc 60.2.0
-    https://github.com/apache/arrow-rs
-  * arrow-ord 60.2.0
-    https://github.com/apache/arrow-rs
-  * arrow-schema 60.2.0
-    https://github.com/apache/arrow-rs
-  * arrow-select 60.2.0
-    https://github.com/apache/arrow-rs
-  * parquet 60.2.0
     https://github.com/apache/arrow-rs
 
 
@@ -9804,7 +9806,7 @@ Used by:
     https://github.com/slint-ui/document-features
   * fastbloom 0.14.1
     https://github.com/tomtomwombat/fastbloom/
-  * flatbuffers 25.12.19
+  * flatbuffers 26.12.11
     https://github.com/google/flatbuffers
   * gl_generator 0.14.0
     https://github.com/brendanzab/gl-rs/
@@ -12880,37 +12882,6 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-
---------------------------------------------------------------------------------
-MIT License
---------------------------------------------------------------------------------
-
-Used by:
-  * arrow-array 60.2.0
-    https://github.com/apache/arrow-rs
-
-MIT License
-
-Copyright (c) 2020-2022 Oliver Margetts
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 
 
 --------------------------------------------------------------------------------

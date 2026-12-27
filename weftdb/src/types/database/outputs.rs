@@ -3295,6 +3295,13 @@ mod tests {
 		/// return, the shared cache holds what the table holds or nothing. Each writer caches
 		/// its own copy after its commit, so without the guard the two stores could land in
 		/// the reverse of the commit order and leave the older version cached.
+		///
+		/// Whether a round leaves a copy cached depends on how the two writers overlap, and on
+		/// a host where they always overlap (CI's Windows runner did, 244 rounds out of 244)
+		/// none does, which is the guard working. So the second writer starts after a delay
+		/// that steps from nothing to one unraced update's length, and the check that the
+		/// guard is not simply "never cache" is a serial one: two updates that do not overlap
+		/// must leave the second cached.
 		#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 		#[serial_test::serial]
 		async fn racing_updates_of_one_correlation_do_not_cache_the_older_version() -> anyhow::Result<()> {
@@ -3313,13 +3320,28 @@ mod tests {
 			drop(handle);
 			let cache_key = format!("correlation_{}_{}", aspect_id.as_uuid(), id.to_uuid());
 
-			let (mut rounds, mut cached_rounds, mut stale) = (0_i64, 0_u64, Vec::<String>::new());
+			// Serial first: nothing races these, so the guard must let the second one cache.
+			let started = std::time::Instant::now();
+			db.update_correlation(&aspect_id, &version(&id, &keys, 2)).await?;
+			let unraced = started.elapsed();
+			db.update_correlation(&aspect_id, &version(&id, &keys, 3)).await?;
+			let fresh = Arc::new(tokio::sync::Mutex::new(cache::DatabaseCache::new()));
+			let stored = Database::fetch_correlation_by_id(&corr_db, &corr_path, &fresh, &aspect_id, &id).await?;
+			drop(fresh);
+			assert!(stored.average_distance().map(|d| d.value().clone()) == Some(bigdecimal::BigDecimal::from(3)), "the serial updates did not commit in order");
+			let serial = db.cache.lock().await.get::<Correlation>(&cache_key).await;
+			assert!(serial == Some(stored), "an update nothing raced did not leave its own copy cached");
+
+			let (mut rounds, mut cached_rounds, mut stale) = (1_i64, 0_u64, Vec::<String>::new());
 			let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
 			while std::time::Instant::now() < until {
 				rounds += 1;
-				let race = |k: i64| {
+				let race = |k: i64, after: std::time::Duration| {
 					let (db, id, keys) = (Arc::clone(&db), id.clone(), keys.clone());
 					tokio::spawn(async move {
+						if !after.is_zero() {
+							tokio::time::sleep(after).await;
+						}
 						let mut attempts = 0;
 						while let Err(e) = db.update_correlation(&aspect_id, &version(&id, &keys, k)).await {
 							attempts += 1;
@@ -3328,7 +3350,9 @@ mod tests {
 						Ok::<_, anyhow::Error>(())
 					})
 				};
-				let (a, b) = (race(2 * rounds), race(2 * rounds + 1));
+				// 0, 1/4, 1/2, 3/4 and 1 of an unraced update, round after round.
+				let stagger = unraced.mul_f64(f64::from(u8::try_from(rounds % 5).unwrap_or(0)) / 4.0);
+				let (a, b) = (race(2 * rounds, std::time::Duration::ZERO), race(2 * rounds + 1, stagger));
 				a.await??;
 				b.await??;
 				let fresh = Arc::new(tokio::sync::Mutex::new(cache::DatabaseCache::new()));
@@ -3342,8 +3366,8 @@ mod tests {
 					}
 				}
 			}
-			println!("rounds={rounds} cached_rounds={cached_rounds} stale={}", stale.len());
-			assert!(rounds > 0 && cached_rounds > 0, "no round left a copy cached");
+			println!("rounds={rounds} cached_rounds={cached_rounds} stale={} unraced={unraced:?}", stale.len());
+			assert!(rounds > 1, "no round raced");
 			assert!(stale.is_empty(), "{} of {rounds} rounds left an older version cached:\n{}", stale.len(), stale[..stale.len().min(20)].join("\n"));
 			drop(corr_db);
 			db.close().await?;

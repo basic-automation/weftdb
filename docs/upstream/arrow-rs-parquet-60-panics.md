@@ -6,10 +6,43 @@
 >
 > Tracked at (WeftDB internal) ROADMAP.md ROB-9 line, `docs/roadmap-notes.md:367`.
 
+## Re-check on 60.3.0 (2026-12-27): Reports 1–3 no longer reproduce
+
+arrow-rs 60.3.0 reached crates.io on 2026-12-26. Its release notes list
+[#12189](https://github.com/apache/arrow-rs/pull/12189) and
+[#12369](https://github.com/apache/arrow-rs/pull/12369), the two fixes the 60.2.0 re-check
+below was waiting for. The workspace now resolves every `arrow-*` crate and `parquet` at
+60.3.0. The routine re-ran the same scratch probe twice, once on the 60.2.0 lock as a
+control and once on 60.3.0:
+
+| Lock | Mutants | Contained panics | By message |
+|---|---|---|---|
+| 60.2.0 (control) | 14,156 | **11** | 9 `column start and length should not be negative`, 2 `Decoder for dict should have been set` |
+| 60.3.0 | 14,156 | **0** | none |
+
+Neither run had a panic that escaped `read_parquet`'s containment. The `byte_range` assert
+that carried Report 2's message is still in 60.3.0 (`parquet/src/file/metadata/mod.rs:1164`),
+but #12369 now refuses the negative offsets earlier, so this corpus no longer reaches it.
+The dictionary slot now answers `missing dictionary page for column`
+(`parquet/src/column/reader/decoder.rs:371`).
+
+**What is left to file:** only Report 4, and only as library hardening. The
+`BitChunks::new` assertion moved with `bit_chunk_iterator` into the new `arrow-bit-utils`
+crate ([#12517](https://github.com/apache/arrow-rs/pull/12517)) and is still there
+(`arrow-bit-utils/src/bit_chunk_iterator.rs:261-264`, 60.3.0). No WeftDB input reached it on
+60.2.0 or 60.3.0. [#12498](https://github.com/apache/arrow-rs/issues/12498), the
+`FIXED_LEN_BYTE_ARRAY` twin of Report 3, was still open on 2026-12-27. WeftDB writes no
+such column, and this corpus did not reach it.
+
+`read_parquet`'s `catch_unwind` stays, because it is the boundary for any decoder panic
+upstream has not yet fixed. Logs:
+`/mnt/deepmem/Development/weftdb-routine/runs/20261227-025755/parquet-probe-60.2.0.log` and
+`…/parquet-probe-60.3.0.log`.
+
 ## Re-check on the pinned 60.2.0 (2026-12-23)
 
-The workspace now resolves every `arrow-*` crate and `parquet` at **60.2.0** (the newest on
-crates.io on 2026-12-23), not the 60.0.0 the reports below were written against. On that
+On 2026-12-23 the workspace resolved every `arrow-*` crate and `parquet` at **60.2.0** (the newest on
+crates.io that day), not the 60.0.0 the reports below were written against. On that
 date the routine ran ROB-9's mutation corpus from `weft-arrow-store/tests/parquet_mutation.rs`
 against `weft_arrow::read_parquet`. It used the same five byte substitutions at every offset,
 every truncation and 2,048 seeded multi-byte mutants, 14,156 in all on a 2,127-byte golden file.

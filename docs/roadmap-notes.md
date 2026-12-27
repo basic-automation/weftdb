@@ -1782,3 +1782,28 @@ word first, because it adds a public trait while the rc surface is frozen, even 
 
 **Next (tomorrow).** Site 4 (the retire-vs-copied-occurrence read) is still rated hard. Bump arrow/parquet when a release after 60.2.0 ships. Otherwise, the next routine candidate is reconciling B-resilience's stale line once #984's freeze question is answered.
 
+
+## 2026-12-27 — Routine: the Windows-red correlation race test fixed, and arrow/parquet moved to 60.3.0 with zero decoder panics (Phase 22 MVCC, Phase 12)
+
+**Why these items.** No PRs were open. The 2026-12-26 scheduled CI run on `main` (51957463864, at `60262df`) was red on one leg, `test (windows-latest)`. The failing test was `racing_updates_of_one_correlation_do_not_cache_the_older_version`, which this routine added on 2026-12-25. Nobody held the fix, so it was the top priority under the main-red gate. `fmt` and `build` passed locally, so the base was not broken for feature work. Then parquet/arrow 60.3.0 reached crates.io on 2026-12-26. That cleared the gate on the Phase 12 "re-run the probe" sub-item, which the 2026-12-23 run had named as the next step. The only related branch, `loop/parquet-602-1019`, last moved on 2026-12-05 and its work merged as #1027.
+
+**What landed.**
+- The race test failed on Windows with 244 rounds, 0 cached and 0 stale. Its "some round cached" check depended on how the two writers were scheduled, and on that runner they always overlapped. Two serial updates now prove that the guard caches what nobody races, and the racing rounds are staggered (`DECISIONS.md` 2026-12-27). A never-caching mutant fails the new test. An always-caching mutant passes both the new and the old race test (513/513 cached, 0 stale on this host), and the `cache.rs` unit test catches it. Linux only. **The owner's next CI run is the Windows proof.**
+- arrow/parquet move to 60.3.0, with the `weft-xbench` pins and lock, the license bundle and the deny comment updated. The probe gives 11 contained panics on the 60.2.0 lock and 0 on 60.3.0. `parquet_mutation.rs` now fails on a contained decoder panic too, and it fails on the 60.2.0 lock with exactly 11. Logs: `/mnt/deepmem/Development/weftdb-routine/runs/20261227-025755/parquet-probe-60.{2,3}.0.log` and `harness-on-60.2.0.log`.
+- Phase 22 B-resilience is reconciled. The 2026-12-25 handoff named it as the next docs step. Its 2026-12-02 audit text called the selector absent and the window extension partial, but #1038, PR #1057 and PR #1032 have shipped since. The line now has one sub-item per clause, and the parent stays open on the owner's call to close #984.
+- `cargo deny` ran on the local 0.20.2 against a copy of `deny.toml` without the `expiry` key, which 0.20.2 cannot parse (CI's action uses 0.22.2). It passed, with the same 45 duplicate warnings as `origin/main`. The real `expiry` parse is CI's.
+
+**Research** (read 2026-12-27).
+- [arrow-rs 60.3.0 release notes](https://github.com/apache/arrow-rs/releases/tag/60.3.0) (published 2026-12-26) list [#12189](https://github.com/apache/arrow-rs/pull/12189), [#12369](https://github.com/apache/arrow-rs/pull/12369) and several other "error instead of panic" decoder fixes (#12474, #12549, #11136). They also list [#12517](https://github.com/apache/arrow-rs/pull/12517), which moves `bit_chunk_iterator` into a new `arrow-bit-utils` crate. Report 4's `BitChunks::new` assertion moved with it and is still there in 60.3.0 (`bit_chunk_iterator.rs:261-264`).
+- [arrow-rs#12345](https://github.com/apache/arrow-rs/pull/12345), merged 2026-11-23 and shipped in 60.3.0, makes `chrono` a dev-only dependency of `parquet`, citing RUSTSEC-2026-0543 directly. `arrow-array` and `arrow-cast` still require `chrono ^0.4.40`. [arrow-rs#9183](https://github.com/apache/arrow-rs/issues/9183) ("Replace `chrono` w/ `jiff`") is open with 29 comments. On 2026-11-23 a maintainer welcomed a small `arrow-array` PR to start it, and on 2026-12-24 a contributor offered `jiff` support in `parquet_derive`. Nothing has merged in `arrow-array`, so RUSTSEC-2026-0543's ignore (expiry 2027-07-31) still has an arrow reason as well as the turso one. No roadmap item is added: the move is upstream's.
+- [arrow-rs#12498](https://github.com/apache/arrow-rs/issues/12498), the `FIXED_LEN_BYTE_ARRAY` twin of Report 3, is still open.
+- [turso releases](https://github.com/tursodatabase/turso/releases): still no stable release after v0.8.4. The newest is v0.9.0-pre.9 (2026-12-07). #12714, #7486, #13522, #9749 and [#14258](https://github.com/tursodatabase/turso/pull/14258) are all open. 7.2's SIGKILL sub-item is unchanged.
+
+**Stop reason.** The remaining unheld items do not fit a routine run:
+- #873 (B-conncache) is parked under the #238 freeze, Needs human. B-resilience is reconciled in this run: its three clauses shipped (#985 closed by #1032, the selector in #1038 and #1057), and only the owner's close-or-residue call on #984 is left.
+- B-conn needs the owner's word (2026-12-23 note).
+- Prometheus remote write adds a wire surface during the rc freeze.
+- MVCC site 4 was re-estimated as hard on 2026-12-17.
+- The TAG-12 freeze docs and Phases 19–21 are owner-gated or need a quiet box. The 1-minute load was 11–16 during this run.
+
+**Next (tomorrow).** Check the owner's next CI run for the Windows leg of the race test. If the owner decides #873, #984 or B-conn, take that. Otherwise MVCC site 4's first slice: a fixture that seeds a legacy occurrence list and reads through `get_correlation` with the orphan cache bypassed, before any concurrency.
