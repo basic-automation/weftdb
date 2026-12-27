@@ -8,6 +8,16 @@ While the project is pre-1.0, minor version bumps may contain breaking changes.
 
 ## [Unreleased]
 
+### Changed
+
+- **arrow and parquet move to 60.3.0.** On 60.2.0, 11 of the 14,156 malformed-file mutants in
+  ROB-9's Parquet corpus reached a panic inside the `parquet` decoder. `read_parquet` caught
+  each one and answered `400 bad_request`. On 60.3.0 the decoder refuses all of them with an
+  ordinary error (apache/arrow-rs#12189, #12369), and the status is still `400`. `parquet` no
+  longer pulls in `chrono`, though `arrow-array` and `arrow-cast` still do. The license bundle
+  gains `arrow-bit-utils`, and `weft-xbench`'s exact arrow/parquet pins move with the
+  workspace.
+
 ### Fixed
 
 - **A removed correlation is no longer read back from the cache.** `remove_correlation`

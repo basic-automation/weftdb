@@ -826,13 +826,15 @@ pub fn write_parquet(batches: &[RecordBatch]) -> Result<Vec<u8>, ConvertError> {
 /// malformed file (see below).
 ///
 /// The bytes are a caller's, so every one of them is hostile. The `parquet` crate
-/// (60.0.0) still panics on some malformed files instead of returning its error —
+/// panicked on some malformed files instead of returning its error. On 60.0.0,
 /// ROB-9's mutation harness (`weft-arrow-store/tests/parquet_mutation.rs`) found
 /// `offset + len out of bounds`, `column start and length should not be negative` and
-/// `Decoder for dict should have been set` within single-byte edits of a valid file. A
-/// decode is a pure function of an owned copy of the bytes, holding no lock and no shared
-/// state, so such a panic is contained here and answered as the malformed file it is,
-/// rather than reaching the server's panic layer as a `500` (DECISIONS 2026-11-05, ROB-9).
+/// `Decoder for dict should have been set` within single-byte edits of a valid file.
+/// 60.3.0 returns an error for all three, and the harness now fails if any mutant
+/// panics inside the decoder again. A decode is a pure function of an owned copy of the
+/// bytes, holding no lock and no shared state. So a panic from a decoder bug not yet found
+/// is still contained here and answered as the malformed file it is, rather than
+/// reaching the server's panic layer as a `500` (DECISIONS 2026-11-05, ROB-9).
 pub fn read_parquet(bytes: &[u8]) -> Result<Vec<RecordBatch>, ConvertError> {
 	std::panic::catch_unwind(|| read_parquet_unguarded(bytes)).unwrap_or_else(|panic| {
 		let message = panic.downcast_ref::<&str>().map(ToString::to_string).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_else(|| "a non-string panic".to_string());
