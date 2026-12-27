@@ -13944,3 +13944,15 @@ is unchanged: SOA-19, EVI-21 and the PAC-18 line remain open on their own terms.
 
 **Left open.** The `pattern_{id}` cache key is not scoped by dictionary, so a pattern id stored in two dictionaries would share one cached copy. Nothing found here does that, and it is not changed.
 
+
+## 2026-12-27 — A race test proves it is not vacuous with a serial check, not with a count of lucky rounds (MVCC-12714)
+
+**What happened.** The 2026-12-25 correlation writer-race test required at least one raced round to end with a copy cached. The 2026-12-26 scheduled CI run (51957463864) failed it on `test (windows-latest)` with 244 rounds, 0 cached and 0 stale. On that runner the two writers overlapped in every round, so the guard correctly cached neither copy. The test failed because it asked for a timing outcome.
+
+**Chosen.** The check that the guard is not "never cache" is now a serial one: two updates that do not overlap must leave the second cached. That check is deterministic. The racing rounds stagger the second writer from 0 to 1 unraced-update length, so mixed outcomes happen on most hosts, and the count is printed, not asserted. Mutants on 2026-12-27 showed what each check catches. A never-caching guard fails the serial check. An always-caching guard passes both this race test and its 2026-12-25 version, because the reverse-order interleaving is too rare on this host. The deterministic unit test `a_guarded_writer_caches_only_if_no_other_writer_moved_the_guard` is what catches that mutant. **Rule:** in a race test, put the "this test can fail" proof in a deterministic step, and leave the racing part as a smoke test.
+
+## 2026-12-27 — The Parquet mutation harness refuses contained decoder panics as well as escaped ones (ROB-9)
+
+**Ambiguous.** ROB-9's harness required that no mutant's panic escape `decode_parquet_columns_strict`. Since 2026-11-05 `read_parquet` has caught every decoder panic, so the harness could not see one. The 60.2.0 count of 11 came from a scratch probe that was never committed.
+
+**Chosen.** On arrow/parquet 60.3.0 the count is 0. The harness now records every panic through its panic hook, which runs before `catch_unwind` catches anything, and fails on a contained one as well. The hook does not match on message text, so a reworded containment message cannot make the check vacuous. The cost is that a dependency bump which brings a decoder panic back turns CI red even though the server still answers `400`. That is intended: a contained panic is an upstream bug, and the bump that brings it back should be seen and filed, not absorbed. If an upstream regression ever has to ship, the fix is to list the known messages in the harness with a dated reason, not to drop the check.
