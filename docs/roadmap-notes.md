@@ -1807,3 +1807,24 @@ word first, because it adds a public trait while the rc surface is frozen, even 
 - The TAG-12 freeze docs and Phases 19–21 are owner-gated or need a quiet box. The 1-minute load was 11–16 during this run.
 
 **Next (tomorrow).** Check the owner's next CI run for the Windows leg of the race test. If the owner decides #873, #984 or B-conn, take that. Otherwise MVCC site 4's first slice: a fixture that seeds a legacy occurrence list and reads through `get_correlation` with the orphan cache bypassed, before any concurrency.
+
+## 2026-12-31 — Routine: SEAL-IDEM reconciled on #803's closure (Phase 12)
+
+**Why this item.** Every other open item is in the state the 2026-12-29 run found: it is the owner's, frozen under #238, or gated on a stable turso release. The 2026-12-29 routine PR (#1097) is still open and unmerged, and it covers MVCC site 4. The SEAL-IDEM line in Phase 12 was still `[ ]`, and its text still said "the lost-write half is open". That text was written on 2026-11-22, but #803 has been closed as completed since 2026-12-02 (PR #971). No PR, branch or worktree touching #803 has moved in the last 7 days. The newest, `p12/legacy-caller-identity-sweep`, last moved on 2026-12-01.
+
+**What landed.** The line is split into three sub-items (`DECISIONS.md` 2026-12-31):
+- The collision half (#849) is ticked.
+- "No shipped caller reuses one `DatasetId`" is ticked, on weft-tui #970/#974 and PR #971's sweep.
+- The facade-level A-B-A under a reused id stays open, deferred past 1.0.
+
+Re-run on main `779a5bb`: `legacy_caller_identity` 3 passed, `legacy_seal_tests` 21 passed, and weft-tui's two A-B-A tests passed. Logs are in `/mnt/deepmem/Development/weftdb-routine/runs/20261231-025741/`.
+
+**Research** (read 2026-12-31).
+- [crates.io `turso`](https://crates.io/api/v1/crates/turso): stable is still `0.8.4`. Three more pre-releases are out: `0.9.0-pre.11` and `pre.12` (both 2026-12-29) and `pre.13` (2026-12-30). The workspace pins `pre.9`. 7.2's SIGKILL sub-item (#7480) is unchanged, because it waits on a stable release.
+- [turso v0.9.0-pre.13](https://github.com/tursodatabase/turso/releases/tag/v0.9.0-pre.13) and pre.12: the release bodies hold only installer and checksum text, with no change list. They do not say whether a given fix is in. Read the git history before moving the pin.
+- [tursodatabase/turso#13169](https://github.com/tursodatabase/turso/pull/13169) ("hold results that depend on an unfinished MVCC commit", closes #12714 and #7486) is still open and unmerged. One maintainer approved it on 2026-12-14, and the last activity was a bot review on 2026-12-24. It is in none of the pre-releases. [#12714](https://github.com/tursodatabase/turso/issues/12714) is open.
+- crates.io [`arrow`](https://crates.io/api/v1/crates/arrow) and [`parquet`](https://crates.io/api/v1/crates/parquet): `60.3.0` (2026-12-26) is still the newest, and it is what the workspace already uses.
+
+No roadmap item is added. Nothing read today clears a gate.
+
+**Next (tomorrow).** Decide where SEAL-IDEM's deferred sub-item lives. Once it moves to a post-1.0 phase, SEAL-IDEM can be ticked. That is the owner's call. If #13169 merges, record which pre-release carries it, and check the read paths for `CommitDependencyAborted` (the 2026-12-29 note). Otherwise the routine's next work waits on owner decisions: #873, B-conn, or the TAG-12 freeze-docs reading.
