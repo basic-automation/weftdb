@@ -452,3 +452,167 @@ impl Database {
 fn is_prefix(rows: &[Occurrence], log: &OccurrenceLog) -> bool {
 	rows.len() <= log.len() && rows.iter().zip(log.iter()).all(|(a, b)| a.pattern_id() == b.pattern_id() && a.resolution() == b.resolution() && a.size() == b.size() && a.beginning().timestamp_millis() == b.beginning().timestamp_millis() && a.end().timestamp_millis() == b.end().timestamp_millis())
 }
+
+#[cfg(test)]
+mod tests {
+	use std::sync::{
+		atomic::{AtomicBool, AtomicU64, Ordering}, Arc
+	};
+
+	use crate::{
+		database::traits::{connection::Connection as _, AspectStructure, DatabaseStructure}, AspectId, CorrelationID, Database, DatabaseInfo
+	};
+
+	/// Rows each copied list holds.
+	const ROWS: usize = 8;
+
+	/// Store the copied list of `id`, [`ROWS`] rows, in one transaction, as an older release
+	/// did for one correlation. No `correlations` row has `id`, so
+	/// [`Database::retire_correlation_occurrences`] deletes the list as dangling.
+	async fn seed(corr_db: &turso::Database, corr_path: &str, aspect_id: AspectId, id: &CorrelationID) -> anyhow::Result<()> {
+		let info = serde_json::to_string(&DatabaseInfo::new("copied".to_string(), "copied_path".to_string()))?;
+		let pattern_id = uuid::Uuid::new_v4().to_string();
+		let conn = Database::begin_concurrent(corr_db, corr_path, None).await?;
+		for index in 0..ROWS {
+			let index = i64::try_from(index)?;
+			if let Err(e) = conn.as_ref().execute("INSERT INTO correlation_occurrences (correlation_id, occurrence_index, aspect_id, resolution, size, database_info, pattern_id, beginning_timestamp, end_timestamp) VALUES (?, ?, ?, 'Seconds', 4, ?, ?, ?, ?)", turso::params![id.to_string(), index, aspect_id.to_string(), info.clone(), pattern_id.clone(), index * 1_000, index * 1_000 + 999]).await {
+				Database::rollback_after_error(&conn).await;
+				return Err(e.into());
+			}
+		}
+		Database::commit_concurrent(&conn).await
+	}
+
+	/// The copied lists of `ids` as one read-only transaction sees them. This is the read
+	/// [`Database::correlation_occurrences`] makes for a list the orphan cache does not
+	/// hold yet, so it never answers from that cache.
+	async fn read(corr_db: &turso::Database, corr_path: &str, ids: &[CorrelationID]) -> anyhow::Result<std::collections::HashMap<CorrelationID, usize>> {
+		let refs: Vec<&CorrelationID> = ids.iter().collect();
+		let conn = Database::begin_concurrent(corr_db, corr_path, None).await?;
+		let read = Database::read_copied_occurrences(&conn, &refs).await;
+		Database::commit_concurrent(&conn).await?;
+		Ok(read?.into_iter().map(|(id, rows)| (id, rows.len())).collect())
+	}
+
+	/// tursodatabase/turso#12714's shape on `correlation_occurrences` (site 4 of
+	/// `docs/research/mvcc-readonly-snapshot-audit.md`). `retire_correlation_occurrences`
+	/// deletes every retired list of a chunk in one `DELETE … WHERE correlation_id IN (…)`
+	/// transaction, and a read of a copied list is one `SELECT` in one transaction. A read
+	/// that saw part of that delete would hand the orphan cache a shorter list, which it
+	/// would keep until the next retire.
+	///
+	/// Each seeder owns one list and stores it again, whole, whenever a retire has
+	/// deleted it; one task retires in a loop; readers read every list with the orphan
+	/// cache bypassed. Every list a read finds must hold all [`ROWS`] rows. The serial
+	/// step first shows the check can fail: a seeded list reads whole and a retire
+	/// deletes it, so a read that found part of a list is a torn read, not a list that
+	/// was never whole.
+	#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+	#[serial_test::serial]
+	async fn copied_occurrence_retires_are_read_whole() -> anyhow::Result<()> {
+		const SEEDERS: usize = 4;
+		const READERS: usize = 4;
+		crate::types::database::config::use_temp_data_dir();
+		let name = format!("copied_retire_{}", uuid::Uuid::new_v4().simple());
+		let db = Arc::new(Database::new(&name).await?);
+		let subject = db.observe_subject("s").await?;
+		let aspect_id = db.track_aspect(&subject.id(), "a", &splimes::Resolution::Seconds, None).await?.id();
+		let mut handle = db.get_aspect(&aspect_id).await?;
+		let (corr_db, corr_path) = (handle.correlations().await?, handle.correlations_path());
+		drop(handle);
+		let ids: Arc<Vec<CorrelationID>> = Arc::new((0..SEEDERS).map(|_| CorrelationID::from_uuid(uuid::Uuid::new_v4())).collect());
+
+		// Serial: every list reads whole, one retire deletes them all, and none reads after.
+		for id in ids.iter() {
+			seed(&corr_db, &corr_path, aspect_id, id).await?;
+		}
+		let seeded = read(&corr_db, &corr_path, &ids).await?;
+		assert_eq!((seeded.len(), seeded.values().all(|&n| n == ROWS)), (SEEDERS, true), "a seeded list does not read whole: {seeded:?}");
+		let report = db.retire_correlation_occurrences(&aspect_id).await?;
+		assert_eq!((report.dangling, report.deleted, report.complete), (SEEDERS, 0, true), "{report:?}");
+		assert!(read(&corr_db, &corr_path, &ids).await?.is_empty(), "a retired list still reads");
+
+		let stop = Arc::new(AtomicBool::new(false));
+		let reseeds = Arc::new(AtomicU64::new(0));
+		let mut seeders = Vec::with_capacity(SEEDERS);
+		for s in 0..SEEDERS {
+			let (ids, stop, reseeds, corr_db, corr_path) = (Arc::clone(&ids), Arc::clone(&stop), Arc::clone(&reseeds), corr_db.clone(), corr_path.clone());
+			seeders.push(tokio::spawn(async move {
+				let id = std::slice::from_ref(&ids[s]);
+				let mut failed = 0_u32;
+				while !stop.load(Ordering::Relaxed) {
+					if !read(&corr_db, &corr_path, id).await?.is_empty() {
+						tokio::task::yield_now().await;
+						continue;
+					}
+					match seed(&corr_db, &corr_path, aspect_id, &id[0]).await {
+						Ok(()) => {
+							reseeds.fetch_add(1, Ordering::Relaxed);
+							failed = 0;
+						}
+						Err(e) => {
+							failed += 1;
+							anyhow::ensure!(failed < 50, "seeder {s} failed {failed} times in a row: {e:#}");
+						}
+					}
+				}
+				Ok::<_, anyhow::Error>(())
+			}));
+		}
+		let retirer = {
+			let (db, stop) = (Arc::clone(&db), Arc::clone(&stop));
+			tokio::spawn(async move {
+				let (mut retired, mut failed) = (0_usize, 0_u32);
+				while !stop.load(Ordering::Relaxed) {
+					match db.retire_correlation_occurrences(&aspect_id).await {
+						Ok(report) => {
+							retired += report.dangling;
+							failed = 0;
+						}
+						Err(e) => {
+							failed += 1;
+							anyhow::ensure!(failed < 50, "retire failed {failed} times in a row: {e:#}");
+						}
+					}
+				}
+				Ok::<_, anyhow::Error>(retired)
+			})
+		};
+		let mut readers = Vec::with_capacity(READERS);
+		for _ in 0..READERS {
+			let (ids, stop, corr_db, corr_path) = (Arc::clone(&ids), Arc::clone(&stop), corr_db.clone(), corr_path.clone());
+			readers.push(tokio::spawn(async move {
+				let (mut found, mut torn) = (0_u64, Vec::<String>::new());
+				while !stop.load(Ordering::Relaxed) {
+					for (id, rows) in read(&corr_db, &corr_path, &ids).await? {
+						found += 1;
+						if rows != ROWS {
+							torn.push(format!("{id}: {rows} of {ROWS} rows"));
+						}
+					}
+				}
+				Ok::<_, anyhow::Error>((found, torn))
+			}));
+		}
+
+		tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+		stop.store(true, Ordering::Relaxed);
+		for task in seeders {
+			task.await??;
+		}
+		let retired = retirer.await??;
+		let (mut found, mut torn) = (0_u64, Vec::new());
+		for task in readers {
+			let (n, t) = task.await??;
+			found += n;
+			torn.extend(t);
+		}
+		// How often the race overlapped depends on the host, so it is printed, not asserted.
+		println!("reseeds={} lists_retired={retired} lists_read={found} torn={}", reseeds.load(Ordering::Relaxed), torn.len());
+		assert!(torn.is_empty(), "{} of {found} copied lists read part of a retire:\n{}", torn.len(), torn[..torn.len().min(20)].join("\n"));
+		drop(corr_db);
+		db.close().await?;
+		drop(db);
+		Ok(())
+	}
+}

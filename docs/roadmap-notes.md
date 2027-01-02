@@ -1807,3 +1807,29 @@ word first, because it adds a public trait while the rc surface is frozen, even 
 - The TAG-12 freeze docs and Phases 19–21 are owner-gated or need a quiet box. The 1-minute load was 11–16 during this run.
 
 **Next (tomorrow).** Check the owner's next CI run for the Windows leg of the race test. If the owner decides #873, #984 or B-conn, take that. Otherwise MVCC site 4's first slice: a fixture that seeds a legacy occurrence list and reads through `get_correlation` with the orphan cache bypassed, before any concurrency.
+
+## 2026-12-29 — Routine: MVCC site 4 pinned, the Phase 22 MVCC line closed, per-stage spans reconciled (Phase 22, Phase 24)
+
+**Site 4.** The copied-occurrence read is now pinned against `retire_correlation_occurrences`' one-transaction `DELETE`, as `copied_occurrence_retires_are_read_whole`. Three runs saw 0 torn lists. A mutant that deletes one row per transaction fails with 3,944 of 19,355 lists torn. The 2026-12-17 estimate of "hard" assumed the test had to go through the orphan cache. It does not: the cache stores exactly what `read_copied_occurrences` returns, so the test reads that function directly and drives the real retire through its dangling path. The details and the cache-ordering note are in `docs/research/mvcc-readonly-snapshot-audit.md`, "Site 4, pinned". That was the last open sub-item, so the Phase 22 MVCC line is ticked.
+
+**Reconciled.** The Phase 24 line for per-pipeline-stage spans shipped on 2026-12-07 (`18875d3`, then `2a01f9b`/#1069), but it was never ticked, and #414 is still open. It is ticked now with that evidence.
+
+**Research (turso, for the MVCC line and the Phase 16 SIGKILL gate).**
+- tursodatabase/turso#12714 is still open, with no comments; it was last updated 2026-12-08. <https://github.com/tursodatabase/turso/issues/12714>
+- **New: an upstream fix is in review.** tursodatabase/turso#13169, "core/vdbe: hold results that depend on an unfinished MVCC commit", opened 2026-12-04 and last updated 2026-12-24. It is open, with no review decision, and its body says `Closes #12714` and `Closes #7486`. <https://github.com/tursodatabase/turso/pull/13169>
+  - Its diagnosis: a reader can read a row of a writer that is `Preparing`, which has an end timestamp but has not finished its commit. `op_result_row` hands that row to the client at once. If the writer then aborts, the reader has used rows that never committed. A transaction that ends with `ROLLBACK` never learns of the abort, which matches #12714's "ROLLBACK reports no error".
+  - The fix: a statement that depends on a `Preparing` transaction yields instead of producing a row, and fails with `CommitDependencyAborted` if that transaction aborts. The PR measures +1.3% instructions per row on a 100,000-row scan (callgrind).
+  - What it means here: once a release carries it, weftdb's #12714-shape tests should keep passing. A reader that hits the wait may now see `CommitDependencyAborted`, which none of weftdb's read paths retry today. Check that when the pin moves to a release containing #13169.
+- **turso `0.9.0-pre.10` is on crates.io** (published 2026-12-14). It has a git tag but no GitHub release object, and the tag is 250 commits after `v0.9.0-pre.9`. The workspace pins pre.9. Moving the pin is a dependency update, so it is the owner's step. <https://crates.io/api/v1/crates/turso>, <https://github.com/tursodatabase/turso/tags>
+- **The stable line is unchanged:** `0.8.4` (2026-11-20) is still "Latest" on the releases page. So the Phase 16 sub-item on lifting the Linux-only SIGKILL cells (tursodatabase/turso#7480) has the same status as on 2026-12-11. <https://github.com/tursodatabase/turso/releases>
+
+**Not done, and why.**
+- #873 is parked under the #238 freeze.
+- B-conn (#358) needs the owner's word.
+- Prometheus remote write adds a wire surface during the rc freeze.
+- The TAG-12 freeze docs and Phases 19–21 are owner-gated or need a quiet box. The 1-minute load was 20–33 on 16 cores during this run.
+- None of #873, #358 or #238 has changed since the 2026-12-27 run.
+
+**Seen, not filed.** `cargo build` prints one manifest-level warning: `indexmap = "2"` in the root `[workspace.dependencies]` has no member that uses it, since #908 removed weftdb's use. It is a cargo warning, not a rustc one, so CI's deny-warnings does not see it. No roadmap item covers it, so this run left it alone.
+
+**Next (tomorrow).** Nothing unheld and workable is left in Phases 19–22 without an owner decision. If #13169 merges, record which release carries it. If the owner decides #873, B-conn or the TAG-12 freeze-docs reading, take that.
