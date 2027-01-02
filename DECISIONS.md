@@ -13970,3 +13970,16 @@ so that sub-item and the B-resilience line itself are ticked.
 **Left open.** Per-write tiering remains blocked by the #238 freeze, and the
 client SDK still does not retry writes; neither was counted against the clauses
 in the reconciliation. Phase 22 is post-1.0, so this changes no RC gate.
+
+## 2026-12-31 — SEAL-IDEM is split on #803's closure, and the deferred residue stays a Phase 12 sub-item (SEAL-IDEM, #803)
+
+**What happened.** `ROADMAP.md`'s SEAL-IDEM line was still `[ ]`, and its text still said "the lost-write half is open". That text was written on 2026-11-22. #803 was closed as completed on 2026-12-02 by PR #971. The weft-tui CSV import, the one live exposure the 2026-11-22 clause mapping named, has minted a `DatasetId` per chunk since PR #970 (#967), with an A-B-A pin added in PR #974. PR #971's sweep fixed `fanctl_soak`, the only other caller that reused an id. Both test sets pass on main `779a5bb`.
+
+**Chosen.** The line is split into three sub-items:
+- The collision half is ticked.
+- "No shipped caller reuses one id" is ticked.
+- The facade-level A-B-A under a reused id stays `[ ]`, marked deferred past 1.0 per the 2026-11-22 entry above.
+
+So the SEAL-IDEM box itself stays open.
+
+**Not chosen.** The routine did not move that residue to a post-1.0 phase so it could tick SEAL-IDEM. Which phase owns it, and whether "deferred past 1.0" should leave a Phase 12 box open at all, are the owner's calls. If the owner moves the sub-item, SEAL-IDEM can be ticked on the other two.
